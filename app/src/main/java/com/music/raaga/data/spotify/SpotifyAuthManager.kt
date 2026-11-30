@@ -431,6 +431,7 @@ object SpotifyAuthManager {
             ?.apply()
 
         AppSettings.setSpotifySpdcToken("")
+        SpotifyToken.clearWebSession()
         _authState.value = SpotifyAuthState.LoggedOut
     }
 
