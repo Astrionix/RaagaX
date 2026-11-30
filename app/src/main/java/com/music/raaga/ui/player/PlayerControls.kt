@@ -1811,6 +1811,8 @@ internal fun MarqueeText(
             )
             return@Row
         }
+        val edgeFadePx = with(density) { 12.dp.toPx() }
+        val offsetX = remember { Animatable(0f) }
         BoxWithConstraints(Modifier.weight(1f, fill = false).clipToBounds()) {
             val maxWidthPx = constraints.maxWidth
             val layout = remember(text, style, maxWidthPx) {
@@ -1827,7 +1829,6 @@ internal fun MarqueeText(
                 0
             }
 
-            val offsetX = remember { Animatable(0f) }
             LaunchedEffect(text, travelPx, startDelayMillis) {
                 offsetX.snapTo(0f)
                 if (travelPx <= 0) return@LaunchedEffect
@@ -1844,20 +1845,54 @@ internal fun MarqueeText(
                 }
             }
 
-            Row(
-                // Measured unbounded so the copies actually lay out at their
-                // full width, wider than the clipped box around them — bounded,
-                // the text is truncated during its own measurement and sliding
-                // it sideways just moves an already-cut string.
-                modifier = Modifier
-                    .wrapContentWidth(align = Alignment.Start, unbounded = true)
-                    .offset { IntOffset(offsetX.value.roundToInt(), 0) },
-                verticalAlignment = Alignment.CenterVertically,
+            Box(
+                modifier = if (overflowing) {
+                    Modifier
+                        .clipToBounds()
+                        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                        .drawWithContent {
+                            drawContent()
+                            val width = size.width
+                            if (width > edgeFadePx * 2f) {
+                                val rightFrac = ((width - edgeFadePx) / width).coerceIn(0.55f, 1f)
+                                val leftProgress = (-offsetX.value / edgeFadePx).coerceIn(0f, 1f)
+                                val leftFrac = (leftProgress * (edgeFadePx / width)).coerceIn(0f, 0.45f)
+                                val mask = if (leftFrac > 0.001f) {
+                                    Brush.horizontalGradient(
+                                        0f to Color.Transparent,
+                                        leftFrac to Color.Black,
+                                        rightFrac to Color.Black,
+                                        1f to Color.Transparent,
+                                    )
+                                } else {
+                                    Brush.horizontalGradient(
+                                        0f to Color.Black,
+                                        rightFrac to Color.Black,
+                                        1f to Color.Transparent,
+                                    )
+                                }
+                                drawRect(brush = mask, blendMode = BlendMode.DstIn)
+                            }
+                        }
+                } else {
+                    Modifier
+                },
             ) {
-                MarqueeLine(text = text, style = style, color = color)
-                if (overflowing) {
-                    Spacer(Modifier.width(MARQUEE_GAP))
+                Row(
+                    // Measured unbounded so the copies actually lay out at their
+                    // full width, wider than the clipped box around them — bounded,
+                    // the text is truncated during its own measurement and sliding
+                    // it sideways just moves an already-cut string.
+                    modifier = Modifier
+                        .wrapContentWidth(align = Alignment.Start, unbounded = true)
+                        .offset { IntOffset(offsetX.value.roundToInt(), 0) },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     MarqueeLine(text = text, style = style, color = color)
+                    if (overflowing) {
+                        Spacer(Modifier.width(MARQUEE_GAP))
+                        MarqueeLine(text = text, style = style, color = color)
+                    }
                 }
             }
         }
