@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -1724,18 +1726,20 @@ private fun ReleaseFooter(songs: List<Song>, palette: ArtworkPalette) {
 }
 
 /** "1.2M subscribers" and "3.4M monthly listeners", off the artist header. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ArtistStatsRow(
     subscriberCountText: String?,
     monthlyListenerCount: String?,
     palette: ArtworkPalette,
 ) {
-    Row(
+    FlowRow(
         modifier = Modifier
             .fillMaxWidth()
             // Top padding is left to the header's own bottom inset (7.dp).
             .padding(start = PAGE_GUTTER, end = PAGE_GUTTER, bottom = 14.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         // YouTube's own count text already reads "1.2M subscribers" in full,
         // so only the number is kept and the label re-said in the app's own
@@ -1767,19 +1771,22 @@ private fun StatChip(icon: ImageVector, text: String, palette: ArtworkPalette) {
                 shape = CircleShape,
                 fallbackColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.6f),
             )
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .padding(horizontal = 10.dp, vertical = 6.dp),
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
             tint = palette.onBackgroundVariant,
-            modifier = Modifier.size(15.dp),
+            modifier = Modifier.size(14.dp),
         )
-        Spacer(Modifier.width(6.dp))
+        Spacer(Modifier.width(5.dp))
         Text(
             text = text,
             style = MaterialTheme.typography.labelMedium,
             color = palette.onBackgroundVariant,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
