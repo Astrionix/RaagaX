@@ -38,4 +38,24 @@ class UpdateAssetSelectionTest {
         assertEquals(false, AppUpdateChecker.isExpectedPackage("com.music.raaga", "com.dev.raaga"))
         assertEquals(false, AppUpdateChecker.isExpectedPackage(null, "com.music.raaga"))
     }
+
+    @Test
+    fun `mismatched flavor or device apk is never selected`() {
+        val devOnly = Json.parseToJsonElement(
+            """
+            {"assets":[
+              {"name":"Raaga-dev-arm64-v8a-debug.apk","browser_download_url":"https://x/dev","url":"https://api/dev","state":"uploaded","size":100}
+            ]}
+            """.trimIndent(),
+        ).jsonObject
+        assertEquals(
+            null,
+            AppUpdateChecker.selectApkAsset(
+                release = devOnly,
+                isDevFlavor = false,
+                isTv = false,
+                supportedAbis = listOf("arm64-v8a"),
+            ),
+        )
+    }
 }

@@ -194,6 +194,8 @@ object AppUpdateChecker {
 
         val best = assets.maxByOrNull { asset ->
             score(asset["name"]?.jsonPrimitive?.contentOrNull.orEmpty())
+        }?.takeIf { asset ->
+            score(asset["name"]?.jsonPrimitive?.contentOrNull.orEmpty()) >= 0
         } ?: return null
 
         val name = best["name"]?.jsonPrimitive?.contentOrNull ?: return null

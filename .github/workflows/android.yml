@@ -121,6 +121,7 @@ jobs:
           ### Raaga ${{ github.ref_name }} — Audio Pipeline, Recovery & UI Polish
 
           #### What's New & Improved:
+          - **Automatic Startup OTA Update Prompt**: Restored cold-start release checks so Android & TV users automatically see the update prompt and top-bar upgrade icon whenever a new build ships, while refusing mismatched flavor/device APKs.
           - **Honest Live Audio Pipeline & USB DAC Hardening**: Real-time `NerdStats` and `AudioOutputStatus` DSP telemetry, accurate bit-exactness checks across USB/Bluetooth/Android mixer paths, hardened native USB transport/volume handling, and smoother AutoMix & Crossfade transitions.
           - **Resilient Background Downloads**: Added WorkManager download recovery (`DownloadRecoveryWorker`), queue drain supervision, storage/orphan reclaim cleanup, and improved offline DASH/HLS reliability.
           - **Security, Accounts & Scrobbling**: Safe account transition cleanup, clearing pending Last.fm / ListenBrainz retry queues on sign-out, encrypted Listen Together secrets/pseudonyms, redacted logs, and tightened backup/cleartext policies.
