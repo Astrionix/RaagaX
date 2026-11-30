@@ -246,6 +246,7 @@ fun LibraryScreen(
                 onBack = goBack,
                 onPlaylistClick = onShelfItemClick,
                 onNewPlaylist = { showNewPlaylistSheet = true },
+                bottomPadding = contentPadding.calculateBottomPadding(),
                 modifier = Modifier.padding(top = contentPadding.calculateTopPadding()),
             )
 
@@ -253,6 +254,7 @@ fun LibraryScreen(
                 artists = extracted.artists,
                 onBack = goBack,
                 onArtistClick = onShelfItemClick,
+                bottomPadding = contentPadding.calculateBottomPadding(),
                 modifier = Modifier.padding(top = contentPadding.calculateTopPadding()),
             )
 
@@ -260,6 +262,7 @@ fun LibraryScreen(
                 albums = extracted.albums,
                 onBack = goBack,
                 onAlbumClick = onShelfItemClick,
+                bottomPadding = contentPadding.calculateBottomPadding(),
                 modifier = Modifier.padding(top = contentPadding.calculateTopPadding()),
             )
 
@@ -273,6 +276,7 @@ fun LibraryScreen(
                     if (onSongClick != null) onSongClick(list, 0)
                 },
                 onAddToPlaylist = onAddToPlaylist,
+                bottomPadding = contentPadding.calculateBottomPadding(),
                 modifier = Modifier.padding(top = contentPadding.calculateTopPadding()),
             )
 
@@ -283,6 +287,7 @@ fun LibraryScreen(
                     if (onSongClick != null) onSongClick(list, 0)
                 },
                 onAddToPlaylist = onAddToPlaylist,
+                bottomPadding = contentPadding.calculateBottomPadding(),
                 modifier = Modifier.padding(top = contentPadding.calculateTopPadding()),
             )
 
@@ -294,6 +299,7 @@ fun LibraryScreen(
                 onEditSmb = { onEditSmb?.invoke() },
                 onImportSpotifyPlaylist = onImportSpotifyPlaylist,
                 onOpenSettings = { onOpenSettings?.invoke() },
+                bottomPadding = contentPadding.calculateBottomPadding(),
                 modifier = Modifier.padding(top = contentPadding.calculateTopPadding()),
             )
 
@@ -309,6 +315,7 @@ fun LibraryScreen(
                     onPlayNext?.invoke(list) ?: if (onSongClick != null) onSongClick(list, 0) else Unit
                 },
                 onAddToPlaylist = onAddToPlaylist,
+                bottomPadding = contentPadding.calculateBottomPadding(),
                 modifier = Modifier.padding(top = contentPadding.calculateTopPadding()),
             )
 
