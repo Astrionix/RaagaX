@@ -3887,10 +3887,14 @@ private fun RaagaApp(
                     selectedTab = index
 
                     // Every search tab tap resets the field, focuses it, and opens
-                    // the keyboard through SearchScreen's focus request.
+                    // the keyboard through SearchScreen's focus request; leaving Search
+                    // dismisses the keyboard so it cannot linger over other pages.
                     if (index == TAB_SEARCH) {
                         viewModel.onQueryChange("")
                         searchFocusRequested = true
+                    } else {
+                        focusManager.clearFocus()
+                        softwareKeyboard?.hide()
                     }
                 }
 
