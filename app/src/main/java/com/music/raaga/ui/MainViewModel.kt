@@ -26,6 +26,7 @@ import com.music.raaga.data.settings.SongSort
 import com.music.raaga.data.innertube.Innertube
 import com.music.raaga.data.innertube.PlaybackTracker
 import com.music.raaga.data.innertube.StreamResolver
+import com.music.raaga.auth.BrowserSession
 import com.music.raaga.auth.CapturedSession
 import com.music.raaga.auth.WebSessionMode
 import com.music.raaga.data.model.Account
@@ -544,6 +545,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val owned: Map<String, Boolean>,
     )
     private val listenerCache = mutableMapOf<String, ListenerSnapshot>()
+
+    /** True while an account switch is in flight; surfaced for UI and recovery. */
+    private val _accountSwitching = MutableStateFlow(false)
+    val accountSwitching: StateFlow<Boolean> = _accountSwitching.asStateFlow()
 
     /**
      * Album / artist / playlist pages, as a stack — opening an artist from an
@@ -1672,6 +1677,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
             else -> {}
         }
+        // Resume or roll back an account switch that died mid-flight.
+        recoverPendingAccountTransition()
         viewModelScope.launch {
             // drop(1): the current value is just the count so far, not a play.
             PlaybackTracker.registeredPlays.drop(1).collect { homeStale = true }
@@ -3274,9 +3281,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Selects an identity without ever allowing a response to replace it. */
     fun selectProfile(accountId: String, selectedProfileId: String, supplied: YouTubeProfile? = null) {
+        val currentAccountId = _activeAccountId.value
+        if (currentAccountId != null && accountId != currentAccountId) {
+            switchAccount(accountId, selectedProfileId, supplied)
+            return
+        }
         val source = _googleAccounts.value.firstOrNull { it.accountId == accountId } ?: return
         val profile = supplied ?: source.profiles.firstOrNull { it.profileId == selectedProfileId } ?: return
-        if (accountId == _activeAccountId.value && profile.profileId == _activeProfileId.value) return
+        if (accountId == currentAccountId && profile.profileId == _activeProfileId.value) return
         cacheCurrentListener()
         val updated = source.copy(
             profiles = (source.profiles.filterNot { it.profileId == profile.profileId } + profile),
@@ -3307,9 +3319,94 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun removeAccount(accountId: String) {
         val fallback = authStore.removeAccount(accountId)
+        forgetListenerCache(accountId)
         _googleAccounts.value = authStore.sessions
         if (fallback == null) { signOut(); return }
         selectProfile(fallback.accountId, fallback.activeProfileId ?: fallback.profiles.firstOrNull()?.profileId ?: return)
+    }
+
+    /**
+     * Switches the active Google account without deleting the one being left.
+     *
+     * Leaves any Listen Together party, caches the leaving account under its
+     * own key, clears volatile listener state + Google WebView cookies, then
+     * activates the target account under a persisted transition journal.
+     */
+    fun switchAccount(
+        targetAccountId: String,
+        selectedProfileId: String? = null,
+        suppliedProfile: YouTubeProfile? = null,
+    ) {
+        if (targetAccountId.isBlank() || targetAccountId == _activeAccountId.value) return
+        val target = authStore.sessions.firstOrNull { it.accountId == targetAccountId } ?: return
+        val targetProfile = suppliedProfile
+            ?: target.profiles.firstOrNull { it.profileId == (selectedProfileId ?: target.activeProfileId) }
+            ?: target.profiles.firstOrNull()
+            ?: return
+        viewModelScope.launch {
+            _accountSwitching.value = true
+            val from = _activeAccountId.value
+            authStore.beginTransition(from, targetAccountId)
+            try {
+                if (from != null) {
+                    runCatching { com.music.raaga.data.listentogether.ListenTogether.leaveParty() }
+                    cacheCurrentListener()
+                    clearListenerState()
+                    BrowserSession.clearGoogleCookies()
+                }
+                val session = authStore.sessions.firstOrNull { it.accountId == targetAccountId }
+                    ?: return@launch
+                val profile = suppliedProfile
+                    ?: session.profiles.firstOrNull { it.profileId == (selectedProfileId ?: session.activeProfileId) }
+                    ?: session.profiles.firstOrNull()
+                    ?: targetProfile
+                val updated = session.copy(
+                    profiles = (session.profiles.filterNot { it.profileId == profile.profileId } + profile),
+                    activeProfileId = profile.profileId,
+                )
+                authStore.upsertSession(updated, activate = false)
+                authStore.select(targetAccountId, profile.profileId)
+                _googleAccounts.value = authStore.sessions
+                _activeAccountId.value = targetAccountId
+                _activeProfileId.value = profile.profileId
+                authStore.cookie = updated.cookie
+                Innertube.cookie = updated.cookie
+                Innertube.selectChannel(profile.pageId, profile.dataSyncId, profile.authUser)
+                _selectedChannelKey.value = profile.profileId
+                _selectedChannelName.value = profile.name
+                _signedIn.value = AuthStore.hasApiSid(updated.cookie)
+                StreamResolver.onSessionChanged()
+                clearListenerState(restoreCached = true)
+                reloadForAccount()
+                authStore.clearTransition()
+            } catch (e: Throwable) {
+                android.util.Log.e("Raaga", "account switch to $targetAccountId failed: ${e.message}")
+            } finally {
+                _accountSwitching.value = false
+            }
+        }
+    }
+
+    private fun recoverPendingAccountTransition() {
+        val transition = authStore.pendingTransition() ?: return
+        if (com.music.raaga.auth.AccountTransitionRules.shouldClear(transition, _activeAccountId.value)) {
+            authStore.clearTransition()
+            return
+        }
+        val available = authStore.sessions.map { it.accountId }.toSet()
+        viewModelScope.launch {
+            when {
+                com.music.raaga.auth.AccountTransitionRules.isRecoverable(transition, available) -> {
+                    switchAccount(transition.to)
+                }
+                com.music.raaga.auth.AccountTransitionRules.rollbackTarget(transition, available) != null -> {
+                    val source = transition.from
+                    authStore.clearTransition()
+                    if (source != null && source in available) switchAccount(source)
+                }
+                else -> authStore.clearTransition()
+            }
+        }
     }
 
     private fun persistDetectedProfiles(channels: List<AccountChannel>) {
@@ -3360,7 +3457,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun listenerKey(): String? = _activeAccountId.value?.let { accountId ->
-        _activeProfileId.value?.let { profileId -> "$accountId:$profileId" }
+        _activeProfileId.value?.let { profileId -> listenerCacheKey(accountId, profileId) }
+    }
+
+    /**
+     * Drops what is cached for an account that is no longer signed in.
+     *
+     * The cache is in memory only, so this is not about the disk — it is about a
+     * removed login's library, history and playlists staying readable in the
+     * process after the account itself is gone. Removing an account is a
+     * lifecycle boundary; the data behind it leaves with it.
+     */
+    private fun forgetListenerCache(accountId: String) {
+        listenerCache.keys -= listenerCacheKeysOf(listenerCache.keys, accountId).toSet()
     }
 
     private fun clearListenerState(restoreCached: Boolean = false) {
@@ -3411,7 +3520,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             removeAccount(current)
             return
         }
+        viewModelScope.launch { runCatching { com.music.raaga.data.listentogether.ListenTogether.leaveParty() } }
         authStore.signOut()
+        listenerCache.clear()
         Innertube.cookie = null
         // The mirror image: verdicts reached with a session in hand say nothing
         // about what an anonymous walk will be told, and the clients stood down
@@ -3448,3 +3559,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun text(id: Int): String = getApplication<Application>().getString(id)
 }
+
+/**
+ * The in-memory listener cache is partitioned by identity.
+ *
+ * The account id comes first and the profile after it, so an account's entries are
+ * exactly the keys carrying its `"<accountId>:"` prefix — which is what makes it
+ * possible to drop one account's cached library without touching another's.
+ */
+internal fun listenerCacheKey(accountId: String, profileId: String): String = "$accountId:$profileId"
+
+/** Every cache key still holding [accountId]'s listener data. */
+internal fun listenerCacheKeysOf(keys: Collection<String>, accountId: String): List<String> =
+    keys.filter { key -> key.startsWith("$accountId:") }
