@@ -212,7 +212,13 @@ fun LiveAudioPipelineSheet(
                         ?: "OPUS"
                     val bitrateText = nerdSnapshot?.bitrateKbps?.let { "$it kbps" } ?: "160 kbps (VBR)"
                     val sampleRateText = nerdSnapshot?.sampleRateHz?.let { "%.1f kHz".format(it / 1000f) } ?: "48.0 kHz"
-                    val bitDepthText = nerdSnapshot?.bitDepth?.let { "$it-bit" } ?: "16-bit Lossless"
+                    val bitDepthText = when {
+                        nerdSnapshot?.bitDepth != null && nerdSnapshot?.isLossless == true -> "${nerdSnapshot!!.bitDepth}-bit Lossless"
+                        nerdSnapshot?.bitDepth != null -> "${nerdSnapshot!!.bitDepth}-bit"
+                        nerdSnapshot?.isLossless == true -> "Lossless"
+                        nerdSnapshot?.isDolbyAtmos == true -> "Dolby Atmos"
+                        else -> null
+                    }
                     val providerText = nerdSnapshot?.sourceName ?: "InnerTube Native"
 
                     PipelineNodeCard(
@@ -220,7 +226,7 @@ fun LiveAudioPipelineSheet(
                         title = "SOURCE DECODER",
                         icon = Icons.Rounded.HighQuality,
                         accentColor = accentColor,
-                        chips = listOf(codecText, bitrateText, sampleRateText, bitDepthText),
+                        chips = listOfNotNull(codecText, bitrateText, sampleRateText, bitDepthText),
                         detail = "Stream: $providerText • Direct byte stream",
                         status = "RESOLVED",
                     )
@@ -278,19 +284,22 @@ fun LiveAudioPipelineSheet(
 
                     // ── Node 4: Hardware Output Sink ─────────────────────────
                     val sinkName = outputStatus.deviceName.ifBlank { outputStatus.sink }
-                    val sinkFormat = "${(outputStatus.actualSampleRateHz ?: 48000) / 1000f} kHz • ${outputStatus.dspFormat} • ${outputStatus.routeKind.name}"
+                    val sinkRateText = "${"%.1f".format(Locale.ROOT, (outputStatus.actualSampleRateHz ?: 48000) / 1000f).removeSuffix(".0")} kHz"
+                    val sinkFormat = "$sinkRateText • ${AudioOutputStatus.encodingLabel(outputStatus)} • ${outputStatus.routeKind.name}"
 
                     PipelineNodeCard(
                         stepNumber = 4,
                         title = "OUTPUT HARDWARE SINK",
                         icon = Icons.Rounded.Headphones,
                         accentColor = Color(0xFFE040FB),
-                        chips = listOf(sinkName, "AAudio Hi-Res", "Float32"),
+                        chips = listOf(sinkName, outputStatus.sink, AudioOutputStatus.encodingLabel(outputStatus))
+                            .filter { it.isNotBlank() }
+                            .distinct(),
                         detail = "Endpoint: $sinkName\nFormat: $sinkFormat",
                         status = "PLAYING",
                     )
 
-                    Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(20.dp))
                 }
             }
         }
@@ -339,20 +348,20 @@ private fun PipelineNodeCard(
                             color = accentColor,
                         )
                     }
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(5.dp))
                     Icon(
                         imageVector = icon,
                         contentDescription = null,
                         tint = accentColor,
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(15.dp),
                     )
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(5.dp))
                     Text(
                         text = title,
                         style = MaterialTheme.typography.labelMedium.copy(
-                            fontSize = 12.sp,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.5.sp,
+                            letterSpacing = 0.sp,
                         ),
                         color = Color.White,
                         maxLines = 1,
