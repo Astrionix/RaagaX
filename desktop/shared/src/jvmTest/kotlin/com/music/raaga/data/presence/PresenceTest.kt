@@ -84,4 +84,13 @@ class PresenceTest {
         // Already sent by the time closeBlocking returns: no waiting.
         assertEquals(false, nextPing(timeoutSec = 0)!!.isOpen())
     }
+
+    @Test
+    fun disabledPresenceNeverContactsEndpoint() {
+        val presence = Presence(PresencePlatform.Android, id, server.url("/api/presence").toString(), enabled = false)
+        presence.setOpen(true)
+        presence.setOpen(false)
+        presence.closeBlocking()
+        assertNull(nextPing(timeoutSec = 2))
+    }
 }
