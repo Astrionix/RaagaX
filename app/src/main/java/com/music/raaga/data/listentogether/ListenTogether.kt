@@ -9,6 +9,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import com.music.raaga.RaagaApplication
 import com.music.raaga.BuildConfig
+import com.music.raaga.auth.EncryptedPrefs
 import com.music.raaga.data.DebugLog as Log
 import com.music.raaga.data.settings.AppSettings
 import com.music.raaga.data.listentogether.local.LocalJamDiscovery
@@ -65,7 +66,6 @@ import kotlinx.serialization.json.put
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import java.net.URI
-import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
@@ -929,7 +929,7 @@ object ListenTogether {
     }
 
     private suspend fun doCreateOnServer(serverBase: String, nickname: String, maxMembers: Int): String {
-        val who = identity(nickname) ?: throw PartyException("not_signed_in", "Sign in to listen together.")
+        val who = identity(nickname, serverBase) ?: throw PartyException("not_signed_in", "Sign in to listen together.")
         if (serverBase.isBlank()) throw PartyException("no_server", "Set the party server address first.")
         logDiagnostic(
             phase = "http_create_request",
@@ -1064,7 +1064,7 @@ object ListenTogether {
     }
 
     private suspend fun doJoinOnServer(serverBase: String, code: String, nickname: String): String {
-        val who = identity(nickname) ?: throw PartyException("not_signed_in", "Sign in to listen together.")
+        val who = identity(nickname, serverBase) ?: throw PartyException("not_signed_in", "Sign in to listen together.")
         if (serverBase.isBlank()) throw PartyException("no_server", "Set the party server address first.")
         val cleaned = code.filter { it.isLetterOrDigit() }.uppercase()
         if (cleaned.length != CODE_LENGTH) {
@@ -1153,13 +1153,6 @@ object ListenTogether {
         nickname: String = nickname(),
     ): SwitchPartyResult = switchMutex.withLock {
         withContext(Dispatchers.IO) {
-            val who = identity(nickname)
-                ?: return@withContext if (_state.value.inParty) {
-                    SwitchPartyResult.TargetFailedRecovered(_state.value.code.orEmpty(), "Sign in to listen together.")
-                } else {
-                    SwitchPartyResult.TargetFailedNoParty("Sign in to listen together.")
-                }
-
             val normTarget = when (val res = parseAndNormalizeServerUrl(targetCustomServer)) {
                 is ServerUrlValidationResult.Valid -> res.normalizedUrl
                 is ServerUrlValidationResult.Invalid -> return@withContext if (_state.value.inParty) {
@@ -1177,6 +1170,13 @@ object ListenTogether {
                     SwitchPartyResult.TargetFailedNoParty("Target server address is invalid or missing.")
                 }
             }
+
+            val who = identity(nickname, targetBase)
+                ?: return@withContext if (_state.value.inParty) {
+                    SwitchPartyResult.TargetFailedRecovered(_state.value.code.orEmpty(), "Sign in to listen together.")
+                } else {
+                    SwitchPartyResult.TargetFailedNoParty("Sign in to listen together.")
+                }
 
             val cleanedTargetCode = targetCode.filter { it.isLetterOrDigit() }.uppercase()
             if (cleanedTargetCode.length != CODE_LENGTH) {
@@ -1829,7 +1829,10 @@ object ListenTogether {
      * which Google account it stands for, and a party server that accumulated
      * real account identifiers would be holding something it has no use for.
      */
-    private fun identity(nickname: String = nickname()): Identity? {
+    private fun identity(
+        nickname: String = nickname(),
+        serverBase: String = activePartyServerBase ?: resolveHttpBase(effectiveIdleServerBase()),
+    ): Identity? {
         val store = RaagaApplication.authStore
         val account = store.activeSession
         val profile = account?.profiles?.firstOrNull { it.profileId == account.activeProfileId }
@@ -1839,12 +1842,48 @@ object ListenTogether {
             ?: account?.name?.takeIf { it.isNotBlank() }
             ?: account?.email?.substringBefore('@')?.takeIf { it.isNotBlank() }
             ?: "Listener ${deviceId().takeLast(4).uppercase()}"
+        // Fail closed when secure pseudonym storage is unavailable. Never fall
+        // back to a raw account/device identifier or a plaintext key.
+        val secret = pseudonymSecret() ?: return null
+        val userSubject = if (account != null) {
+            "user:${account.accountId}:${profile?.profileId.orEmpty()}"
+        } else {
+            "guest:${deviceId()}"
+        }
         return Identity(
-            userId = if (account != null) sha256("${account.accountId}:${profile?.profileId.orEmpty()}").take(32) else "usr_${deviceId().takeLast(6).lowercase()}",
-            deviceId = deviceId(),
+            userId = PartyPseudonyms.derive(secret, serverBase, userSubject),
+            deviceId = PartyPseudonyms.derive(secret, serverBase, "device:${deviceId()}"),
             name = name,
             avatar = profile?.avatar?.takeIf { it.startsWith("http") },
         )
+    }
+
+    /** Verified pseudonym key; null until first read, and never cached as a failure. */
+    @Volatile private var cachedPseudonymSecret: String? = null
+    private val pseudonymSecretLock = Any()
+
+    /**
+     * Local derivation key for [PartyPseudonyms]. Held in a Keystore-backed
+     * store, migrated from any legacy plain preference if present. Never leaves
+     * the device and is excluded from backups; losing it only rotates pseudonyms.
+     */
+    private fun pseudonymSecret(): String? {
+        cachedPseudonymSecret?.let { return it }
+        return synchronized(pseudonymSecretLock) {
+            cachedPseudonymSecret ?: run {
+                val ctx = appContext ?: return@run null
+                val secure = EncryptedPrefs.openSecure(ctx, SECRET_PREFS) ?: return@run null
+                PartySecretStore(
+                    readSecure = { secure.getString(KEY_PSEUDONYM_SECRET, null) },
+                    writeSecureVerified = { value ->
+                        secure.edit().putString(KEY_PSEUDONYM_SECRET, value).commit() &&
+                            secure.getString(KEY_PSEUDONYM_SECRET, null) == value
+                    },
+                    readLegacy = { prefs.getString(KEY_PSEUDONYM_SECRET, null) },
+                    removeLegacy = { prefs.edit().remove(KEY_PSEUDONYM_SECRET).apply() },
+                ).secretOrNull()
+            }?.also { cachedPseudonymSecret = it }
+        }
     }
 
     // ------------------------------------------------------- recent kicks --
@@ -2148,10 +2187,6 @@ object ListenTogether {
             .replaceFirst("http://", "ws://")
     }
 
-    private fun sha256(value: String): String = MessageDigest.getInstance("SHA-256")
-        .digest(value.toByteArray())
-        .joinToString("") { "%02x".format(it) }
-
     const val CODE_LENGTH = 6
 
     private const val TAG = "ListenTogether"
@@ -2167,6 +2202,8 @@ object ListenTogether {
     private const val KEY_CODE = "party_code"
     private const val KEY_TOKEN = "party_token"
     private const val KEY_DEVICE = "device_id"
+    private const val KEY_PSEUDONYM_SECRET = "pseudonym_secret"
+    private const val SECRET_PREFS = "raaga_party_secret"
     private const val KEY_NICKNAME = "party_nickname"
     private const val KEY_KICKED = "party_kicked_until"
 
