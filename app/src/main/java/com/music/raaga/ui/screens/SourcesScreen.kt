@@ -632,7 +632,6 @@ private fun AddSourceRow(onClick: () -> Unit) {
                 text = stringResource(R.string.add_addon_detail),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
             )
         }
     }
@@ -731,7 +730,7 @@ private fun SourceRow(
                     health is SourceHealth.Rejected -> MaterialTheme.colorScheme.error
                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                 },
-                maxLines = 2,
+                maxLines = 5,
             )
         }
         Spacer(Modifier.width(8.dp))
