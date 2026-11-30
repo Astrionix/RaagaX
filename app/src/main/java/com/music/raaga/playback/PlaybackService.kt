@@ -81,6 +81,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.guava.future
 import com.music.raaga.playback.audio.DspChain
 import com.music.raaga.playback.audio.PrecisionAudioSink
+import com.music.raaga.playback.audio.bitperfect.AndroidIdleReleaseScheduler
 import com.music.raaga.playback.audio.bitperfect.BitPerfectAudioSink
 import com.music.raaga.playback.audio.bitperfect.BitPerfectOutput
 import com.music.raaga.playback.audio.bitperfect.BitPerfectRoutingSink
@@ -129,6 +130,7 @@ import com.music.raaga.data.model.Song
 import com.music.raaga.data.remote.RemoteArtworkStore
 import com.music.raaga.data.scrobbling.LastFM
 import com.music.raaga.data.scrobbling.ListenBrainzManager
+import com.music.raaga.data.scrobbling.ScrobbleRetry
 import com.music.raaga.data.scrobbling.ScrobbleManager
 import com.music.raaga.data.settings.AppSettings
 import com.music.raaga.data.settings.EqualizerMode
@@ -310,6 +312,8 @@ private fun Song.canStartStation(): Boolean =
 class PlaybackService : MediaLibraryService() {
 
     private var mediaSession: MediaLibrarySession? = null
+    /** Stable identity exposed to every MediaController; delegates change on handoff. */
+    private var sessionFacade: StableSessionPlayer? = null
     private val searchResults = ConcurrentHashMap<String, List<Song>>()
     private val searchBrowseResults = ConcurrentHashMap<String, List<BrowseItem>>()
     private val songCache = ConcurrentHashMap<String, Song>()
@@ -1297,7 +1301,7 @@ class PlaybackService : MediaLibraryService() {
                 .collectLatest { enabled ->
                     refreshCustomLayouts()
                     publishWidgetState()
-                    (mediaSession?.player as? SessionPlayer)?.onShuffleChanged(enabled)
+                    activeSessionPlayer?.onShuffleChanged(enabled)
                 }
         }
         scope.launch {
@@ -1746,15 +1750,12 @@ class PlaybackService : MediaLibraryService() {
         crossfade = controller
         controller.start()
 
+        val initialSessionPlayer = newSessionPlayer(exoPlayer, controller)
+        val facade = StableSessionPlayer(initialSessionPlayer)
+        sessionFacade = facade
         mediaSession = MediaLibrarySession.Builder(
             this,
-            SessionPlayer(
-                exoPlayer,
-                controller,
-                onUserIntent = { partySync?.onLocalIntent() },
-            deferPlayToParty = { partySync?.shouldDeferPlay() == true },
-            lockedTransport = { playing -> partySync?.onLockedTransport(playing) == true },
-            ) { lastPublishedSubtitle },
+            facade,
             MediaLibraryCallback(),
         )
             .setId(SESSION_ID)
@@ -1779,6 +1780,31 @@ class PlaybackService : MediaLibraryService() {
         }
         CastController.ensureStarted(this)
         CastController.attach(castPlayback)
+    }
+
+    private fun newSessionPlayer(player: Player, crossfade: CrossfadeController) = SessionPlayer(
+        player,
+        crossfade,
+        onUserIntent = { partySync?.onLocalIntent() },
+        deferPlayToParty = { partySync?.shouldDeferPlay() == true },
+        lockedTransport = { playing -> partySync?.onLockedTransport(playing) == true },
+    ) { lastPublishedSubtitle }
+
+    /**
+     * Moves the controller-visible facade to the new deck. MediaSession keeps
+     * the same Player object, so commands at the handoff boundary resolve
+     * against the current delegate rather than a demoted SessionPlayer.
+     */
+    private fun switchSessionPlayer(player: Player, crossfade: CrossfadeController) {
+        val next = newSessionPlayer(player, crossfade)
+        val facade = sessionFacade
+        if (facade != null) {
+            facade.switchTo(next)
+        } else {
+            val replacement = StableSessionPlayer(next)
+            sessionFacade = replacement
+            mediaSession?.player = replacement
+        }
     }
 
     /**
@@ -2055,6 +2081,14 @@ class PlaybackService : MediaLibraryService() {
         // guarded symmetrically in [createCrossfadeController].
         if (crossfade?.isTransitioning() == true) {
             TrackLog.d("Raaga", "version swap deferred: Automix is mid-transition", about = currentItem.mediaId)
+            return
+        }
+        // A receiver or remote device owns the audio path; swapping the local
+        // player underneath it would restart/desync the remote stream.
+        val remoteActive = castPlayback.active ||
+            com.music.raaga.data.connect.AndroidConnect.manager.activeRemoteDevice.value != null
+        if (shouldDeferVersionSwap(remoteSpeakerActive = remoteActive)) {
+            TrackLog.d("Raaga", "version swap deferred: remote speaker is active", about = currentItem.mediaId)
             return
         }
 
@@ -2412,13 +2446,10 @@ class PlaybackService : MediaLibraryService() {
         incoming.addListener(playbackListener)
         incoming.addAnalyticsListener(formatListener)
 
-        mediaSession?.player = SessionPlayer(
-            incoming,
-            requireNotNull(crossfade),
-            onUserIntent = { partySync?.onLocalIntent() },
-            deferPlayToParty = { partySync?.shouldDeferPlay() == true },
-            lockedTransport = { playing -> partySync?.onLockedTransport(playing) == true },
-        ) { lastPublishedSubtitle }
+        switchSessionPlayer(incoming, requireNotNull(crossfade))
+        // The version swap installs a new live player; the controller must not
+        // keep listening to the retired one for seeks/errors/end-of-media.
+        crossfade?.listenTo(incoming)
 
         incoming.volume = 1f
         outgoing.stop()
@@ -2843,13 +2874,7 @@ class PlaybackService : MediaLibraryService() {
         incoming.addListener(playbackListener)
         incoming.addAnalyticsListener(formatListener)
 
-        mediaSession?.player = SessionPlayer(
-            incoming,
-            requireNotNull(crossfade),
-            onUserIntent = { partySync?.onLocalIntent() },
-            deferPlayToParty = { partySync?.shouldDeferPlay() == true },
-            lockedTransport = { playing -> partySync?.onLockedTransport(playing) == true },
-        ) { lastPublishedSubtitle }
+        switchSessionPlayer(incoming, requireNotNull(crossfade))
 
         // The queue moving on used to arrive here as an item transition on the
         // one player that owned the queue. It cannot any more — the incoming
@@ -2864,6 +2889,9 @@ class PlaybackService : MediaLibraryService() {
             reason = Player.MEDIA_ITEM_TRANSITION_REASON_AUTO,
             alreadyAudible = true,
         )
+        // A blended advance never reaches the listener-driven prune above: do
+        // it here so consumed USER_QUEUE rows cannot be replayed by repeat-all.
+        QueueCoordinator.consumePlayedUserQueue(incoming)
         partySync?.onLocalIntent()
 
         // A crossfade starts the incoming item on the player that was idle, so
@@ -3166,7 +3194,7 @@ class PlaybackService : MediaLibraryService() {
         // moment the track the user meant has finished. REPEAT counts
         // too, or the timer would never fire with repeat-one on.
         if (ended && SleepTimer.afterTrack.value) {
-            exoPlayer.pause()
+            pauseActiveForSleep()
             SleepTimer.cancel()
         }
         if (exoPlayer.isPlaying) registerCurrentPlay()
@@ -5189,12 +5217,13 @@ class PlaybackService : MediaLibraryService() {
             LastPlayed.clear()
             return
         }
-        val range = LastPlayed.window(player.mediaItemCount, player.currentMediaItemIndex)
+        val currentIndex = safeCurrentIndex(player.currentMediaItemIndex, player.mediaItemCount)
+        val range = LastPlayed.window(player.mediaItemCount, currentIndex)
         if (range.isEmpty()) return
         persistedQueueStart = range.first
         LastPlayed.saveQueue(
             songs = range.map { player.getMediaItemAt(it).toSong() },
-            index = player.currentMediaItemIndex - range.first,
+            index = currentIndex - range.first,
         )
         savePlaybackState(player)
     }
@@ -5283,7 +5312,7 @@ class PlaybackService : MediaLibraryService() {
     private fun publishWidgetState(playing: Boolean? = null) {
         val remoteDevice = com.music.raaga.data.connect.AndroidConnect.manager.activeRemoteDevice.value
         val remoteStatus = com.music.raaga.data.connect.AndroidConnect.manager.remoteStatus.value
-        val exoPlayer = player ?: return
+        val exoPlayer = player
         val song = if (remoteDevice != null && remoteStatus?.track != null) {
             com.music.raaga.data.model.Song(
                 videoId = remoteStatus.track.videoId,
@@ -5294,9 +5323,19 @@ class PlaybackService : MediaLibraryService() {
                 albumName = remoteStatus.track.albumName,
             )
         } else {
-            exoPlayer.currentMediaItem?.toSong() ?: return
+            exoPlayer?.currentMediaItem?.toSong()
         }
-        val isRemotePlaying = if (remoteDevice != null && remoteStatus != null) remoteStatus.isPlaying else (playing ?: exoPlayer.playWhenReady)
+        if (song == null) {
+            // Clearing the queue is a real state: do not leave the launcher
+            // and the watch showing the last track's controls forever.
+            MediaWidgetSnapshot.save(this, MediaWidgetSnapshot.EMPTY)
+            return
+        }
+        val isRemotePlaying = if (remoteDevice != null && remoteStatus != null) {
+            remoteStatus.isPlaying
+        } else {
+            playing ?: exoPlayer?.playWhenReady ?: false
+        }
         // LikeState only knows ratings this process has seen: a fresh service
         // started from the widget or a restart has none until something seeds
         // it. Unknown is not "not liked", so keep what was last published for
@@ -5313,8 +5352,8 @@ class PlaybackService : MediaLibraryService() {
                 artworkUrl = song.thumbnailUrl,
                 // playWhenReady, not isPlaying — see MediaWidgetSnapshot.isPlaying.
                 isPlaying = isRemotePlaying,
-                hasPrevious = if (remoteDevice != null) true else exoPlayer.hasPreviousMediaItem(),
-                hasNext = if (remoteDevice != null) true else exoPlayer.hasNextMediaItem(),
+                hasPrevious = if (remoteDevice != null) true else exoPlayer?.hasPreviousMediaItem() == true,
+                hasNext = if (remoteDevice != null) true else exoPlayer?.hasNextMediaItem() == true,
                 isLiked = liked,
                 shuffleEnabled = QueueShuffle.enabled.value,
             ),
@@ -5526,13 +5565,21 @@ class PlaybackService : MediaLibraryService() {
      * `collectLatest` is what makes re-setting the timer work: the pending wait
      * is cancelled and restarted on the new deadline instead of both firing.
      */
+    /**
+     * Pauses through the session wrapper, so a sleep timer stops whichever
+     * destination is actually sounding: the phone, Cast, or the remote speaker.
+     */
+    private fun pauseActiveForSleep() {
+        sleepPauseTarget(mediaSession?.player, player)?.pause()
+    }
+
     private fun watchSleepTimer() {
         scope.launch {
             SleepTimer.deadline.collectLatest { deadline ->
                 if (deadline == null) return@collectLatest
                 val remaining = deadline - SystemClock.elapsedRealtime()
                 if (remaining > 0) delay(remaining)
-                player?.pause()
+                pauseActiveForSleep()
                 SleepTimer.cancel()
             }
         }
@@ -5704,7 +5751,10 @@ class PlaybackService : MediaLibraryService() {
                 // cannot publish "not exact" over the playing track's verdict.
                 isAudible = { transition === activeFilter },
             )
-            return BitPerfectRoutingSink(precision, BitPerfectAudioSink(BitPerfectOutput.forContext(context)))
+            return BitPerfectRoutingSink(
+                precision,
+                BitPerfectAudioSink(BitPerfectOutput.forContext(context), idleScheduler = AndroidIdleReleaseScheduler()),
+            )
         }
     }
 
@@ -5975,19 +6025,11 @@ class PlaybackService : MediaLibraryService() {
         val newCrossfade = createCrossfadeController()
         crossfade = newCrossfade
         newCrossfade.start()
-        mediaSession?.player = SessionPlayer(
-            newActive,
-            newCrossfade,
-            onUserIntent = { partySync?.onLocalIntent() },
-            deferPlayToParty = { partySync?.shouldDeferPlay() == true },
-            lockedTransport = { playing -> partySync?.onLockedTransport(playing) == true },
-        ) { lastPublishedSubtitle }
+        switchSessionPlayer(newActive, newCrossfade)
         applyOutputRoute()
         if (items.isNotEmpty()) newActive.prepare()
-        newActive.playWhenReady = playWhenReady
-
-        oldActive.release()
-        oldSpare.release()
+        // Retire both old focus owners before the new one starts playing.
+        retireThenStart(oldActive, oldSpare, newActive, playWhenReady)
         TrackLog.i(
             "AUDIO_OUT",
             "live output switch: ${if (enableFloat) "PCM_FLOAT" else "PCM_16BIT"}",
@@ -6080,7 +6122,7 @@ class PlaybackService : MediaLibraryService() {
             var available = false
             DacVolume.level.collect { level ->
                 val now = level != null
-                (mediaSession?.player as? SessionPlayer)?.onDacVolumeChanged(routeChanged = now != available)
+                activeSessionPlayer?.onDacVolumeChanged(routeChanged = now != available)
                 available = now
             }
         }
@@ -6597,7 +6639,14 @@ class PlaybackService : MediaLibraryService() {
         if (!lbEnabled || lbToken.isBlank()) return
         val endMs = System.currentTimeMillis()
         scope.launch {
-            ListenBrainzManager.submitFinished(lbToken, song, startMs, endMs, durationMs, AppSettings.listenBrainzPrimaryArtistOnly.value)
+            // Queued first, sent second: the listen survives the process now.
+            ScrobbleRetry.submitListenBrainz(
+                song = song,
+                startMs = startMs,
+                endMs = endMs,
+                durationMs = durationMs,
+                primaryArtistOnly = AppSettings.listenBrainzPrimaryArtistOnly.value,
+            )
         }
     }
 
@@ -6727,9 +6776,12 @@ class PlaybackService : MediaLibraryService() {
                 val lastStart = listenBrainzStartMs
                 val lastDuration = player?.duration?.takeIf { it > 0 }
                 CoroutineScope(Dispatchers.IO).launch {
-                    ListenBrainzManager.submitFinished(
-                        lbToken, lastSong, lastStart, System.currentTimeMillis(), lastDuration,
-                        AppSettings.listenBrainzPrimaryArtistOnly.value,
+                    ScrobbleRetry.submitListenBrainz(
+                        song = lastSong,
+                        startMs = lastStart,
+                        endMs = System.currentTimeMillis(),
+                        durationMs = lastDuration,
+                        primaryArtistOnly = AppSettings.listenBrainzPrimaryArtistOnly.value,
                     )
                 }
             }
@@ -6760,6 +6812,8 @@ class PlaybackService : MediaLibraryService() {
         crossfade = null
         mediaSession?.release()
         mediaSession = null
+        sessionFacade = null
+        activeSessionPlayer = null
         player?.removeListener(playbackListener)
         player?.removeAnalyticsListener(formatListener)
         player?.release()
@@ -7587,6 +7641,16 @@ class PlaybackService : MediaLibraryService() {
             session: MediaSession,
             controller: MediaSession.ControllerInfo,
         ): MediaSession.ConnectionResult {
+            if (!isControllerAllowed(
+                    packageName = controller.packageName,
+                    ownPackage = packageName,
+                    trusted = controller.isTrusted,
+                    automotive = session.isAutomotiveController(controller),
+                    autoCompanion = session.isAutoCompanionController(controller),
+                )
+            ) {
+                return MediaSession.ConnectionResult.reject()
+            }
             val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
                 .buildUpon()
                 .add(favoriteCommand)
@@ -7962,8 +8026,14 @@ class PlaybackService : MediaLibraryService() {
             // 1. If player currently holds items in its queue, resume from it
             val activePlayer = player
             if (activePlayer != null && activePlayer.mediaItemCount > 0) {
-                val currentItems = (0 until activePlayer.mediaItemCount).map { activePlayer.getMediaItemAt(it) }
-                val startIndex = activePlayer.currentMediaItemIndex.coerceIn(0, currentItems.size - 1)
+                // A head unit gets the same bounded window used for queue
+                // restoration, not a multi-megabyte Binder payload of thousands
+                // of fully-described MediaItems.
+                val count = activePlayer.mediaItemCount
+                val currentIndex = safeCurrentIndex(activePlayer.currentMediaItemIndex, count)
+                val window = LastPlayed.window(count, currentIndex)
+                val currentItems = window.map { activePlayer.getMediaItemAt(it) }
+                val startIndex = currentIndex - window.first
                 val startPositionMs = activePlayer.currentPosition.coerceAtLeast(0L)
                 return@future MediaSession.MediaItemsWithStartPosition(
                     ImmutableList.copyOf(currentItems),
@@ -8878,3 +8948,48 @@ private fun withoutUnreliablePlatformDecoders(selector: MediaCodecSelector) =
  */
 private val ffmpegDecodesAlac by lazy { FfmpegLibrary.supportsFormat(MimeTypes.AUDIO_ALAC) }
 private val ffmpegDecodesAc4 by lazy { FfmpegLibrary.supportsFormat(MimeTypes.AUDIO_AC4) }
+
+/** The session wrapper when present, because it routes pause to the active speaker. */
+internal fun sleepPauseTarget(sessionPlayer: Player?, localPlayer: Player?): Player? = sessionPlayer ?: localPlayer
+
+/** A valid index even when the player is empty. */
+internal fun safeCurrentIndex(current: Int, count: Int): Int =
+    if (count <= 0) 0 else current.coerceIn(0, count - 1)
+
+/** Version swaps are local-only; a remote speaker would be left playing the old cut. */
+internal fun shouldDeferVersionSwap(remoteSpeakerActive: Boolean): Boolean = remoteSpeakerActive
+
+/** Releases old focus owners before starting the replacement player. */
+internal fun retireThenStart(oldActive: ExoPlayer, oldSpare: ExoPlayer, newActive: ExoPlayer, playWhenReady: Boolean) {
+    oldActive.release()
+    oldSpare.release()
+    newActive.playWhenReady = playWhenReady
+}
+
+/** System/companion controllers that legitimately drive the media session. */
+private val TRUSTED_CONTROLLER_PACKAGES = setOf(
+    "android",
+    "com.android.systemui",
+    "com.android.bluetooth",
+    "com.google.android.gms",
+    "com.google.android.googlequicksearchbox",
+    "com.google.android.projection.gearhead",
+    "com.google.android.wearable.app",
+)
+
+/**
+ * Only this app, its system media surfaces, and the automotive/assistant
+ * controllers may connect. A random installed app must not be able to browse
+ * the library or send transport/custom commands.
+ */
+internal fun isControllerAllowed(
+    packageName: String,
+    ownPackage: String,
+    trusted: Boolean,
+    automotive: Boolean,
+    autoCompanion: Boolean,
+): Boolean = packageName == ownPackage ||
+    trusted ||
+    automotive ||
+    autoCompanion ||
+    packageName in TRUSTED_CONTROLLER_PACKAGES
