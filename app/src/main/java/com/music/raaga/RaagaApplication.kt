@@ -24,6 +24,7 @@ import com.music.raaga.data.innertube.Innertube
 import com.music.raaga.data.innertube.InnerTubeXResolver
 import com.music.raaga.data.listentogether.ListenTogether
 import com.music.raaga.data.scrobbling.LastFM
+import com.music.raaga.data.scrobbling.ScrobbleRetry
 import com.music.raaga.data.settings.AppSettings
 import com.music.raaga.data.settings.SearchHistory
 import com.music.raaga.data.sources.SourceRegistry
@@ -85,6 +86,9 @@ class RaagaApplication : Application(), SingletonImageLoader.Factory {
             CoroutineScope(Dispatchers.IO).launch { Innertube.ensureSessionScope() }
         }
         AppSettings.init(this, authStore)
+        // The durable scrobble queue: it has to be open before the first listen
+        // can be accepted, and delivery starts from the flush below.
+        ScrobbleRetry.install(this)
         com.music.raaga.data.backup.DriveBackup.init(this)
         com.music.raaga.data.FeedCache.init(this)
         LastPlayed.init(this)
@@ -119,6 +123,15 @@ class RaagaApplication : Application(), SingletonImageLoader.Factory {
                 }
             }
             initLastfm()
+            // Offline packages no record points at are reclaimed away from the
+            // startup path after Downloads.init finishes loading the record.
+            CoroutineScope(Dispatchers.IO).launch {
+                Downloads.reclaimOrphanedPackages(this@RaagaApplication)
+                Downloads.reclaimOrphanedArtwork(this@RaagaApplication)
+            }
+            // Listens queued before the app was killed go out now rather than
+            // waiting for the next play to trigger a flush.
+            ScrobbleRetry.flushAsync()
         }
         // backgroundInit runs SourceRegistry/InnerTubeXResolver/CanvasCache on a
         // background thread. Previously .join() blocked the main thread here, delaying
