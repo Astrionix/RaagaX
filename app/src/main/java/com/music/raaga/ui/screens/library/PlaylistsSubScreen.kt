@@ -75,6 +75,7 @@ fun PlaylistsSubScreen(
     onBack: () -> Unit,
     onPlaylistClick: (ShelfItem) -> Unit,
     onNewPlaylist: () -> Unit,
+    bottomPadding: androidx.compose.ui.unit.Dp = 0.dp,
     modifier: Modifier = Modifier,
 ) {
     var searchQuery by remember { mutableStateOf("") }
@@ -176,9 +177,13 @@ fun PlaylistsSubScreen(
                 modifier = Modifier.weight(1f),
                 horizontalPadding = 0.dp,
             )
-            IconButton(onClick = {
-                viewMode = if (viewMode == LibraryViewMode.GRID) LibraryViewMode.LIST else LibraryViewMode.GRID
-            }) {
+            Spacer(Modifier.width(4.dp))
+            IconButton(
+                onClick = {
+                    viewMode = if (viewMode == LibraryViewMode.GRID) LibraryViewMode.LIST else LibraryViewMode.GRID
+                },
+                modifier = Modifier.size(40.dp),
+            ) {
                 Icon(
                     imageVector = if (viewMode == LibraryViewMode.GRID) Icons.AutoMirrored.Rounded.ViewList else Icons.Rounded.GridView,
                     contentDescription = stringResource(R.string.view_mode),
@@ -186,7 +191,10 @@ fun PlaylistsSubScreen(
                     modifier = Modifier.size(22.dp),
                 )
             }
-            IconButton(onClick = { showSortSheet = true }) {
+            IconButton(
+                onClick = { showSortSheet = true },
+                modifier = Modifier.size(40.dp),
+            ) {
                 Icon(
                     imageVector = Icons.Rounded.Sort,
                     contentDescription = stringResource(R.string.sort_by),
@@ -194,7 +202,10 @@ fun PlaylistsSubScreen(
                     modifier = Modifier.size(22.dp),
                 )
             }
-            IconButton(onClick = onNewPlaylist) {
+            IconButton(
+                onClick = onNewPlaylist,
+                modifier = Modifier.size(40.dp),
+            ) {
                 Icon(
                     imageVector = Icons.Rounded.Add,
                     contentDescription = stringResource(R.string.new_playlist),
@@ -446,7 +457,7 @@ fun PlaylistsSubScreen(
                 }
 
                 item(span = { GridItemSpan(2) }) {
-                    Spacer(Modifier.height(100.dp))
+                    Spacer(Modifier.height(maxOf(bottomPadding, 100.dp)))
                 }
             }
         } else {
@@ -715,7 +726,7 @@ fun PlaylistsSubScreen(
                 }
 
                 item {
-                    Spacer(Modifier.height(100.dp))
+                    Spacer(Modifier.height(maxOf(bottomPadding, 100.dp)))
                 }
             }
         }
