@@ -82,8 +82,11 @@ import com.music.raaga.R
 import com.music.raaga.data.NerdStats
 import com.music.raaga.data.settings.AppSettings
 import com.music.raaga.playback.AudioOutputStatus
+import com.music.raaga.playback.AudioRouting
 import com.music.raaga.playback.audio.AudioDiagnostics
+import com.music.raaga.playback.audio.LosslessOutput
 import com.music.raaga.playback.audio.TransportType
+import com.music.raaga.playback.audio.bitperfect.BitPerfectOutput
 import com.music.raaga.ui.screens.library.RaagaCobaltBlue
 import com.music.raaga.ui.utils.containSheetGestures
 import dev.chrisbanes.haze.HazeState
@@ -102,17 +105,56 @@ private val PIPELINE_SCRIM_COLOR = Color.Black.copy(alpha = 0.55f)
 /**
  * Whether decoded samples are reaching the output unaltered, and what is
  * altering them when they aren't.
+ *
+ * Exactness here stops at the app and at integer sample values: Android's
+ * mixer may still resample what leaves it, and a lossy decoder that happens to
+ * emit integer PCM (no encoder priming) is not detected. The exclusive output
+ * ([bitPerfect], set under Settings → Bit-perfect output) is the one path where
+ * the samples reach the DAC unchanged, and every DSP stage is bypassed there.
  */
-private fun bitExactVerdict(
+internal fun directStatusText(
+    bitPerfectDriver: String?,
+    directPlaybackActual: Boolean,
+    directPlaybackRejected: Boolean,
+    directPlaybackSupported: Boolean,
+): String = when {
+    bitPerfectDriver != null -> "Active ($bitPerfectDriver, bypasses mixer)"
+    directPlaybackActual -> "Requested (Direct AudioTrack; mixer bypass unverified)"
+    directPlaybackRejected -> "Rejected"
+    directPlaybackSupported -> "Supported (Framework Mixed)"
+    else -> "Not Supported (Mixed Path)"
+}
+
+private fun rateText(hz: Int): String =
+    if (hz >= 1000) "${"%.1f".format(Locale.ROOT, hz / 1000f).removeSuffix(".0")} kHz" else "$hz Hz"
+
+internal fun bitExactVerdict(
+    dsd: Boolean = false,
+    bitPerfect: BitPerfectOutput.Status = BitPerfectOutput.Status(),
     outputExact: Boolean,
     outputExactDetail: String?,
     loudnessActive: Boolean,
     eqActive: Boolean,
     spatialActive: Boolean,
+    bluetooth: Boolean = false,
+    bluetoothCodec: String? = null,
 ): String = when {
+    dsd -> "No — converted to PCM"
+    bitPerfect.active && bitPerfect.dacLimited ->
+        "No — ${bitPerfect.sourceBits}-bit / ${rateText(bitPerfect.sourceRateHz)} converted to " +
+            "${bitPerfect.deviceName}'s max"
+    bitPerfect.active && bitPerfect.exact && bitPerfect.verified ->
+        "Yes — integer-exact to ${bitPerfect.deviceName}"
+    bitPerfect.active && bitPerfect.exact ->
+        "Unverified — Android mixer request"
+    bitPerfect.active -> "No — source isn't lossless PCM"
     loudnessActive -> "No — loudness normalization"
     eqActive -> "No — equalizer"
     spatialActive -> "No — spatial audio"
+    // aptX Lossless is the one bit-exact A2DP codec; calling it a
+    // lossy re-encode here would be wrong. LDAC/LHDC pass the addon gate but are lossy.
+    bluetooth && bluetoothCodec?.let(LosslessOutput::isBitExactBluetoothCodec) != true ->
+        "No — lossy Bluetooth${bluetoothCodec?.let { " ($it)" }.orEmpty()} re-encode"
     outputExact -> "Yes${outputExactDetail?.let { " ($it)" }.orEmpty()}"
     else -> "No — ${outputExactDetail ?: "converted downstream"}"
 }
@@ -133,6 +175,7 @@ fun AudioPipelineDialog(
 ) {
     val nerdStats by NerdStats.current.collectAsStateWithLifecycle()
     val outputStatus by AudioOutputStatus.current.collectAsStateWithLifecycle()
+    val bitPerfect by BitPerfectOutput.status.collectAsStateWithLifecycle()
     val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
 
     val eqEnabled by AppSettings.equalizerEnabled.collectAsStateWithLifecycle()
@@ -537,25 +580,23 @@ fun AudioPipelineDialog(
                     }
 
                     val exactVerdict = bitExactVerdict(
+                        bitPerfect = bitPerfect,
                         outputExact = outputStatus.outputExact,
                         outputExactDetail = outputStatus.outputExactDetail,
                         loudnessActive = loudnessNormalization && outputStatus.loudnessGainDb != null,
                         eqActive = eqEnabled,
                         spatialActive = spatialAudio,
+                        bluetooth = outputStatus.routeKind == AudioRouting.Kind.BLUETOOTH,
+                        bluetoothCodec = outputStatus.bluetoothTelemetry?.codecName,
                     )
 
-                    val directStatusText = when {
-                        outputStatus.transportType == TransportType.DIRECT_USB ->
-                            "Active (Direct Userspace USB)"
-                        outputStatus.directPlaybackActual ->
-                            "Active (Direct AudioTrack, Bypasses Mixer)"
-                        outputStatus.directPlaybackRejected ->
-                            "Rejected"
-                        outputStatus.directPlaybackSupported ->
-                            "Supported (Framework Mixed)"
-                        else ->
-                            "Not Supported (Mixed Path)"
-                    }
+                    val directStatusText = directStatusText(
+                        bitPerfectDriver = bitPerfect.driver.takeIf { bitPerfect.active }
+                            ?: if (outputStatus.transportType == TransportType.DIRECT_USB) "Direct Userspace USB" else null,
+                        directPlaybackActual = outputStatus.directPlaybackActual,
+                        directPlaybackRejected = outputStatus.directPlaybackRejected,
+                        directPlaybackSupported = outputStatus.directPlaybackSupported,
+                    )
 
                     PipelineStage(
                         icon = Icons.AutoMirrored.Rounded.VolumeUp,
