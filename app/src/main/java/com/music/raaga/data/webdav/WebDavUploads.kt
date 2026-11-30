@@ -81,6 +81,7 @@ object WebDavUploads {
         val password = com.music.raaga.data.settings.AppSettings.webdavPassword.value
         val root = WebDavConfig.normalizeUrl(url)
         require(WebDavConfig.isConfigured(root)) { "WebDAV is not configured" }
+        WebDavConfig.cleartextRefusal(root, cleartextAllowed = com.music.raaga.data.sources.cleartextPermitted(root))?.let { error(it) }
 
         val queue = songs.filter { isUploadable(it) }
         var uploaded = 0
