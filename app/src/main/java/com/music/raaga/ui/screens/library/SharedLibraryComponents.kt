@@ -90,7 +90,7 @@ fun LibrarySearchBar(
             .padding(horizontal = horizontalPadding, vertical = 6.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(Color(0xFF1C1C1E))
-            .padding(horizontal = 12.dp, vertical = 2.dp),
+            .padding(horizontal = 10.dp, vertical = 2.dp),
         contentAlignment = Alignment.CenterStart,
     ) {
         Row(
@@ -103,7 +103,6 @@ fun LibrarySearchBar(
                 tint = TextSecondaryGrey,
                 modifier = Modifier.size(20.dp),
             )
-            Spacer(Modifier.width(8.dp))
             TextField(
                 value = query,
                 onValueChange = onQueryChange,
@@ -112,6 +111,8 @@ fun LibrarySearchBar(
                         text = placeholder,
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextSecondaryGrey,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 },
                 singleLine = true,
