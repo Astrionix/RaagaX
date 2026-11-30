@@ -72,6 +72,7 @@ fun ImportAndSourcesSubScreen(
     onEditSmb: () -> Unit = {},
     onImportSpotifyPlaylist: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
+    bottomPadding: androidx.compose.ui.unit.Dp = 0.dp,
     modifier: Modifier = Modifier,
 ) {
     val webdavUrl by AppSettings.webdavUrl.collectAsStateWithLifecycle()
@@ -102,7 +103,7 @@ fun ImportAndSourcesSubScreen(
         modifier = modifier
             .fillMaxSize()
             .background(Color.Black),
-        contentPadding = PaddingValues(bottom = 120.dp),
+        contentPadding = PaddingValues(bottom = maxOf(bottomPadding, 120.dp)),
     ) {
         // Hero Card
         item(key = "import_hero") {
@@ -395,24 +396,25 @@ private fun SourceItemRow(
                     text = title,
                     style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
                     color = Color.White,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
+                Spacer(Modifier.height(2.dp))
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondaryGrey,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(6.dp))
+                CobaltBadge(
+                    text = statusText.uppercase(),
+                    backgroundColor = if (isConfigured) RaagaCobaltSurface else Color(0xFF2C2C2E),
+                    textColor = if (isConfigured) RaagaCobaltBlue else TextSecondaryGrey,
                 )
             }
             Spacer(Modifier.width(8.dp))
-            CobaltBadge(
-                text = statusText.uppercase(),
-                backgroundColor = if (isConfigured) RaagaCobaltSurface else Color(0xFF2C2C2E),
-                textColor = if (isConfigured) RaagaCobaltBlue else TextSecondaryGrey,
-            )
-            Spacer(Modifier.width(6.dp))
             Icon(
                 imageVector = Icons.Rounded.ChevronRight,
                 contentDescription = null,
