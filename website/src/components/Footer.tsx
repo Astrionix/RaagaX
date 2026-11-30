@@ -95,7 +95,7 @@ export const Footer: React.FC = () => {
               <li>
                 <a
                   href={RAAGAX_CONFIG.apkDownloadUrl}
-                  download="raaga-v2.0.0-arm64-v8a.apk"
+                  download={`raaga-${RAAGAX_CONFIG.versionName}-arm64-v8a.apk`}
                   className="text-red-400 hover:text-red-300 transition-colors"
                 >
                   Download APK ({RAAGAX_CONFIG.versionName})

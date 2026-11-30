@@ -49,6 +49,7 @@ export interface ReleaseConfig {
   buildType: string;
   directApkUrl: string;
   apkDownloadUrl: string;
+  universalApkUrl: string;
   devUniversalApkUrl: string;
   releaseNotesUrl: string;
   githubRepoUrl: string;
@@ -74,20 +75,21 @@ export interface ReleaseConfig {
 export const RAAGAX_CONFIG: ReleaseConfig = {
   appName: "Raaga",
   tagline: "Your Music. Without Limits.",
-  versionName: "v2.0.0",
-  versionCode: 42,
+  versionName: "v2.1.3",
+  versionCode: 44,
   minAndroid: "Android 8.0+ (Oreo, API 26)",
   targetAndroid: "Android 15+ (Vanilla Ice Cream, API 36)",
   ndkVersion: "27.2.12479018",
   cmakeVersion: "3.22.1",
-  fileSize: "~60 MB",
-  releaseDate: "October 2026",
+  fileSize: "~67.5 MB",
+  releaseDate: "November 2026",
   buildType: "Release Signed (R8 Minified, NDK 27)",
   // Mobile APK configurations
-  directApkUrl: "https://github.com/Astrionix/RaagaX/releases/download/v2.0.0/Raaga-prod-arm64-v8a-release.apk",
-  apkDownloadUrl: "https://github.com/Astrionix/RaagaX/releases/download/v2.0.0/Raaga-prod-arm64-v8a-release.apk",
-  devUniversalApkUrl: "https://github.com/Astrionix/RaagaX/releases/download/v2.0.0/Raaga-dev-universal-debug.apk",
-  releaseNotesUrl: "https://github.com/Astrionix/RaagaX/releases/tag/v2.0.0",
+  directApkUrl: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.3/Raaga-prod-arm64-v8a-release.apk",
+  apkDownloadUrl: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.3/Raaga-prod-arm64-v8a-release.apk",
+  universalApkUrl: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.3/Raaga-prod-universal-release.apk",
+  devUniversalApkUrl: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.3/Raaga-dev-universal-debug.apk",
+  releaseNotesUrl: "https://github.com/Astrionix/RaagaX/releases/tag/v2.1.3",
   githubRepoUrl: "https://github.com/Astrionix/RaagaX",
   discordCommunityUrl: "https://discord.gg/yGV2HqhSk",
   liveDomainUrl: "https://raaga.me",
@@ -98,33 +100,33 @@ export const RAAGAX_CONFIG: ReleaseConfig = {
   license: "GNU General Public License v3.0",
   // Android TV Builds (Google TV, Fire TV, Android TV)
   tv: {
-    version: "v2.0.0",
-    directApkUrl: "https://github.com/Astrionix/RaagaX/releases/download/v2.0.0/RaagaTV-prod-universal-release.apk",
-    universalApkUrl: "https://github.com/Astrionix/RaagaX/releases/download/v2.0.0/RaagaTV-prod-universal-release.apk",
-    arm64ApkUrl: "https://github.com/Astrionix/RaagaX/releases/download/v2.0.0/RaagaTV-prod-universal-release.apk",
-    armeabiV7aApkUrl: "https://github.com/Astrionix/RaagaX/releases/download/v2.0.0/RaagaTV-prod-universal-release.apk",
-    x86_64ApkUrl: "https://github.com/Astrionix/RaagaX/releases/download/v2.0.0/RaagaTV-prod-universal-release.apk",
-    size: "~87 MB",
+    version: "v2.1.3",
+    directApkUrl: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.3/RaagaTV-prod-universal-release.apk",
+    universalApkUrl: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.3/RaagaTV-prod-universal-release.apk",
+    arm64ApkUrl: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.3/RaagaTV-prod-universal-release.apk",
+    armeabiV7aApkUrl: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.3/RaagaTV-prod-universal-release.apk",
+    x86_64ApkUrl: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.3/RaagaTV-prod-universal-release.apk",
+    size: "~155 MB",
     minAndroid: "Android TV 8.0+ / Google TV / Fire TV",
   },
   // Dedicated Desktop Applications Configuration (Windows, macOS, Linux)
   desktop: {
-    version: "v2.0.0",
-    releaseNotesUrl: "https://github.com/Astrionix/RaagaX/releases/tag/v2.0.0",
+    version: "v2.1.3",
+    releaseNotesUrl: "https://github.com/Astrionix/RaagaX/releases/tag/v2.1.3",
     windows: {
-      setupExe: "https://github.com/Astrionix/RaagaX/releases/download/v2.0.0/Raaga-2.0.0-windows-setup.exe",
-      portableZip: "https://github.com/Astrionix/RaagaX/releases/download/v2.0.0/Raaga-2.0.0-windows-setup.exe",
-      size: "~302 MB",
+      setupExe: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.3/Raaga-2.1.3-windows-setup.exe",
+      portableZip: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.3/Raaga-2.1.3-windows-setup.exe",
+      size: "~303 MB",
     },
     macOS: {
-      arm64Dmg: "https://github.com/Astrionix/RaagaX/releases/download/v2.0.0/Raaga-2.0.0-macos-arm64.dmg",
-      x64Dmg: "https://github.com/Astrionix/RaagaX/releases/download/v2.0.0/Raaga-2.0.0-macos-x64.dmg",
-      size: "~314 MB",
+      arm64Dmg: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.3/Raaga-2.1.3-macos-x64.dmg",
+      x64Dmg: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.3/Raaga-2.1.3-macos-x64.dmg",
+      size: "~321 MB",
     },
     linux: {
-      appImage: "https://github.com/Astrionix/RaagaX/releases/download/v2.0.0/Raaga-2.0.0-linux-x86_64.AppImage",
-      deb: "https://github.com/Astrionix/RaagaX/releases/download/v2.0.0/Raaga-2.0.0-linux-amd64.deb",
-      rpm: "https://github.com/Astrionix/RaagaX/releases/download/v2.0.0/Raaga-2.0.0-linux-amd64.deb",
+      appImage: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.3/Raaga-2.1.3-linux-x86_64.AppImage",
+      deb: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.3/Raaga-2.1.3-linux-amd64.deb",
+      rpm: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.3/Raaga-2.1.3-linux-amd64.deb",
       size: "~291 MB",
     },
   },
