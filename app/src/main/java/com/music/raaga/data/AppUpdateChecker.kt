@@ -104,7 +104,7 @@ object AppUpdateChecker {
                 val tag = release["tag_name"]?.jsonPrimitive?.contentOrNull ?: return@firstNotNullOfOrNull null
                 val url = release["html_url"]?.jsonPrimitive?.contentOrNull ?: return@firstNotNullOfOrNull null
                 val notes = release["body"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                    ?: "🪔 Happy Diwali from Raaga! Enjoy high-fidelity audio, seamless 120Hz playback, and festive music. ✨"
+                    ?: "Raaga update with audio pipeline diagnostics, download recovery, reliability hardening, and UI polish."
                 val latest = tag.removePrefix("v")
                 val selected = selectApkAsset(release) ?: return@firstNotNullOfOrNull null
                 if (!isNewer(latest, BuildConfig.VERSION_NAME) && !force) return@firstNotNullOfOrNull null

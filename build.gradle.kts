@@ -33,8 +33,8 @@ buildscript {
     }
 }
 
-extra["raagaVersionCode"] = 41
-extra["raagaVersionName"] = "2.0.0"
+extra["raagaVersionCode"] = 43
+extra["raagaVersionName"] = "2.1.2"
 extra["raagaBetaSuffix"] = ""
 
 plugins {
