@@ -129,37 +129,38 @@ internal class ExclusiveTransport private constructor(
             val outputs = manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
             val wired = outputs.firstOrNull {
                 it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES || it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET
-            }
-            val offered = wired?.sampleRates?.takeIf { it.isNotEmpty() }?.toList() ?: BitPerfectPcm.STANDARD_RATES
+            } ?: throw BitPerfectTransportException("no_wired_output")
+            val offered = wired.sampleRates.takeIf { it.isNotEmpty() }?.toList() ?: BitPerfectPcm.STANDARD_RATES
             val rates = if (convert) BitPerfectPcm.rankRates(rate, offered + rate).take(MAX_RATE_ATTEMPTS) else listOf(rate)
             val depths = if (convert) listOf(32, 24, 16).filter { it <= sourceBits } else listOf(sourceBits)
             var openedRate = rate
             var failure: Throwable? = null
             var handle = 0L
-            // Try explicit device ID first, then fall back to device 0 (active default route)
-            // for devices whose audio HAL does not accept explicit AudioDeviceInfo IDs for AAudio exclusive MMAP.
-            val deviceCandidates = if (wired != null && wired.id != 0) listOf(wired.id, 0) else listOf(0)
-            search@ for (devId in deviceCandidates) {
-                for (candidate in rates) {
-                    for (bits in depths) {
-                        try {
-                            handle = ExclusiveNative.open(candidate, channels, bits, devId)
-                            openedRate = candidate
-                            break@search
-                        } catch (error: IllegalStateException) {
-                            failure = error
-                        } catch (error: UnsatisfiedLinkError) {
-                            throw BitPerfectTransportException("exclusive_unavailable", error)
-                        }
+            search@ for (candidate in rates) {
+                for (bits in depths) {
+                    try {
+                        handle = ExclusiveNative.open(candidate, channels, bits, wired.id)
+                        openedRate = candidate
+                        break@search
+                    } catch (error: IllegalStateException) {
+                        failure = error
+                    } catch (error: UnsatisfiedLinkError) {
+                        throw BitPerfectTransportException("exclusive_unavailable", error)
                     }
                 }
             }
             if (handle == 0L) throw BitPerfectTransportException("exclusive_unavailable", failure)
             try {
                 val device = ExclusiveNative.device(handle)
+                // AAudio may ignore the requested device and open the default
+                // route. Never accept a stream that is not on the wired DAC we
+                // asked for; the owner will report the accurate fallback.
+                if (device != wired.id) {
+                    throw BitPerfectTransportException("exclusive_device_mismatch")
+                }
                 val deviceObj = outputs.firstOrNull { it.id == device } ?: wired
-                val name = deviceObj?.productName?.toString()?.takeIf { it.isNotBlank() }
-                    ?: if (wired != null) "Built-in 3.5mm DAC" else "Built-in DAC"
+                val name = deviceObj.productName?.toString()?.takeIf { it.isNotBlank() }
+                    ?: "Built-in 3.5mm DAC"
                 return ExclusiveTransport(
                     manager = manager,
                     handle = handle,
@@ -171,7 +172,10 @@ internal class ExclusiveTransport private constructor(
                 )
             } catch (error: Exception) {
                 ExclusiveNative.close(handle)
-                throw BitPerfectTransportException("exclusive_unavailable", error)
+                // Keep a specific reason (exclusive_device_mismatch) intact so
+                // the owner can report the accurate fallback.
+                throw error as? BitPerfectTransportException
+                    ?: BitPerfectTransportException("exclusive_unavailable", error)
             }
         }
     }
