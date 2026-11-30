@@ -102,6 +102,7 @@ fun RecentlyAddedSubScreen(
     onPlayNext: (List<Song>) -> Unit = {},
     onDownloadSelected: (List<Song>) -> Unit = {},
     onAddToPlaylist: ((List<Song>) -> Unit)? = null,
+    bottomPadding: androidx.compose.ui.unit.Dp = 0.dp,
     modifier: Modifier = Modifier,
 ) {
     val allRecentTracks by LibrarySongAggregator.recentlyAddedTracks.collectAsState()
@@ -371,7 +372,7 @@ fun RecentlyAddedSubScreen(
                 }
 
                 item(span = { GridItemSpan(2) }) {
-                    Spacer(Modifier.height(if (isMultiSelectMode) 140.dp else 100.dp))
+                    Spacer(Modifier.height(maxOf(bottomPadding, if (isMultiSelectMode) 140.dp else 100.dp)))
                 }
             }
 
@@ -379,7 +380,7 @@ fun RecentlyAddedSubScreen(
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = 24.dp),
+                    .padding(bottom = maxOf(bottomPadding, 24.dp)),
             ) {
                 AnimatedVisibility(
                     visible = isMultiSelectMode,
