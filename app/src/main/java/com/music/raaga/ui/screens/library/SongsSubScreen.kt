@@ -82,6 +82,7 @@ fun SongsSubScreen(
     onAddToQueue: (List<Song>) -> Unit = {},
     onDownloadSelected: (List<Song>) -> Unit = {},
     onAddToPlaylist: ((List<Song>) -> Unit)? = null,
+    bottomPadding: androidx.compose.ui.unit.Dp = 0.dp,
     modifier: Modifier = Modifier,
 ) {
     var searchQuery by remember { mutableStateOf("") }
@@ -357,7 +358,7 @@ fun SongsSubScreen(
                 }
 
                 item {
-                    Spacer(Modifier.height(if (isMultiSelectMode) 140.dp else 100.dp))
+                    Spacer(Modifier.height(maxOf(bottomPadding, if (isMultiSelectMode) 140.dp else 100.dp)))
                 }
             }
 
@@ -374,7 +375,7 @@ fun SongsSubScreen(
                     },
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
-                        .padding(end = 4.dp),
+                        .padding(end = 4.dp, bottom = bottomPadding),
                 )
             }
         }
@@ -388,7 +389,7 @@ fun SongsSubScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 16.dp)
+                    .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = maxOf(bottomPadding, 16.dp))
                     .clip(RoundedCornerShape(20.dp))
                     .background(Color(0xFF1C1C1E))
                     .padding(horizontal = 20.dp, vertical = 14.dp),
