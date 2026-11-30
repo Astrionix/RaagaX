@@ -58,10 +58,18 @@ internal interface BitPerfectTransport {
     fun release()
 }
 
-internal enum class BitPerfectDriver(val label: String) {
+internal enum class BitPerfectDriver(val label: String, val releasesWhenIdle: Boolean = false) {
     ANDROID_MIXER("Android bit-perfect mixer"),
-    USB_DIRECT("Direct USB"),
-    AAUDIO_EXCLUSIVE("Direct / AAudio"),
+    USB_DIRECT("Direct USB", releasesWhenIdle = true),
+    AAUDIO_EXCLUSIVE("Direct / AAudio", releasesWhenIdle = true),
 }
+
+/**
+ * Direct USB and AAudio read back the granted format/rate/sharing mode.
+ * Android's mixer path cannot be queried for the actual mixer thread through
+ * the public SDK, so its bit-perfect status must remain unverified.
+ */
+internal fun driverIsIndependentlyVerified(driver: BitPerfectDriver): Boolean =
+    driver == BitPerfectDriver.USB_DIRECT || driver == BitPerfectDriver.AAUDIO_EXCLUSIVE
 
 internal class BitPerfectTransportException(message: String, cause: Throwable? = null) : Exception(message, cause)
