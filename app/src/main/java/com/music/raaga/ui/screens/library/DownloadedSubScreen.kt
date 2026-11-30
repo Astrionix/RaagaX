@@ -86,6 +86,7 @@ fun DownloadedSubScreen(
     onAddToQueue: (List<Song>) -> Unit = {},
     onDeleteSong: (Song) -> Unit = {},
     onAddToPlaylist: ((List<Song>) -> Unit)? = null,
+    bottomPadding: androidx.compose.ui.unit.Dp = 0.dp,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -161,7 +162,7 @@ fun DownloadedSubScreen(
             LibrarySearchBar(
                 query = searchQuery,
                 onQueryChange = { searchQuery = it },
-                placeholder = "Search in offline downloads",
+                placeholder = "Search downloads",
                 modifier = Modifier.weight(1f),
                 horizontalPadding = 0.dp,
             )
@@ -244,7 +245,7 @@ fun DownloadedSubScreen(
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 20.dp),
+                    contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = bottomPadding),
                 ) {
                     itemsIndexed(displayedSongs, key = { index, s -> "${s.localUri ?: s.videoId}_$index" }) { index, song ->
                         val isSelected = (song.localUri ?: song.videoId) in selectedSongIds
