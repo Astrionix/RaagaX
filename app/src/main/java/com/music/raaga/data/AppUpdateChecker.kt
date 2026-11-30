@@ -23,6 +23,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Request
 import java.io.File
+import java.security.MessageDigest
 
 /**
  * Raaga ships as a sideloaded APK off GitHub Releases rather than through
@@ -47,6 +48,9 @@ object AppUpdateChecker {
          * that frequently occur on `github.com/.../releases/download/`.
          */
         val apiUrl: String? = null,
+        /** SHA-256 GitHub published for the asset, without the `sha256:` prefix. */
+        val apkSha256: String? = null,
+        val apkSize: Long? = null,
     )
 
     sealed interface CheckResult {
@@ -104,7 +108,15 @@ object AppUpdateChecker {
                 val latest = tag.removePrefix("v")
                 val selected = selectApkAsset(release) ?: return@firstNotNullOfOrNull null
                 if (!isNewer(latest, BuildConfig.VERSION_NAME) && !force) return@firstNotNullOfOrNull null
-                UpdateInfo(latest, url, selected.browserUrl, notes, selected.apiUrl)
+                UpdateInfo(
+                    version = latest,
+                    releaseUrl = url,
+                    apkUrl = selected.browserUrl,
+                    notes = notes,
+                    apiUrl = selected.apiUrl,
+                    apkSha256 = selected.sha256,
+                    apkSize = selected.size,
+                )
             }
 
             if (candidate != null) {
@@ -129,16 +141,24 @@ object AppUpdateChecker {
         File(context.cacheDir, CACHE_SUBDIR).listFiles()?.forEach { it.delete() }
     }
 
-    private data class SelectedAsset(
+    internal data class SelectedAsset(
+        val name: String,
         val browserUrl: String,
         val apiUrl: String?,
+        val sha256: String?,
+        val size: Long?,
     )
 
     /**
      * Pick the best `.apk` asset matching the current build's flavor (dev vs prod)
      * and the device's CPU architecture (e.g. arm64-v8a or universal).
      */
-    private fun selectApkAsset(release: JsonObject): SelectedAsset? = runCatching {
+    internal fun selectApkAsset(
+        release: JsonObject,
+        isDevFlavor: Boolean = BuildConfig.APPLICATION_ID.contains("dev"),
+        isTv: Boolean = BuildConfig.APPLICATION_ID.contains("tv"),
+        supportedAbis: List<String> = Build.SUPPORTED_ABIS.map { it.lowercase() },
+    ): SelectedAsset? = runCatching {
         val assets = release["assets"]?.jsonArray
             ?.mapNotNull { it as? JsonObject }
             ?.filter { asset ->
@@ -147,10 +167,6 @@ object AppUpdateChecker {
             } ?: emptyList()
 
         if (assets.isEmpty()) return null
-
-        val isDevFlavor = BuildConfig.APPLICATION_ID.contains("dev")
-        val isTv = BuildConfig.APPLICATION_ID.contains("tv")
-        val supportedAbis = Build.SUPPORTED_ABIS.map { it.lowercase() }
 
         fun score(name: String): Int {
             val lower = name.lowercase()
@@ -180,9 +196,14 @@ object AppUpdateChecker {
             score(asset["name"]?.jsonPrimitive?.contentOrNull.orEmpty())
         } ?: return null
 
+        val name = best["name"]?.jsonPrimitive?.contentOrNull ?: return null
         val browserUrl = best["browser_download_url"]?.jsonPrimitive?.contentOrNull ?: return null
         val apiUrl = best["url"]?.jsonPrimitive?.contentOrNull
-        SelectedAsset(browserUrl, apiUrl)
+        val sha256 = best["digest"]?.jsonPrimitive?.contentOrNull
+            ?.removePrefix("sha256:")
+            ?.takeIf { it.length == 64 }
+        val size = best["size"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()
+        SelectedAsset(name, browserUrl, apiUrl, sha256, size)
     }.getOrNull()
 
     /** Retained for compatibility. */
@@ -230,6 +251,8 @@ object AppUpdateChecker {
 
             var lastError: Throwable? = null
             var downloadSuccess = false
+            var verifiedDigest: String? = null
+            var verifiedBytes = 0L
 
             for ((url, isApiAsset) in candidates) {
                 if (downloadCancelled) break
@@ -247,6 +270,8 @@ object AppUpdateChecker {
                             requestBuilder.header("Accept", "application/octet-stream")
                         }
 
+                        val digest = MessageDigest.getInstance("SHA-256")
+                        var readTotal = 0L
                         downloadClient.newCall(requestBuilder.build()).execute().use { response ->
                             if (!response.isSuccessful) {
                                 val code = response.code
@@ -263,7 +288,6 @@ object AppUpdateChecker {
                             body.byteStream().use { input ->
                                 target.outputStream().use { output ->
                                     val buffer = ByteArray(64 * 1024)
-                                    var readTotal = 0L
                                     while (true) {
                                         if (downloadCancelled) {
                                             _download.value = DownloadState.Idle
@@ -273,6 +297,7 @@ object AppUpdateChecker {
                                         val read = input.read(buffer)
                                         if (read == -1) break
                                         output.write(buffer, 0, read)
+                                        digest.update(buffer, 0, read)
                                         readTotal += read
                                         total?.let {
                                             _download.value =
@@ -284,6 +309,8 @@ object AppUpdateChecker {
                         }
 
                         if (target.exists() && target.length() > 0L) {
+                            verifiedDigest = digest.digest().joinToString("") { "%02x".format(java.util.Locale.ROOT, it) }
+                            verifiedBytes = readTotal
                             downloadSuccess = true
                             break
                         }
@@ -307,6 +334,20 @@ object AppUpdateChecker {
                 target.delete()
                 val errorMsg = lastError?.message ?: "Failed to download update APK"
                 throw IllegalStateException("Download failed: $errorMsg")
+            }
+
+            val expectedSize = info.apkSize
+            val failure = when {
+                expectedSize != null && verifiedBytes != expectedSize ->
+                    "Downloaded APK size does not match the release"
+                info.apkSha256 != null && !info.apkSha256.equals(verifiedDigest, ignoreCase = true) ->
+                    "Downloaded APK failed its SHA-256 check"
+                else -> null
+            }
+            if (failure != null) {
+                // Never leave a file that failed verification where a later install could pick it up.
+                target.delete()
+                error(failure)
             }
 
             _download.value = DownloadState.Ready(target)
@@ -341,8 +382,23 @@ object AppUpdateChecker {
      * Attempts silent unattended installation on Android 12+ (API 31+).
      * Returns true if session was created and committed, false if fallback to interactive install is required.
      */
+    private fun verifyPackageIdentity(context: Context, file: File): Boolean {
+        val archive = runCatching { context.packageManager.getPackageArchiveInfo(file.absolutePath, 0) }.getOrNull()
+        if (!isExpectedPackage(archive?.packageName, context.packageName)) {
+            file.delete()
+            _download.value = DownloadState.Failed("Downloaded APK is not ${context.packageName}")
+            return false
+        }
+        return true
+    }
+
+    /** Whether a downloaded APK's package is the one installed; an unreadable archive is not. */
+    internal fun isExpectedPackage(archivePackage: String?, ownPackage: String): Boolean =
+        archivePackage != null && archivePackage == ownPackage
+
     fun silentInstallApk(context: Context, file: File, version: String): Boolean {
         if (!file.exists() || file.length() == 0L) return false
+        if (!verifyPackageIdentity(context, file)) return false
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
             !context.packageManager.canRequestPackageInstalls()
@@ -426,6 +482,8 @@ object AppUpdateChecker {
             }
             return
         }
+
+        if (!verifyPackageIdentity(context, file)) return
 
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
         val installIntent = Intent(Intent.ACTION_VIEW).apply {
