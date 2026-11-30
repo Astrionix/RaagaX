@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -1058,11 +1059,18 @@ fun SettingsScreen(
             }
             val preferUsbDacTitle = stringResource(R.string.prefer_usb_dac)
             row(preferUsbDacTitle, "headphone", "output") {
-                SettingsSubRow(
+                SettingsRow(
+                    icon = Icons.Rounded.Usb,
                     title = preferUsbDacTitle,
-                    checked = preferUsbDac,
-                    onCheckedChange = AppSettings::setPreferUsbDac,
                     badge = stringResource(R.string.connected).takeIf { outputStatus.isUsb },
+                    trailing = {
+                        Switch(
+                            checked = preferUsbDac,
+                            onCheckedChange = AppSettings::setPreferUsbDac,
+                            colors = settingsSwitchColors(),
+                        )
+                    },
+                    onClick = { AppSettings.setPreferUsbDac(!preferUsbDac) },
                 )
             }
             val bitPerfectTitle = stringResource(R.string.bit_perfect_output)
@@ -1099,17 +1107,19 @@ fun SettingsScreen(
             }
             if (bitPerfectMode != BitPerfectMode.OFF) {
                 val convertForLimitedDac by AppSettings.convertForLimitedDac.collectAsStateWithLifecycle()
-                row(stringResource(R.string.convert_for_limited_dac), "dac", "convert") {
+                row(stringResource(R.string.convert_for_limited_dac), "dac", "convert", divided = false) {
                     SettingsSubRow(
                         title = stringResource(R.string.convert_for_limited_dac),
                         subtitle = stringResource(R.string.convert_for_limited_dac_subtitle),
                         checked = convertForLimitedDac,
                         onCheckedChange = AppSettings::setConvertForLimitedDac,
+                        indent = ICON_SIZE + ICON_GAP,
+                        titleMaxLines = 2,
                     )
                 }
                 if (bitPerfectMode == BitPerfectMode.USB_DIRECT) {
                     val usbAllowFixedVolume by AppSettings.usbAllowFixedVolume.collectAsStateWithLifecycle()
-                    row(stringResource(R.string.usb_allow_fixed_volume), "fixed", "volume") {
+                    row(stringResource(R.string.usb_allow_fixed_volume), "fixed", "volume", divided = false) {
                         SettingsSubRow(
                             title = stringResource(R.string.usb_allow_fixed_volume),
                             subtitle = stringResource(R.string.usb_allow_fixed_volume_subtitle),
@@ -1121,6 +1131,8 @@ fun SettingsScreen(
                                     AppSettings.setUsbAllowFixedVolume(false)
                                 }
                             },
+                            indent = ICON_SIZE + ICON_GAP,
+                            titleMaxLines = 2,
                         )
                     }
                 }
@@ -1144,12 +1156,13 @@ fun SettingsScreen(
             if (loudnessNormalization) {
                 val loudnessOffOnSpeakerTitle = stringResource(R.string.loudness_off_on_speaker)
                 val loudnessOffOnSpeaker by AppSettings.loudnessOffOnSpeaker.collectAsStateWithLifecycle()
-                row(loudnessOffOnSpeakerTitle, "speaker", "phone speaker") {
+                row(loudnessOffOnSpeakerTitle, "speaker", "phone speaker", divided = false) {
                     SettingsSubRow(
                         title = loudnessOffOnSpeakerTitle,
                         subtitle = "Bypass normalization when playing through device speakers",
                         checked = loudnessOffOnSpeaker,
                         onCheckedChange = AppSettings::setLoudnessOffOnSpeaker,
+                        indent = ICON_SIZE + ICON_GAP,
                     )
                 }
                 val loudnessTargetTitle = stringResource(R.string.loudness_target)
@@ -1196,6 +1209,7 @@ fun SettingsScreen(
                         checked = artwork.artTransition,
                         onCheckedChange = AppSettings::setAutoMixArtTransition,
                         enabled = !bitPerfectReady,
+                        indent = ICON_SIZE + ICON_GAP,
                         subtitleEndPadding = 12.dp,
                     )
                     SettingsSubRow(
@@ -1204,6 +1218,7 @@ fun SettingsScreen(
                         checked = artwork.miniPlayerTransition,
                         onCheckedChange = AppSettings::setAutoMixMiniPlayerTransition,
                         enabled = !bitPerfectReady,
+                        indent = ICON_SIZE + ICON_GAP,
                         titleMaxLines = 2,
                         subtitleEndPadding = 12.dp,
                     )
@@ -4003,6 +4018,9 @@ internal fun SettingsRow(
                 modifier = Modifier.size(ICON_SIZE),
             )
         }
+        val stackedValue = value?.takeIf {
+            trailing == null && (it.length > 12 || (title.length > 22 && it.length > 8))
+        }
         Spacer(Modifier.width(ICON_GAP))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -4010,13 +4028,23 @@ internal fun SettingsRow(
                     text = title,
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onBackground,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (badge != null) {
                     Spacer(Modifier.width(8.dp))
                     Badge(badge)
                 }
+            }
+            if (stackedValue != null) {
+                Text(
+                    text = stackedValue,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 2.dp, bottom = if (subtitle != null || subtitleContent != null) 2.dp else 0.dp),
+                )
             }
             if (subtitleContent != null) {
                 subtitleContent()
@@ -4033,12 +4061,14 @@ internal fun SettingsRow(
         if (trailing != null) {
             trailing()
         } else if (value != null || onClick != null) {
-            if (value != null) {
+            if (value != null && stackedValue == null) {
                 Text(
                     text = value,
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 136.dp),
                 )
                 Spacer(Modifier.width(4.dp))
             }
