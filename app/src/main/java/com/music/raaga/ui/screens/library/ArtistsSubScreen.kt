@@ -65,6 +65,7 @@ fun ArtistsSubScreen(
     artists: List<ShelfItem>,
     onBack: () -> Unit,
     onArtistClick: (ShelfItem) -> Unit,
+    bottomPadding: androidx.compose.ui.unit.Dp = 0.dp,
     modifier: Modifier = Modifier,
 ) {
     var searchQuery by remember { mutableStateOf("") }
@@ -423,7 +424,7 @@ fun ArtistsSubScreen(
                 }
 
                 item {
-                    Spacer(Modifier.height(100.dp))
+                    Spacer(Modifier.height(maxOf(bottomPadding, 100.dp)))
                 }
             }
 
@@ -440,7 +441,7 @@ fun ArtistsSubScreen(
                     },
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
-                        .padding(end = 4.dp),
+                        .padding(end = 4.dp, bottom = bottomPadding),
                 )
             }
         }
