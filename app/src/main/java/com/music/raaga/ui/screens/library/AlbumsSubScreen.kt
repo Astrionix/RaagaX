@@ -62,6 +62,7 @@ fun AlbumsSubScreen(
     onAlbumClick: (ShelfItem) -> Unit,
     onPlayAll: () -> Unit = {},
     onShuffleAll: () -> Unit = {},
+    bottomPadding: androidx.compose.ui.unit.Dp = 0.dp,
     modifier: Modifier = Modifier,
 ) {
     var searchQuery by remember { mutableStateOf("") }
@@ -269,7 +270,7 @@ fun AlbumsSubScreen(
             }
 
             item(span = { GridItemSpan(2) }) {
-                Spacer(Modifier.height(100.dp))
+                Spacer(Modifier.height(maxOf(bottomPadding, 100.dp)))
             }
         }
     }
