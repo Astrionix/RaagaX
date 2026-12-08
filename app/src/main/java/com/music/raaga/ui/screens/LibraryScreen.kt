@@ -544,6 +544,7 @@ internal fun LibraryGridShelf(
 ) {
     val leadingCount = leadingCards.size
     val visibleItems = shelf.items.take((LIBRARY_ROW_MAX_ITEMS - leadingCount).coerceAtLeast(0))
+    val cardKeys = remember(visibleItems) { shelfCardKeys(visibleItems) }
     Column(Modifier.padding(bottom = 26.dp)) {
         SectionHeader(
             title = shelf.title,
@@ -557,7 +558,8 @@ internal fun LibraryGridShelf(
             leadingCards.forEachIndexed { index, card ->
                 item(key = "leading_$index") { card() }
             }
-            items(visibleItems) { item ->
+            items(visibleItems.size, key = { cardKeys[it] }) { index ->
+                val item = visibleItems[index]
                 ShelfCard(
                     item = item,
                     onClick = { onItemClick(item) },
@@ -592,6 +594,7 @@ fun LibraryGridPage(
     val pinnedPlaylists by AppSettings.pinnedPlaylists.collectAsStateWithLifecycle()
     val librarySort by AppSettings.librarySort.collectAsStateWithLifecycle()
     val sortedShelf = shelf.pinnedAndSorted(pinnedPlaylists, librarySort)
+    val cardKeys = remember(sortedShelf.items) { shelfCardKeys(sortedShelf.items) }
     BoxWithConstraints(modifier.fillMaxSize()) {
         val grid = libraryGrid(maxWidth - PAGE_GUTTER * 2)
         LazyVerticalGrid(
@@ -602,7 +605,8 @@ fun LibraryGridPage(
             verticalArrangement = Arrangement.spacedBy(20.dp),
             modifier = Modifier.padding(horizontal = PAGE_GUTTER),
         ) {
-            items(sortedShelf.items, key = { it.browseId ?: it.title }) { item ->
+            items(sortedShelf.items.size, key = { cardKeys[it] }) { index ->
+                val item = sortedShelf.items[index]
                 ShelfCard(
                     item = item,
                     onClick = { onItemClick(item) },
@@ -692,3 +696,19 @@ private fun HomeShelf.sortedForLibrary(sort: LibrarySort): HomeShelf = when (sor
 
 /** The library feed whose cards are the account's own — see [PlaylistShelf]. */
 private const val PLAYLISTS = YtMusicRepository.PLAYLISTS_SHELF
+
+/**
+ * One key per card in a shelf row or grid, unique however the cards repeat. A lazy list or
+ * grid throws on a key it has seen twice, and two cards can share a browse id (a shelf that
+ * lists one twice) or, with none, a title. Prefixed so no card's key can collide with a
+ * leading or trailing card's key.
+ */
+internal fun shelfCardKeys(items: List<ShelfItem>): List<String> {
+    val seen = HashMap<String, Int>()
+    return items.map { item ->
+        val base = "card:" + (item.browseId ?: item.videoId ?: item.title)
+        val count = (seen[base] ?: 0) + 1
+        seen[base] = count
+        if (count == 1) base else "$base#$count"
+    }
+}
