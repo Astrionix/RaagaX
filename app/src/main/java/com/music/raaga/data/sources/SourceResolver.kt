@@ -882,6 +882,16 @@ object SourceResolver {
                 )
                 matches = listOf(canonical)
             }
+            matches = matches.filter { candidate ->
+                val res = StreamValidationInterceptor.validateCandidate(
+                    target = target,
+                    candidateTitle = candidate.title,
+                    candidateArtist = candidate.artist,
+                    candidateDurationSec = TrackMatcher.secondsOf(candidate.durationText),
+                    isVideo = candidate.isVideo,
+                )
+                res is ValidationResult.Passed
+            }
             // The extra bar for standing in for one specific recording: the
             // replacement has to be the same *length*, to the second or so. A
             // title and an artist can agree across two different edits of a
