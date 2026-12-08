@@ -281,7 +281,7 @@ object LibrarySongAggregator {
                     val combined = (raagaDownloads + deviceLocal).distinctBy { it.localUri ?: it.videoId }
                     _offlineSongs.value = combined
 
-                    // Merge imported tracks into recently added
+                    // Replace previous IMPORT entries cleanly so repeated refreshes never duplicate rows.
                     val now = System.currentTimeMillis() / 1000L
                     val importTracks = combined.map { track ->
                         val importAddedTime = track.localDateAddedSeconds?.takeIf { it > 0 }
@@ -294,9 +294,12 @@ object LibrarySongAggregator {
                             sourceTitle = "Device Audio",
                         )
                     }
-                    val currentRecent = _recentlyAddedTracks.value.toMutableList()
-                    currentRecent.addAll(importTracks)
-                    _recentlyAddedTracks.value = currentRecent.sortedByDescending { it.addedAtEpochSeconds }
+                    val nonImportRecent = _recentlyAddedTracks.value.filterNot {
+                        it.sourceType == AdditionSourceType.IMPORT
+                    }
+                    _recentlyAddedTracks.value = (nonImportRecent + importTracks)
+                        .distinctBy { "${it.sourceType}:${it.song.localUri ?: it.song.videoId}" }
+                        .sortedByDescending { it.addedAtEpochSeconds }
                 } catch (e: Exception) {
                     DebugLog.e("Raaga", "Error syncing offline songs", e)
                 } finally {
