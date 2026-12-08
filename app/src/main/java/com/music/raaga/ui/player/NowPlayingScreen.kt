@@ -1,5 +1,6 @@
 package com.music.raaga.ui.player
 
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.snapshots.Snapshot
 import kotlinx.coroutines.flow.collectLatest
@@ -116,19 +117,24 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.lerp
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
@@ -146,6 +152,7 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.layout.positionOnScreen
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -438,6 +445,35 @@ internal fun DrawScope.drawCropped(image: ImageBitmap, alpha: Float = 1f) {
         alpha = alpha,
     )
 }
+
+private const val DOCK_FADE_LEAD = 0.15f
+private const val DOCK_FADE_FLOOR = 1f / 255f
+private var lastHeroSettled = false
+
+private class DockFrame {
+    var anchor: Offset? by mutableStateOf(null)
+    var anchorFor = IntSize.Zero
+    var miniInBox: Rect? = null
+    var offset = 0f
+    var ride = 0f
+    var sleeve: Rect = Rect.Zero
+    private var cornerRadius = Dp.Unspecified
+    private var corner: Shape = RectangleShape
+    fun cornerShape(radius: Dp): Shape {
+        if (radius != cornerRadius) {
+            cornerRadius = radius
+            corner = RoundedCornerShape(radius)
+        }
+        return corner
+    }
+    var portalLeft = 0f
+    var portalTop = 0f
+    var portalScale = 1f
+    var host: LayoutCoordinates? = null
+    var landscapeArt: LayoutCoordinates? = null
+}
+
+private class LandscapeDockPose(val left: Float, val top: Float, val scale: Float)
 
 private val TileShape = RoundedCornerShape(8.dp)
 
@@ -1360,19 +1396,14 @@ fun NowPlayingScreen(
     // gives its frame up and takes it back every time the app leaves the screen,
     // and a banner that answered only to that would collapse behind the user's
     // back and blow itself out again in front of them on the way in.
-    var heroSettled by remember { mutableStateOf(false) }
-    // Success from the banner's own painter, rather than from the separate
-    // sleeve painter. Sharing one ImageRequest lets Coil share its cached
-    // bitmap, but it does not make two AsyncImage painters enter Success in
-    // the same frame. The sleeve must not hand over to a banner which is still
-    // empty just because its own painter finished first.
-    var heroArtLoaded by remember(art.url, art.attempt, heroMode) { mutableStateOf(false) }
+    var heroSettled by remember { mutableStateOf(lastHeroSettled) }
     LaunchedEffect(art, coverEntry, canvasRenderedState, artworkGate) {
         if (heroSettled) return@LaunchedEffect
         snapshotFlow {
             autoMixCover.framesFor(coverEntry, artworkGate) != null || art.loaded || canvasRenderedState.value
         }.first { it }
         heroSettled = true
+        lastHeroSettled = true
     }
     // The clip that gets the banner, if any. Hoisted because the still frame
     // underneath keys its handover on exactly what is mounted here: both are
