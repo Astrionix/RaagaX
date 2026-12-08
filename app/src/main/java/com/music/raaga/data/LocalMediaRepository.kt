@@ -151,17 +151,82 @@ object LocalMediaRepository {
             }
         }.onFailure { Log.w(TAG, "Failed scanning Music/Raaga directory: ${it.message}") }
 
+        // Scan user's custom SAF download folder as well if configured.
+        val customDownloadUri = AppSettings.downloadFolderUri.value
+        if (AppSettings.exportDownloads.value && customDownloadUri.isNotBlank()) {
+            extraSongs += scanSafFolder(context, customDownloadUri, knownUris)
+        }
+
         val filled = appDownloads.map { song ->
             val uri = song.localUri ?: return@map song
             val tags = scanned[uri] ?: return@map song
             song.copy(
                 albumName = song.albumName ?: tags.albumName,
-                localDateAddedSeconds = tags.dateAddedSeconds,
-                localDateModifiedSeconds = tags.dateModifiedSeconds,
+                localDateAddedSeconds = tags.dateAddedSeconds?.takeIf { it > 0 } ?: song.localDateAddedSeconds,
+                localDateModifiedSeconds = tags.dateModifiedSeconds?.takeIf { it > 0 } ?: song.localDateModifiedSeconds,
             )
         }
 
         (filled + extraSongs).distinctBy { it.localUri ?: it.videoId }
+    }
+
+    private fun scanSafFolder(
+        context: Context,
+        treeUriStr: String,
+        knownUris: MutableSet<String>,
+    ): List<Song> {
+        val found = mutableListOf<Song>()
+        runCatching {
+            val treeUri = Uri.parse(treeUriStr)
+            val treeDocId = DocumentsContract.getTreeDocumentId(treeUri)
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, treeDocId)
+            val projection = arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+                DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+            )
+            val folderDiskPath = selectedFolderDiskPath(treeUriStr)
+            context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                val idCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val mimeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                val modifiedCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+
+                while (cursor.moveToNext()) {
+                    val docId = cursor.getString(idCol) ?: continue
+                    val name = cursor.getString(nameCol) ?: continue
+                    val mime = if (mimeCol >= 0) cursor.getString(mimeCol) else null
+                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) continue
+                    val isAudio = mime?.startsWith("audio/") == true || isAudioFileName(name)
+                    if (!isAudio) continue
+
+                    val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId).toString()
+                    if (!knownUris.add(docUri)) continue
+
+                    val modifiedSec = if (modifiedCol >= 0 && !cursor.isNull(modifiedCol)) {
+                        cursor.getLong(modifiedCol).takeIf { it > 0 }?.div(1_000)
+                    } else {
+                        null
+                    }
+                    found.add(
+                        buildSongFromUri(
+                            context = context,
+                            uriStr = docUri,
+                            fileName = name,
+                            scanned = ScannedTags(
+                                null,
+                                null,
+                                modifiedSec,
+                                modifiedSec,
+                                folderDiskPath?.let { "$it/$name" },
+                            ),
+                        ),
+                    )
+                }
+            }
+        }.onFailure { Log.w(TAG, "Failed scanning SAF folder $treeUriStr: ${it.message}") }
+        return found
     }
 
     /**
@@ -173,6 +238,7 @@ object LocalMediaRepository {
         val artworkUrl: String?,
         val dateAddedSeconds: Long?,
         val dateModifiedSeconds: Long?,
+        val localPath: String? = null,
     )
 
     /** What MediaStore writes into a column it has nothing for. */
