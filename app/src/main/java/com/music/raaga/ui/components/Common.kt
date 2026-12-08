@@ -1,5 +1,10 @@
 package com.music.raaga.ui.components
 
+import android.Manifest
+import android.os.Build
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -29,9 +34,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.music.raaga.data.LibrarySongAggregator
+import com.music.raaga.data.LocalMediaRepository
 import com.music.raaga.data.settings.AppSettings
 import com.music.raaga.data.podcast.PodcastEpisodeStore
 import com.music.raaga.download.Downloads
@@ -82,6 +94,7 @@ import com.music.raaga.R
 import com.music.raaga.data.model.ROW_ART_PX
 import com.music.raaga.data.model.Song
 import com.music.raaga.data.model.artworkAt
+import com.music.raaga.ui.graphics.fadingEdges
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.Shape
@@ -103,6 +116,9 @@ fun Modifier.thumbnailBorder(shape: Shape): Modifier = this.border(
  * bars and the pages, is what keeps that true.
  */
 val PAGE_GUTTER = 10.dp
+
+/** Horizontal outer padding shared by floating bars and pages. */
+val BAR_GUTTER = PAGE_GUTTER
 
 /** Where a divider under a track row starts: clear of the 52dp of artwork. */
 val ROW_DIVIDER_INSET = PAGE_GUTTER + 68.dp
@@ -139,6 +155,8 @@ fun ExplicitSongTitle(
     style: TextStyle,
     color: Color,
     modifier: Modifier = Modifier,
+    badgeColor: Color = color,
+    fadeOverflow: Boolean = false,
 ) {
     Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
         if (song.isExplicit == true) {
@@ -147,7 +165,7 @@ fun ExplicitSongTitle(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .clip(RoundedCornerShape(3.dp))
-                    .background(color.copy(alpha = 0.18f))
+                    .background(badgeColor.copy(alpha = 0.18f))
                     .padding(horizontal = 4.dp, vertical = 1.dp),
             ) {
                 Text(
@@ -157,21 +175,59 @@ fun ExplicitSongTitle(
                         fontWeight = FontWeight.Bold,
                         lineHeight = 12.sp,
                     ),
-                    color = color.copy(alpha = 0.88f),
+                    color = badgeColor.copy(alpha = 0.88f),
                 )
             }
             Spacer(Modifier.width(6.dp))
         }
-        Text(
-            text = song.title,
-            style = style,
-            color = color,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
+        if (fadeOverflow) {
+            FadingLine(
+                text = song.title,
+                style = style,
+                color = color,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+        } else {
+            Text(
+                text = song.title,
+                style = style,
+                color = color,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        }
     }
 }
+
+/**
+ * One line of text that, where it is too long for its width, fades out at its
+ * end rather than ending in an ellipsis — see [fadingEdges].
+ */
+@Composable
+fun FadingLine(text: String, style: TextStyle, color: Color, modifier: Modifier = Modifier) {
+    var overflowing by remember { mutableStateOf(false) }
+    Text(
+        text = text,
+        style = style,
+        color = color,
+        maxLines = 1,
+        softWrap = false,
+        overflow = TextOverflow.Clip,
+        onTextLayout = { overflowing = it.didOverflowWidth },
+        // Only where it overflows: the fade is a layer of its own, and a line
+        // that fits has nothing to fade.
+        modifier = modifier.then(if (overflowing) Modifier.fadingEdges(LINE_FADE, end = FullFade) else Modifier),
+    )
+}
+
+/**
+ * How far a line too long for its space takes to fade out: measured off Apple
+ * Music's mini player, about 37pt, ending at the edge of the line's space.
+ */
+val LINE_FADE = 36.dp
+
+private val FullFade = { 1f }
 private const val HERO_CARD_FRACTION = 0.70f
 
 /**
