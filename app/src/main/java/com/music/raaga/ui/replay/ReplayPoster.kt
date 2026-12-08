@@ -401,7 +401,7 @@ private fun drawHeader(
     }
     canvas.drawText(title, MARGIN, 132f, type.heading(46f, 0xFFFFFFFF.toInt()))
     // The official Raaga logo at the top right
-    drawLogo(canvas, context, POSTER_W - MARGIN, 132f)
+    drawLogo(canvas, context, POSTER_W - MARGIN, 132f, height = 54f)
 
     val credit = listOfNotNull(
         holder.ifBlank { context.getString(R.string.default_replay_holder) },
@@ -708,7 +708,7 @@ internal fun drawLogo(
     }
     val drawW = width ?: (height * aspect)
     val left = right - drawW
-    val top = baseline - height
+    val top = baseline - height * 0.82f
     logo.setBounds(left.toInt(), top.toInt(), (left + drawW).toInt(), (top + height).toInt())
     logo.draw(canvas)
 }
