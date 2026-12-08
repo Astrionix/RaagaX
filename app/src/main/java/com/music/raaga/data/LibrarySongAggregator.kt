@@ -259,7 +259,7 @@ object LibrarySongAggregator {
                 try {
                     val raagaDef = async {
                         runCatching {
-                            Downloads.getDownloadedSongs(context)
+                            LocalMediaRepository.getDownloadedSongs(context)
                         }.getOrDefault(emptyList())
                     }
                     val localDef = async {
