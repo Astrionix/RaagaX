@@ -2022,6 +2022,13 @@ A safety checkpoint of your current state will be automatically created before r
     <string name="replay_year_summary_minutes">Minutes listened</string>
     <string name="replay_year_mute">Mute the story</string>
     <string name="replay_year_unmute">Unmute the story</string>
+    <string name="replay_week_tab">Week</string>
+    <string name="listening_streak">Listening Streak</string>
+    <string name="listening_streak_subtitle">Keep listening every day to build your streak</string>
+    <plurals name="listening_streak_days">
+        <item quantity="one">%1$d day</item>
+        <item quantity="other">%1$d days</item>
+    </plurals>
     <string name="best_part">Best Part</string>
     <string name="best_part_description">Skip to the best part</string>
 </resources>
