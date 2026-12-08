@@ -2676,6 +2676,11 @@ object AppSettings {
         prefs.edit().putString(KEY_HOME_RECENTS_VIEW_TYPE, value.name).apply()
     }
 
+    fun setDownloadFolderUri(value: String) {
+        downloadFolderUri.value = value
+        prefs.edit().putString(KEY_DOWNLOAD_FOLDER_URI, value).apply()
+    }
+
     fun setLocalMusicFolderUri(value: String) {
         localMusicFolderUri.value = value
         prefs.edit().putString(KEY_LOCAL_MUSIC_FOLDER_URI, value).apply()
@@ -2830,6 +2835,14 @@ object AppSettings {
     private fun readLibraryCategories(): List<String> {
         val stored = prefs.getString(KEY_LIBRARY_CATEGORIES, null) ?: return DEFAULT_LIBRARY_CATEGORIES
         var list = stored.split(",").filter { it.isNotBlank() && it != "MADE_FOR_YOU" }.map { if (it == "GENRES") "REPLAY" else it }
+        if ("LOCAL_MUSIC" !in list) {
+            val downloadedIdx = list.indexOf("DOWNLOADED")
+            list = if (downloadedIdx >= 0) {
+                list.take(downloadedIdx + 1) + "LOCAL_MUSIC" + list.drop(downloadedIdx + 1)
+            } else {
+                list + "LOCAL_MUSIC"
+            }
+        }
         if ("IMPORT_AND_SOURCES" !in list) {
             val replayIdx = list.indexOf("REPLAY")
             list = if (replayIdx >= 0) {
@@ -3074,6 +3087,7 @@ object AppSettings {
         "downloaded_tracks",
         "downloaded_tracks_metadata",
         "downloaded_collections",
+        KEY_DOWNLOAD_FOLDER_URI,
         KEY_LOCAL_MUSIC_FOLDER_URI,
         KEY_LAST_VERSION_CODE,
         KEY_SMART_BACKUP_ENABLED,
