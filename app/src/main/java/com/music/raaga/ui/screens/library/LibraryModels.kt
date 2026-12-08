@@ -3,13 +3,13 @@ package com.music.raaga.ui.screens.library
 import androidx.annotation.StringRes
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.QueueMusic
-import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.Color
@@ -32,7 +32,7 @@ enum class LibraryCategory(
     DOWNLOADED("DOWNLOADED", R.string.downloaded, Icons.Rounded.Download),
     LOCAL_MUSIC("LOCAL_MUSIC", R.string.local_music, Icons.Rounded.Folder),
     IMPORT_AND_SOURCES("IMPORT_AND_SOURCES", R.string.import_and_sources, Icons.Rounded.Storage),
-    REPLAY("REPLAY", R.string.replay, Icons.Rounded.Replay),
+    REPLAY("REPLAY", R.string.replay, Icons.Rounded.AutoAwesome),
     RECENTLY_ADDED("RECENTLY_ADDED", R.string.recently_added, Icons.Rounded.QueueMusic);
 
     companion object {
