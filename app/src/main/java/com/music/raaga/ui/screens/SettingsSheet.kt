@@ -564,8 +564,6 @@ fun SettingsScreen(
     // last one was scrolled to means nothing in it.
     val scrollState = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
     var isFirstSearchComposition by remember { mutableStateOf(true) }
-    var rootSettingsScrollPosition by rememberSaveable { androidx.compose.runtime.mutableIntStateOf(0) }
-    var previousSettingsCategory by remember { mutableStateOf<SettingsCategory?>(null) }
 
     LaunchedEffect(searchQuery) {
         if (isFirstSearchComposition && searchQuery.isEmpty()) {
@@ -578,31 +576,14 @@ fun SettingsScreen(
         }
     }
 
-    LaunchedEffect(activeCategory) {
-        if (activeCategory != null && previousSettingsCategory == null) {
-            // Drilling down into a subcategory: save main scroll position and reset to top
-            rootSettingsScrollPosition = scrollState.value
-            scrollState.scrollTo(0)
-        } else if (activeCategory == null && previousSettingsCategory != null) {
-            // Returning from subcategory: restore exact main settings scroll position
-            scrollState.scrollTo(rootSettingsScrollPosition)
-        }
-        previousSettingsCategory = activeCategory
-    }
-
     Column(
         modifier = modifier
             .fillMaxWidth()
             .verticalScroll(scrollState)
             .padding(contentPadding),
     ) {
-        if (searchQuery.isNotBlank() || activeCategory == null) {
-            Text(
-                text = stringResource(R.string.settings),
-                style = MaterialTheme.typography.displayLarge,
-                color = MaterialTheme.colorScheme.onBackground,
-                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 14.dp),
-            )
+        SettingsPageTitle(stringResource(activeCategory?.titleRes ?: R.string.settings))
+        if (activeCategory == null) {
             SearchField(
                 query = searchQuery,
                 onQueryChange = { searchQuery = it },
@@ -610,17 +591,26 @@ fun SettingsScreen(
                 placeholder = stringResource(R.string.settings_search_hint),
                 modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 4.dp),
             )
-        }
 
-        if (searchQuery.isNotBlank() || activeCategory == null) {
             SearchableSettingsGroup(search) {
                 val accountTitle = stringResource(R.string.account_integrations)
                 // What the row opens is the scrobbling screen, so the services it
                 // signs into are worth typing at this field even though none of
                 // them is named on the row itself.
                 row(accountTitle, "scrobbling", "last.fm", "listenbrainz") {
+                    val avatarUrl = account?.thumbnailUrl?.takeIf { signedIn }
                     SettingsRow(
                         icon = Icons.Rounded.Person,
+                        iconContent = avatarUrl?.let { url ->
+                            {
+                                AsyncImage(
+                                    model = url,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.size(ICON_SIZE).clip(CircleShape),
+                                )
+                            }
+                        },
                         title = accountTitle,
                         subtitle = account?.email?.takeIf { it.isNotBlank() }
                             ?: stringResource(if (signedIn) R.string.signed_in else R.string.not_signed_in),
@@ -645,191 +635,16 @@ fun SettingsScreen(
             }
         }
 
-        if (searchQuery.isBlank() && activeCategory == null) {
-            // Group 1: Sound & Offline
-            SettingsGroup(topSpacing = 16.dp) {
-                SettingsRow(
-                    icon = Icons.Rounded.GraphicEq,
-                    title = stringResource(R.string.audio_quality),
-                    subtitle = "Streaming quality, audio sources, Dolby Atmos",
-                    onClick = { onActiveCategoryChange(SettingsCategory.AUDIO_QUALITY) },
-                )
-                RowDivider()
-                SettingsRow(
-                    icon = Icons.Rounded.Download,
-                    title = stringResource(R.string.downloads),
-                    subtitle = stringResource(R.string.download_quality_subtitle, downloadQuality.perTrack),
-                    onClick = { onActiveCategoryChange(SettingsCategory.DOWNLOADS) },
-                )
-                RowDivider()
-                SettingsRow(
-                    icon = Icons.Rounded.Waves,
-                    title = stringResource(R.string.playback),
-                    subtitle = "Bit-perfect, USB DAC, volume, crossfade",
-                    onClick = { onActiveCategoryChange(SettingsCategory.PLAYBACK) },
-                )
-            }
-
-            // Group 2: Interface & System
-            SettingsGroup(topSpacing = 16.dp) {
-                SettingsRow(
-                    icon = Icons.Rounded.Brightness4,
-                    title = stringResource(R.string.appearance),
-                    subtitle = "Theme, liquid glass, animated canvas, lyrics blur",
-                    onClick = { onActiveCategoryChange(SettingsCategory.APPEARANCE) },
-                )
-                RowDivider()
-                SettingsRow(
-                    icon = Icons.Rounded.SmartDisplay,
-                    title = stringResource(R.string.content_preferences),
-                    subtitle = stringResource(R.string.content_preferences_subtitle),
-                    onClick = { onActiveCategoryChange(SettingsCategory.CONTENT_PREFERENCES) },
-                )
-                RowDivider()
-                SettingsRow(
-                    icon = RaagaIcons.Performance,
-                    title = stringResource(R.string.performance),
-                    subtitle = if (highPerformanceMode) {
-                        stringResource(R.string.high_performance_active, selectedPerformanceRefreshRate)
-                    } else {
-                        stringResource(R.string.high_performance_subtitle)
-                    },
-                    onClick = { onActiveCategoryChange(SettingsCategory.PERFORMANCE) },
-                )
-                RowDivider()
-                SettingsRow(
-                    icon = Icons.Rounded.Folder,
-                    title = stringResource(R.string.local_music),
-                    subtitle = LocalMediaRepository.selectedFolderLabel(localMusicFolderUri)
-                        ?: stringResource(R.string.all_audio_folders),
-                    onClick = { onActiveCategoryChange(SettingsCategory.LOCAL_MUSIC) },
-                )
-                RowDivider()
-                SettingsRow(
-                    icon = Icons.Rounded.Storage,
-                    title = stringResource(R.string.storage),
-                    subtitle = stringResource(R.string.song_cache_limit_subtitle, formatCacheSize(cacheLimitMb)),
-                    onClick = { onActiveCategoryChange(SettingsCategory.STORAGE) },
-                )
-            }
-
-            // Group 3: Data & Preferences
-            SettingsGroup(topSpacing = 16.dp) {
-                val lastBackupTime by AppSettings.lastBackupTime.collectAsStateWithLifecycle()
-                SettingsRow(
-                    icon = Icons.Rounded.Cloud,
-                    title = stringResource(R.string.backup_and_restore),
-                    subtitle = if (lastBackupTime > 0) {
-                        "Last backup: ${com.music.raaga.data.backup.formatBackupDate(lastBackupTime)}"
-                    } else {
-                        stringResource(R.string.backup_and_restore_subtitle)
-                    },
-                    onClick = { onActiveCategoryChange(SettingsCategory.BACKUP_AND_RESTORE) },
-                )
-                RowDivider()
-                SettingsRow(
-                    icon = Icons.Rounded.Sync,
-                    title = stringResource(R.string.your_data),
-                    subtitle = "Raaga Replay stats, JSON export",
-                    onClick = { onActiveCategoryChange(SettingsCategory.YOUR_DATA) },
-                )
-                if (remember { com.music.raaga.wear.WatchInstaller.available(context) }) {
-                    RowDivider()
-                    WearOsSettingsRow(onClick = onWearOs)
-                }
-                RowDivider()
-                SettingsRow(
-                    icon = Icons.Rounded.Tune,
-                    title = stringResource(R.string.miscellaneous),
-                    subtitle = "Swipe actions, lyrics sources",
-                    onClick = { onActiveCategoryChange(SettingsCategory.MISCELLANEOUS) },
-                )
-                RowDivider()
-                SettingsRow(
-                    icon = Icons.Rounded.Language,
-                    title = stringResource(R.string.language),
-                    subtitle = stringResource(languageDisplayNameRes(selectedLanguage)),
-                    onClick = { onActiveCategoryChange(SettingsCategory.LANGUAGE) },
-                )
-            }
-
-            // Group 4: Updates & Advanced
-            SettingsGroup(topSpacing = 16.dp) {
-                SettingsRow(
-                    icon = Icons.Rounded.SystemUpdate,
-                    title = stringResource(R.string.software_update),
-                    subtitle = when {
-                        checkingForUpdate -> stringResource(R.string.checking_for_updates)
-                        updateAvailable != null -> stringResource(R.string.update_available, updateAvailable.version)
-                        else -> "Version $version"
-                    },
-                    onClick = { onActiveCategoryChange(SettingsCategory.SOFTWARE_UPDATE) },
-                )
-                RowDivider()
-                SettingsRow(
-                    icon = Icons.Rounded.Extension,
-                    title = stringResource(R.string.advanced_options),
-                    subtitle = "Smart version alignment, nerd stats",
-                    onClick = { onActiveCategoryChange(SettingsCategory.ADVANCED_OPTIONS) },
-                )
-                RowDivider()
-                SettingsRow(
-                    icon = Icons.Rounded.Public,
-                    title = "Website",
-                    subtitle = "raaga.me",
-                    onClick = {
-                        try {
-                            context.startActivity(
-                                Intent(Intent.ACTION_VIEW, Uri.parse("https://raaga.me"))
-                            )
-                        } catch (_: Exception) {}
-                    },
-                )
-                RowDivider()
-                SettingsRow(
-                    icon = Icons.Rounded.DeleteSweep,
-                    title = stringResource(R.string.reset_to_defaults),
-                    subtitle = stringResource(R.string.reset_to_defaults_subtitle),
-                    onClick = { showResetConfirmDialog = true },
-                )
-            }
-        }
-
-        if (showResetConfirmDialog) {
-            AlertDialog(
-                onDismissRequest = { showResetConfirmDialog = false },
-                title = { Text(stringResource(R.string.reset_to_defaults)) },
-                text = { Text(stringResource(R.string.reset_to_defaults_confirm)) },
-                confirmButton = {
-                    TextButton(
-                        onClick = {
-                            showResetConfirmDialog = false
-                            com.music.raaga.data.settings.SettingsRepository.resetToDefaults()
-                            Toast.makeText(context, context.getString(R.string.reset_to_defaults_done), Toast.LENGTH_SHORT).show()
-                        }
-                    ) {
-                        Text(stringResource(R.string.reset_to_defaults_action), color = MaterialTheme.colorScheme.error)
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { showResetConfirmDialog = false }) {
-                        Text(stringResource(R.string.cancel))
-                    }
-                }
-            )
-        }
-
         // The row that used to sit at the top of this group was called
         // "Lossless / HQ Audio" and toggled `SourceRegistry.setModuleEnabled` —
         // it switched the *module source* on and off, not lossless. Sources
         // above lists that as the module's own row now. Lossless itself is no
         // longer a setting at all — see
         // [SourceResolver.requestForNow][com.music.raaga.data.sources.SourceResolver.requestForNow].
-        if (searchQuery.isNotBlank() || activeCategory == SettingsCategory.AUDIO_QUALITY) {
+        if (activeCategory == null || activeCategory == SettingsCategory.AUDIO_QUALITY) {
             SearchableSettingsGroup(
                 search,
-                header = if (searchQuery.isNotBlank()) stringResource(R.string.audio_quality) else null,
-                topSpacing = 8.dp,
+                header = stringResource(R.string.audio_quality),
             ) {
                 val sourceTitle = stringResource(R.string.source)
             val sourceSubtitle = stringResource(R.string.sources_subtitle)
@@ -873,27 +688,29 @@ fun SettingsScreen(
             // way — see [AppSettings.dolbyAtmos].
             val dolbyAtmosTitle = stringResource(R.string.dolby_atmos)
             row(dolbyAtmosTitle, "surround", "e-ac-3") {
-                SettingsRow(
-                    iconPainter = painterResource(R.drawable.ic_dolby_atmos),
-                    title = dolbyAtmosTitle,
-                    subtitle = stringResource(
-                        if (dolbyAtmosSupported) {
-                            R.string.dolby_atmos_subtitle
-                        } else {
-                            R.string.dolby_atmos_unavailable
+                BypassedByBitPerfect(bitPerfectReady) {
+                    SettingsRow(
+                        iconPainter = painterResource(R.drawable.ic_dolby_atmos),
+                        title = dolbyAtmosTitle,
+                        subtitle = stringResource(
+                            if (dolbyAtmosSupported) {
+                                R.string.dolby_atmos_subtitle
+                            } else {
+                                R.string.dolby_atmos_unavailable
+                            },
+                        ),
+                        enabled = dolbyAtmosSupported,
+                        trailing = {
+                            Switch(
+                                checked = dolbyAtmos && dolbyAtmosSupported,
+                                onCheckedChange = AppSettings::setDolbyAtmos,
+                                enabled = dolbyAtmosSupported,
+                                colors = settingsSwitchColors(),
+                            )
                         },
-                    ),
-                    enabled = dolbyAtmosSupported,
-                    trailing = {
-                        Switch(
-                            checked = dolbyAtmos && dolbyAtmosSupported,
-                            onCheckedChange = AppSettings::setDolbyAtmos,
-                            enabled = dolbyAtmosSupported,
-                            colors = settingsSwitchColors(),
-                        )
-                    },
-                    onClick = { AppSettings.setDolbyAtmos(!dolbyAtmos) },
-                )
+                        onClick = { AppSettings.setDolbyAtmos(!dolbyAtmos) },
+                    )
+                }
             }
             if (SHOW_LOCK_SCREEN_ART_FEATURE) {
                 val lockScreenArtTitle = stringResource(R.string.lock_screen_art)
@@ -967,6 +784,21 @@ fun SettingsScreen(
             }
         }
     }
+
+        // The categories, each a page of its own — until there is a query,
+        // when their rows answer here instead (below).
+        if (activeCategory == null && !searching) {
+            SettingsCategoryList(
+                onOpen = onActiveCategoryChange,
+                updateAvailable = updateAvailable != null,
+                checkingForUpdate = checkingForUpdate,
+            )
+            if (watchAvailable) {
+                SettingsGroup {
+                    WearOsSettingsRow(onClick = onWearOs)
+                }
+            }
+        }
 
         // Its own group rather than rows bolted onto the two above, because a
         // download is not a third kind of connection. The ceilings answer "what
