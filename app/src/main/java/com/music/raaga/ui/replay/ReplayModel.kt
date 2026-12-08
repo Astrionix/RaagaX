@@ -10,6 +10,7 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import java.time.YearMonth
 import androidx.compose.runtime.setValue
+import com.music.raaga.data.model.Song
 import com.music.raaga.data.stats.ArtistFacts
 import com.music.raaga.data.stats.ListeningStats
 import com.music.raaga.data.stats.ReplayPeriod
@@ -166,7 +167,7 @@ fun ReplaySummary.storyHeadline(context: Context, page: ReplayStoryPage): List<H
     ReplayStoryPage.INTRO -> runs(
         context.getString(R.string.replay_intro_start) to false,
         " " to false,
-        "Replay" to true,
+        "Wrapped" to true,
         " " to false,
         context.getString(R.string.replay_intro_end) to false,
     )
@@ -424,6 +425,19 @@ fun ReplaySummary.genreRows(limit: Int): List<ReplayRow> =
             plays = entry.plays,
         )
     }
+
+/** Picks a representative song by an artist matching [genreTitle], falling back to the top song. */
+fun ReplaySummary.topSongForGenre(genreTitle: String): Song? {
+    val target = genreTitle.trim().lowercase(Locale.ROOT)
+    val matchingArtists = artists.filter { entry ->
+        ArtistFacts.genresFor(entry.title).any { it.trim().lowercase(Locale.ROOT) == target }
+    }.map { it.title.trim().lowercase(Locale.ROOT) }.toSet()
+    return songs.firstOrNull { ranked ->
+        val primary = (ListeningStats.primaryArtist(ranked.song.artist) ?: ranked.song.artist)
+            .trim().lowercase(Locale.ROOT)
+        primary in matchingArtists
+    }?.song ?: songs.firstOrNull()?.song
+}
 
 /** One of the Replay headline cards shown on Library and inside Replay. */
 data class ReplayHeroCard(
