@@ -681,7 +681,7 @@
     <string name="no_lyrics_sources_enabled">Ninguna. No se buscarán letras.</string>
     <string name="song_cache_large_subtitle">Conserva hasta %1$s de audio descargado en el dispositivo. Puede ocupar una parte importante del espacio libre.</string>
     <string name="song_cache_limit_subtitle">Conserva el audio descargado para búsquedas instantáneas y nuevas reproducciones</string>
-    <string name="replay_genres_enabled_subtitle">Consulta en Last.fm los géneros de un artista. Solo se envía el nombre del artista.</string>
+    <string name="replay_genres_enabled_subtitle">Consulta en MusicBrainz los géneros de un artista. Solo se envía el nombre del artista.</string>
     <string name="replay_genres_disabled_subtitle">El gráfico de géneros de Replay permanece oculto mientras esta opción está desactivada</string>
     <string name="swipe_plays_next">Al deslizar una canción, se reproduce a continuación</string>
     <string name="swipe_adds_to_queue">Cuando está desactivado, deslizar añade la canción al final de la cola</string>
@@ -1367,4 +1367,10 @@
         <item quantity="one">%1$s importada (%2$d canción)</item>
         <item quantity="other">%1$s importada (%2$d canciones)</item>
     </plurals>
+    <string name="find_a_playlist">Buscar una lista</string>
+    <string name="no_playlists_match">Ninguna lista coincide con «%1$s»</string>
+    <string name="lastfm_waiting_for_approval">Autoriza a Raaga en la página de Last.fm y vuelve aquí. Se completará solo.</string>
+    <string name="lastfm_continue_in_browser">Continuar en Last.fm</string>
+    <string name="lastfm_open_again">Abrir Last.fm de nuevo</string>
+    <string name="lastfm_sign_in_expired">El inicio de sesión ha caducado. Toca Continuar en Last.fm para intentarlo de nuevo.</string>
 </resources>
