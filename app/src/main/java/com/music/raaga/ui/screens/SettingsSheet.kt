@@ -379,6 +379,7 @@ fun SettingsScreen(
     val downloadQuality by AppSettings.downloadQuality.collectAsStateWithLifecycle()
     val wifiOnlyDownloads by AppSettings.wifiOnlyDownloads.collectAsStateWithLifecycle()
     val exportDownloads by AppSettings.exportDownloads.collectAsStateWithLifecycle()
+    val downloadFolderUri by AppSettings.downloadFolderUri.collectAsStateWithLifecycle()
     val exportSyncedLyrics by AppSettings.exportSyncedLyrics.collectAsStateWithLifecycle()
     val exportArtwork by AppSettings.exportArtwork.collectAsStateWithLifecycle()
     val autoDownloadPlaylists by AppSettings.autoDownloadPlaylists.collectAsStateWithLifecycle()
@@ -430,16 +431,17 @@ fun SettingsScreen(
 
     // Filters the rows below — see [SettingsSearch]. Blank shows everything,
     // exactly as if the field weren't there.
-    var searchQuery by remember { mutableStateOf("") }
+    // Saveable so a search survives a trip into one of the pages it found.
+    var searchQuery by rememberSaveable { mutableStateOf("") }
     val cacheLimitMb = remember(cacheLimitBytes) { (cacheLimitBytes / (1024 * 1024)).toInt() }
     val selectedLanguage = remember {
         AppCompatDelegate.getApplicationLocales().get(0)?.language ?: Locale.getDefault().language
     }
 
-    BackHandler(enabled = searchQuery.isNotEmpty()) {
+    BackHandler(enabled = activeCategory == null && searchQuery.isNotEmpty()) {
         searchQuery = ""
     }
-    BackHandler(enabled = searchQuery.isEmpty() && activeCategory != null) {
+    BackHandler(enabled = activeCategory != null) {
         onActiveCategoryChange(null)
     }
 
@@ -462,10 +464,24 @@ fun SettingsScreen(
     var showPerformanceConfirmation by remember { mutableStateOf(false) }
     val backupScope = rememberCoroutineScope()
 
+    val (hasAudioPermission, requestAudioPermission) = rememberAudioPermissionState(showGrantedToast = true)
     val batterySettingsLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) {
         showPerformanceConfirmation = true
+    }
+    val downloadFolderPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(),
+    ) { folder ->
+        if (folder == null) return@rememberLauncherForActivityResult
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(
+                folder,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
+        }
+        AppSettings.setDownloadFolderUri(folder.toString())
+        LibrarySongAggregator.syncOfflineSongs(context, forceRefresh = true)
     }
     val localMusicFolderPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree(),
@@ -478,6 +494,10 @@ fun SettingsScreen(
             )
         }
         AppSettings.setLocalMusicFolderUri(folder.toString())
+        LibrarySongAggregator.syncOfflineSongs(context, forceRefresh = true)
+        if (!LocalMediaRepository.hasStoragePermission(context)) {
+            requestAudioPermission()
+        }
     }
 
     /**
@@ -531,7 +551,14 @@ fun SettingsScreen(
     // Made fresh on every pass rather than remembered: it tallies the rows
     // that answered to the query, and that tally has to start from zero each
     // time the query changes.
-    val search = SettingsSearch(searchQuery)
+    //
+    // A category page shows all of its rows, so it searches for nothing. The
+    // main page searches every category at once: typed into, it lays out the
+    // rows that answer from all of them, as the single page Settings once was.
+    val search = SettingsSearch(if (activeCategory == null) searchQuery else "", inPage = activeCategory != null)
+    val searching = activeCategory == null && searchQuery.isNotBlank()
+    fun shows(category: SettingsCategory) = activeCategory == category || searching
+    val watchAvailable = remember { com.music.raaga.wear.WatchInstaller.available(context) }
 
     // What is left after a keystroke is a different list, and the offset the
     // last one was scrolled to means nothing in it.
