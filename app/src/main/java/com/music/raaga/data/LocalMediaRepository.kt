@@ -4,13 +4,15 @@ import android.Manifest
 import android.content.ContentUris
 import android.content.Context
 import android.content.pm.PackageManager
+import android.database.Cursor
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.provider.DocumentsContract
 import android.provider.MediaStore
-import com.music.raaga.data.DebugLog as Log
+import android.provider.OpenableColumns
 import androidx.core.content.ContextCompat
+import com.music.raaga.data.DebugLog as Log
 import com.music.raaga.data.model.Song
 import com.music.raaga.data.settings.AppSettings
 import com.music.raaga.download.DownloadStore
@@ -24,9 +26,14 @@ object LocalMediaRepository {
 
     private const val TAG = "Raaga"
     private const val MIN_LOCAL_MUSIC_DURATION_MS = 30_000L
+    private const val EMBEDDED_ART_DIR = "embedded_art"
 
+    // `mp4` only ever reaches this list as an audio row — MediaStore files a
+    // video .mp4 under Video, not Audio — so it is the audio-only MP4s Dolby
+    // and Apple music downloads come as (AC-4, E-AC-3, ALAC). `dsf`/`dff` are
+    // DSD, which DsdExtractor plays.
     private val localMusicExtensions = setOf(
-        "mp3", "m4a", "flac", "ogg", "opus", "aac", "webm",
+        "mp3", "m4a", "mp4", "flac", "ogg", "opus", "aac", "webm", "dsf", "dff",
     )
 
     private val nonMusicPathSegments = listOf(
