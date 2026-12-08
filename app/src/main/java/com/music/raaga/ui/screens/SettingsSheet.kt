@@ -1336,11 +1336,10 @@ fun SettingsScreen(
         }
     }
 
-    if (searchQuery.isNotBlank() || activeCategory == SettingsCategory.APPEARANCE) {
+    if (shows(SettingsCategory.APPEARANCE)) {
         SearchableSettingsGroup(
             search,
-            header = if (searchQuery.isNotBlank()) stringResource(R.string.appearance) else null,
-            topSpacing = 8.dp,
+            header = stringResource(R.string.appearance),
         ) {
             val themeTitle = stringResource(R.string.theme)
             row(themeTitle, "dark mode", "light mode") {
@@ -1804,11 +1803,10 @@ fun SettingsScreen(
         }
     }
 
-    if (searchQuery.isNotBlank() || activeCategory == SettingsCategory.CONTENT_PREFERENCES) {
+    if (shows(SettingsCategory.CONTENT_PREFERENCES)) {
         SearchableSettingsGroup(
             search,
-            header = if (searchQuery.isNotBlank()) stringResource(R.string.content_preferences) else null,
-            topSpacing = 8.dp,
+            header = stringResource(R.string.content_preferences),
         ) {
             val showRecentsTitle = stringResource(R.string.show_home_recents)
             row(showRecentsTitle, "recents", "home", "history", "shelf") {
@@ -1921,11 +1919,10 @@ fun SettingsScreen(
         }
     }
 
-    if (searchQuery.isNotBlank() || activeCategory == SettingsCategory.PERFORMANCE) {
+    if (shows(SettingsCategory.PERFORMANCE)) {
         SearchableSettingsGroup(
             search,
-            header = if (searchQuery.isNotBlank()) stringResource(R.string.performance) else null,
-            topSpacing = 8.dp,
+            header = stringResource(R.string.performance),
         ) {
             val highPerformanceModeTitle = stringResource(R.string.high_performance_mode)
             row(highPerformanceModeTitle, "frame rate", "refresh rate", "hz", "battery", "smooth") {
@@ -1983,14 +1980,25 @@ fun SettingsScreen(
         }
     }
 
-    if (searchQuery.isNotBlank() || activeCategory == SettingsCategory.LOCAL_MUSIC) {
+    if (shows(SettingsCategory.LOCAL_MUSIC)) {
         SearchableSettingsGroup(
             search,
-            header = if (searchQuery.isNotBlank()) stringResource(R.string.local_music) else null,
-            topSpacing = 8.dp,
+            header = stringResource(R.string.local_music),
         ) {
+            if (!hasAudioPermission) {
+                val allowAccessTitle = stringResource(R.string.allow_audio_access_title)
+                row(allowAccessTitle, "permission", "audio", "access") {
+                    SettingsRow(
+                        icon = Icons.Rounded.LibraryMusic,
+                        title = allowAccessTitle,
+                        subtitle = stringResource(R.string.allow_audio_access_subtitle),
+                        value = stringResource(R.string.allow_audio_access),
+                        onClick = requestAudioPermission,
+                    )
+                }
+            }
             val localMusicFolderTitle = stringResource(R.string.local_music_folder)
-            row(localMusicFolderTitle, "folder", "offline", "files") {
+            row(localMusicFolderTitle, "folder", "offline", "files", divided = hasAudioPermission) {
                 SettingsRow(
                     icon = Icons.Rounded.Folder,
                     title = localMusicFolderTitle,
@@ -2006,7 +2014,10 @@ fun SettingsScreen(
                         icon = Icons.Rounded.LibraryMusic,
                         title = useAllAudioFoldersTitle,
                         subtitle = stringResource(R.string.use_all_audio_folders_subtitle),
-                        onClick = { AppSettings.setLocalMusicFolderUri("") },
+                        onClick = {
+                            AppSettings.setLocalMusicFolderUri("")
+                            LibrarySongAggregator.syncOfflineSongs(context, forceRefresh = true)
+                        },
                     )
                 }
             }
@@ -2019,11 +2030,17 @@ fun SettingsScreen(
                     trailing = {
                         Switch(
                             checked = filterNonMusicAudio,
-                            onCheckedChange = AppSettings::setFilterNonMusicAudio,
+                            onCheckedChange = { enabled ->
+                                AppSettings.setFilterNonMusicAudio(enabled)
+                                LibrarySongAggregator.syncOfflineSongs(context, forceRefresh = true)
+                            },
                             colors = settingsSwitchColors(),
                         )
                     },
-                    onClick = { AppSettings.setFilterNonMusicAudio(!filterNonMusicAudio) },
+                    onClick = {
+                        AppSettings.setFilterNonMusicAudio(!filterNonMusicAudio)
+                        LibrarySongAggregator.syncOfflineSongs(context, forceRefresh = true)
+                    },
                 )
             }
         }
