@@ -1295,4 +1295,80 @@
     <string name="card_songs_format">%1$s songs</string>
 
 
+    <string name="automix_art_transition">การเปลี่ยนภาพปก</string>
+    <string name="automix_art_transition_subtitle">ผสานภาพปกระหว่างเพลงอย่างนุ่มนวลระหว่าง AutoMix</string>
+    <string name="automix_mini_art_transition">การเปลี่ยนภาพปกในมินิเพลเยอร์</string>
+    <string name="automix_mini_art_transition_subtitle">แสดงการเปลี่ยนภาพปกในมินิเพลเยอร์ระหว่าง AutoMix</string>
+    <string name="show_best_part">ปุ่มท่อนที่ดีที่สุด</string>
+    <string name="show_best_part_subtitle">ปุ่มบนภาพปกที่ข้ามไปยังท่อนของเพลงที่คนเปิดซ้ำมากที่สุด</string>
+    <string name="replay_year_open">เปิด Replay %1$s ของคุณ</string>
+    <string name="replay_year_building">กำลังสร้างปีของคุณ…</string>
+    <string name="replay_year_opener_start">ปี</string>
+    <string name="replay_year_opener_end">ของคุณใน Raaga</string>
+    <string name="replay_year_opener_detail">มาย้อนดูสิ่งที่คุณฟังกัน</string>
+    <string name="replay_year_minutes_start">ปีนี้คุณฟังเพลงไปทั้งหมด</string>
+    <plurals name="replay_year_minutes_word">
+        <item quantity="other">นาที</item>
+    </plurals>
+    <string name="replay_year_minutes_days_start">เท่ากับ</string>
+    <string name="replay_year_minutes_days_value">%1$s วัน</string>
+    <string name="replay_year_minutes_hours_value">%1$s ชั่วโมง</string>
+    <string name="replay_year_minutes_days_end">ของเสียงเพลง</string>
+    <string name="replay_year_busiest_start">วันที่คุณฟังมากที่สุดคือ</string>
+    <string name="replay_year_busiest_minutes">ฟังเพลง %1$s นาทีในวันเดียว</string>
+    <string name="replay_year_busiest_song">ส่วนใหญ่คือ %1$s</string>
+    <string name="replay_year_clock_start">คุณกระตือรือร้นที่สุดราว</string>
+    <string name="replay_year_night_owl">นกฮูกยามดึก</string>
+    <string name="replay_year_night_owl_detail">การฟังส่วนใหญ่ของคุณเกิดขึ้นหลัง 22:00 น.</string>
+    <string name="replay_year_early_bird">คนตื่นเช้า</string>
+    <string name="replay_year_early_bird_detail">วันของคุณเริ่มต้นด้วยเพลงก่อน 10:00 น.</string>
+    <string name="replay_year_golden_hour">ช่วงเวลาทอง</string>
+    <string name="replay_year_golden_hour_detail">ช่วงเย็นคือเวลาของเสียงเพลง</string>
+    <string name="replay_year_daytime">นักฝันยามกลางวัน</string>
+    <string name="replay_year_daytime_detail">คุณเปิดเพลงไว้ตลอดทั้งวัน</string>
+    <string name="replay_year_all_day">ตลอด 24 ชั่วโมง</string>
+    <string name="replay_year_all_day_detail">ไม่ว่าเช้า กลางวัน หรือกลางคืน ก็มีเพลงเล่นอยู่เสมอ</string>
+    <string name="replay_year_genres_start">เสียงของคุณในปีนี้</string>
+    <string name="replay_year_artist_start">ศิลปินอันดับหนึ่งของคุณในปีนี้คือ…</string>
+    <string name="replay_year_minutes_together">อยู่ด้วยกัน %1$s นาที</string>
+    <string name="replay_year_top_artists">ศิลปินยอดนิยมของคุณ</string>
+    <string name="replay_year_song_start">และเพลงแห่งปีของคุณ…</string>
+    <plurals name="replay_year_played_times">
+        <item quantity="other">เล่น %1$s ครั้ง</item>
+    </plurals>
+    <string name="replay_year_top_songs">เพลงยอดนิยมอื่นๆ ของคุณ</string>
+    <string name="replay_year_albums">อัลบั้มที่คุณฟังวนอยู่</string>
+    <string name="replay_year_months">ปีของคุณ เดือนต่อเดือน</string>
+    <string name="replay_year_discovery_start">ปีนี้คุณได้สำรวจ</string>
+    <plurals name="replay_year_songs_word">
+        <item quantity="other">เพลง</item>
+    </plurals>
+    <plurals name="replay_year_artists_word">
+        <item quantity="other">ศิลปิน</item>
+    </plurals>
+    <plurals name="replay_year_albums_word">
+        <item quantity="other">อัลบั้ม</item>
+    </plurals>
+    <string name="replay_year_summary_title">%1$s ของคุณ</string>
+    <string name="replay_year_summary_artists">ศิลปินยอดนิยม</string>
+    <string name="replay_year_summary_songs">เพลงยอดนิยม</string>
+    <string name="replay_year_summary_minutes">จำนวนนาทีที่ฟัง</string>
+    <string name="replay_year_mute">ปิดเสียงสตอรี่</string>
+    <string name="replay_year_unmute">เปิดเสียงสตอรี่</string>
+    <string name="download_folder">โฟลเดอร์ดาวน์โหลด</string>
+    <string name="use_default_download_folder">ใช้โฟลเดอร์ดาวน์โหลดเริ่มต้น</string>
+    <string name="use_default_download_folder_subtitle">บันทึกไฟล์ที่ดาวน์โหลดไว้ใน Music/Raaga</string>
+    <string name="allow_audio_access">อนุญาตการเข้าถึง</string>
+    <string name="allow_audio_access_title">อนุญาตการเข้าถึงเสียง</string>
+    <string name="allow_audio_access_subtitle">ให้สิทธิ์เข้าถึงเสียงเพื่อแสดงโฟลเดอร์เพลงทั้งหมดในอุปกรณ์ของคุณ</string>
+    <string name="audio_access_granted">อนุญาตการเข้าถึงเสียงแล้ว</string>
+    <string name="playlist_import_failed">ไม่สามารถนำเข้าเพลย์ลิสต์ได้: %1$s</string>
+    <plurals name="offline_songs_count">
+        <item quantity="one">%1$d เพลงออฟไลน์</item>
+        <item quantity="other">%1$d เพลงออฟไลน์</item>
+    </plurals>
+    <plurals name="playlist_imported_count">
+        <item quantity="one">นำเข้า %1$s แล้ว (%2$d เพลง)</item>
+        <item quantity="other">นำเข้า %1$s แล้ว (%2$d เพลง)</item>
+    </plurals>
 </resources>
