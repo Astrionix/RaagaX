@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.music.raaga.R
 import com.music.raaga.data.model.ShelfItem
+import com.music.raaga.ui.screens.shelfCardKeys
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -115,6 +116,7 @@ fun AlbumsSubScreen(
             }
         }
 
+        val albumKeys = remember(displayedAlbums) { shelfCardKeys(displayedAlbums) }
         LazyVerticalGrid(
             columns = GridCells.Fixed(2),
             modifier = Modifier.fillMaxSize(),
@@ -137,7 +139,8 @@ fun AlbumsSubScreen(
                 }
             }
 
-            items(displayedAlbums, key = { it.browseId ?: it.title }) { album ->
+            items(displayedAlbums.size, key = { albumKeys[it] }) { index ->
+                val album = displayedAlbums[index]
                 var menuExpanded by remember { mutableStateOf(false) }
 
                 Column(
