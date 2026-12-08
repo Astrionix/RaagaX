@@ -937,11 +937,11 @@ fun SettingsScreen(
         }
     }
 
-    if (searchQuery.isNotBlank() || activeCategory == SettingsCategory.PLAYBACK) {
+    if (shows(SettingsCategory.PLAYBACK)) {
         SearchableSettingsGroup(
             search,
-            header = if (searchQuery.isNotBlank()) stringResource(R.string.playback) else null,
-            topSpacing = 8.dp,
+            header = stringResource(R.string.playback),
+            footer = stringResource(R.string.bit_perfect_bypassed_footer).takeIf { bitPerfectReady },
         ) {
             val preferMusicOnlyTitle = stringResource(R.string.prefer_music_only)
             row(preferMusicOnlyTitle, "video", "audio", "music video") {
@@ -1063,45 +1063,51 @@ fun SettingsScreen(
             }
             val loudnessTitle = stringResource(R.string.loudness_normalization)
             row(loudnessTitle, "loudness", "volume", "normalize", "replaygain", "lufs") {
-                SettingsRow(
-                    icon = Icons.Rounded.VolumeUp,
-                    title = loudnessTitle,
-                    subtitle = stringResource(R.string.loudness_normalization_subtitle),
-                    trailing = {
-                        Switch(
-                            checked = loudnessNormalization,
-                            onCheckedChange = AppSettings::setLoudnessNormalization,
-                            colors = settingsSwitchColors(),
-                        )
-                    },
-                    onClick = { AppSettings.setLoudnessNormalization(!loudnessNormalization) },
-                )
+                BypassedByBitPerfect(bitPerfectReady) {
+                    SettingsRow(
+                        icon = Icons.Rounded.VolumeUp,
+                        title = loudnessTitle,
+                        subtitle = stringResource(R.string.loudness_normalization_subtitle),
+                        trailing = {
+                            Switch(
+                                checked = loudnessNormalization,
+                                onCheckedChange = AppSettings::setLoudnessNormalization,
+                                colors = settingsSwitchColors(),
+                            )
+                        },
+                        onClick = { AppSettings.setLoudnessNormalization(!loudnessNormalization) },
+                    )
+                }
             }
             if (loudnessNormalization) {
                 val loudnessOffOnSpeakerTitle = stringResource(R.string.loudness_off_on_speaker)
                 val loudnessOffOnSpeaker by AppSettings.loudnessOffOnSpeaker.collectAsStateWithLifecycle()
                 row(loudnessOffOnSpeakerTitle, "speaker", "phone speaker", divided = false) {
-                    SettingsSubRow(
-                        title = loudnessOffOnSpeakerTitle,
-                        subtitle = "Bypass normalization when playing through device speakers",
-                        checked = loudnessOffOnSpeaker,
-                        onCheckedChange = AppSettings::setLoudnessOffOnSpeaker,
-                        indent = ICON_SIZE + ICON_GAP,
-                    )
+                    BypassedByBitPerfect(bitPerfectReady) {
+                        SettingsSubRow(
+                            title = loudnessOffOnSpeakerTitle,
+                            subtitle = "Bypass normalization when playing through device speakers",
+                            checked = loudnessOffOnSpeaker,
+                            onCheckedChange = AppSettings::setLoudnessOffOnSpeaker,
+                            indent = ICON_SIZE + ICON_GAP,
+                        )
+                    }
                 }
                 val loudnessTargetTitle = stringResource(R.string.loudness_target)
                 val loudnessTarget by AppSettings.loudnessTargetLufs.collectAsStateWithLifecycle()
                 row(loudnessTargetTitle, "target", "lufs", "gain") {
-                    SliderRow(
-                        icon = Icons.Rounded.Tune,
-                        title = loudnessTargetTitle,
-                        subtitle = stringResource(R.string.loudness_target_subtitle),
-                        value = stringResource(R.string.loudness_target_value, "%.1f".format(Locale.ROOT, loudnessTarget)),
-                        sliderValue = loudnessTarget,
-                        onSliderValue = { AppSettings.setLoudnessTargetLufs(it) },
-                        valueRange = AppSettings.MIN_LOUDNESS_TARGET_LUFS..AppSettings.MAX_LOUDNESS_TARGET_LUFS,
-                        steps = 27,
-                    )
+                    BypassedByBitPerfect(bitPerfectReady) {
+                        SliderRow(
+                            icon = Icons.Rounded.Tune,
+                            title = loudnessTargetTitle,
+                            subtitle = stringResource(R.string.loudness_target_subtitle),
+                            value = stringResource(R.string.loudness_target_value, "%.1f".format(Locale.ROOT, loudnessTarget)),
+                            sliderValue = loudnessTarget,
+                            onSliderValue = { AppSettings.setLoudnessTargetLufs(it) },
+                            valueRange = AppSettings.MIN_LOUDNESS_TARGET_LUFS..AppSettings.MAX_LOUDNESS_TARGET_LUFS,
+                            steps = 27,
+                        )
+                    }
                 }
             }
             // --- Automix (Smart DJ Transitions) ---
@@ -1112,52 +1118,56 @@ fun SettingsScreen(
                 automixTitle, "automix", "smart fade", "dj", "transitions",
                 artTransitionTitle.takeIf { smartFade }, miniArtTransitionTitle.takeIf { smartFade },
             ) {
-                SettingsRow(
-                    icon = Icons.Rounded.AutoAwesome,
-                    title = automixTitle,
-                    subtitle = stringResource(R.string.advanced_automix_subtitle),
-                    trailing = {
-                        Switch(
-                            checked = smartFade,
-                            onCheckedChange = AppSettings::setSmartFadeEnabled,
-                            colors = settingsSwitchColors(),
+                BypassedByBitPerfect(bitPerfectReady) {
+                    SettingsRow(
+                        icon = Icons.Rounded.AutoAwesome,
+                        title = automixTitle,
+                        subtitle = stringResource(R.string.advanced_automix_subtitle),
+                        trailing = {
+                            Switch(
+                                checked = smartFade,
+                                onCheckedChange = AppSettings::setSmartFadeEnabled,
+                                colors = settingsSwitchColors(),
+                            )
+                        },
+                        onClick = { AppSettings.setSmartFadeEnabled(!smartFade) },
+                    )
+                    if (smartFade) {
+                        val artwork by AppSettings.autoMixArtwork.collectAsStateWithLifecycle()
+                        SettingsSubRow(
+                            title = artTransitionTitle,
+                            subtitle = stringResource(R.string.automix_art_transition_subtitle),
+                            checked = artwork.artTransition,
+                            onCheckedChange = AppSettings::setAutoMixArtTransition,
+                            enabled = !bitPerfectReady,
+                            indent = ICON_SIZE + ICON_GAP,
+                            subtitleEndPadding = 12.dp,
                         )
-                    },
-                    onClick = { AppSettings.setSmartFadeEnabled(!smartFade) },
-                )
-                if (smartFade) {
-                    val artwork by AppSettings.autoMixArtwork.collectAsStateWithLifecycle()
-                    SettingsSubRow(
-                        title = artTransitionTitle,
-                        subtitle = stringResource(R.string.automix_art_transition_subtitle),
-                        checked = artwork.artTransition,
-                        onCheckedChange = AppSettings::setAutoMixArtTransition,
-                        enabled = !bitPerfectReady,
-                        indent = ICON_SIZE + ICON_GAP,
-                        subtitleEndPadding = 12.dp,
-                    )
-                    SettingsSubRow(
-                        title = miniArtTransitionTitle,
-                        subtitle = stringResource(R.string.automix_mini_art_transition_subtitle),
-                        checked = artwork.miniPlayerTransition,
-                        onCheckedChange = AppSettings::setAutoMixMiniPlayerTransition,
-                        enabled = !bitPerfectReady,
-                        indent = ICON_SIZE + ICON_GAP,
-                        titleMaxLines = 2,
-                        subtitleEndPadding = 12.dp,
-                    )
+                        SettingsSubRow(
+                            title = miniArtTransitionTitle,
+                            subtitle = stringResource(R.string.automix_mini_art_transition_subtitle),
+                            checked = artwork.miniPlayerTransition,
+                            onCheckedChange = AppSettings::setAutoMixMiniPlayerTransition,
+                            enabled = !bitPerfectReady,
+                            indent = ICON_SIZE + ICON_GAP,
+                            titleMaxLines = 2,
+                            subtitleEndPadding = 12.dp,
+                        )
+                    }
                 }
             }
             if (smartFade) {
                 val automixPerformanceTitle = stringResource(R.string.automix_performance)
                 row(automixPerformanceTitle, "cpu", "battery", "automix") {
-                    SettingsRow(
-                        icon = Icons.Rounded.Tune,
-                        title = automixPerformanceTitle,
-                        subtitle = stringResource(R.string.automix_performance_subtitle),
-                        value = automixPerformance.localizedLabel(),
-                        onClick = { pickingAutomixPerformance = true },
-                    )
+                    BypassedByBitPerfect(bitPerfectReady) {
+                        SettingsRow(
+                            icon = Icons.Rounded.Tune,
+                            title = automixPerformanceTitle,
+                            subtitle = stringResource(R.string.automix_performance_subtitle),
+                            value = automixPerformance.localizedLabel(),
+                            onClick = { pickingAutomixPerformance = true },
+                        )
+                    }
                 }
             }
 
@@ -1165,88 +1175,96 @@ fun SettingsScreen(
             val crossfadeTitle = stringResource(R.string.crossfade)
             val isCrossfadeOn = crossfadeMode != CrossfadeMode.OFF
             row(crossfadeTitle, "crossfade", "fade", "seconds", "overlap") {
-                SettingsRow(
-                    icon = Icons.Rounded.GraphicEq,
-                    title = crossfadeTitle,
-                    subtitle = stringResource(R.string.crossfade_subtitle),
-                    trailing = {
-                        Switch(
-                            checked = isCrossfadeOn,
-                            onCheckedChange = { on -> AppSettings.setCrossfadeEnabled(on) },
-                            colors = settingsSwitchColors(),
-                        )
-                    },
-                    onClick = { AppSettings.setCrossfadeEnabled(!isCrossfadeOn) },
-                )
+                BypassedByBitPerfect(bitPerfectReady) {
+                    SettingsRow(
+                        icon = Icons.Rounded.GraphicEq,
+                        title = crossfadeTitle,
+                        subtitle = stringResource(R.string.crossfade_subtitle),
+                        trailing = {
+                            Switch(
+                                checked = isCrossfadeOn,
+                                onCheckedChange = { on -> AppSettings.setCrossfadeEnabled(on) },
+                                colors = settingsSwitchColors(),
+                            )
+                        },
+                        onClick = { AppSettings.setCrossfadeEnabled(!isCrossfadeOn) },
+                    )
+                }
             }
             if (isCrossfadeOn) {
                 row(stringResource(R.string.crossfade_mode_manual), "crossfade", "seconds") {
-                    SliderRow(
-                        icon = Icons.Rounded.Tune,
-                        title = stringResource(R.string.crossfade_mode_manual),
-                        subtitle = stringResource(R.string.crossfade_mode_manual_desc),
-                        value = "${crossfadeSeconds}s",
-                        sliderValue = crossfadeSeconds.toFloat(),
-                        onSliderValue = { AppSettings.setCrossfadeSeconds(it.roundToInt()) },
-                        valueRange = 1f..12f,
-                        steps = 10,
-                    )
+                    BypassedByBitPerfect(bitPerfectReady) {
+                        SliderRow(
+                            icon = Icons.Rounded.Tune,
+                            title = stringResource(R.string.crossfade_mode_manual),
+                            subtitle = stringResource(R.string.crossfade_mode_manual_desc),
+                            value = "${crossfadeSeconds}s",
+                            sliderValue = crossfadeSeconds.toFloat(),
+                            onSliderValue = { AppSettings.setCrossfadeSeconds(it.roundToInt()) },
+                            valueRange = 1f..12f,
+                            steps = 10,
+                        )
+                    }
                 }
             }
             val skipSilenceTitle = stringResource(R.string.skip_silence)
             row(skipSilenceTitle, "silence") {
-                SettingsRow(
-                    icon = Icons.AutoMirrored.Rounded.VolumeOff,
-                    title = skipSilenceTitle,
-                    // Silence skipping is Media3's own processor, and
-                    // `DefaultAudioSink.configure` appends that processor list
-                    // only on its 16-bit branch — the float branch gets the
-                    // format converter and nothing else. So on a float track
-                    // this switch really does nothing, and the row says so
-                    // rather than letting someone toggle it and wonder. The
-                    // equaliser is unaffected: it runs upstream of that sink.
-                    subtitle = if (outputStatus.actualEncoding == AudioFormat.ENCODING_PCM_FLOAT) {
-                        stringResource(R.string.skip_silence_float_subtitle)
-                    } else {
-                        stringResource(R.string.skip_silence_subtitle)
-                    },
-                    trailing = {
-                        Switch(
-                            checked = skipSilence,
-                            onCheckedChange = AppSettings::setSkipSilence,
-                            colors = settingsSwitchColors(),
-                        )
-                    },
-                    onClick = { AppSettings.setSkipSilence(!skipSilence) },
-                )
+                BypassedByBitPerfect(bitPerfectReady) {
+                    SettingsRow(
+                        icon = Icons.AutoMirrored.Rounded.VolumeOff,
+                        title = skipSilenceTitle,
+                        // Silence skipping is Media3's own processor, and
+                        // `DefaultAudioSink.configure` appends that processor list
+                        // only on its 16-bit branch — the float branch gets the
+                        // format converter and nothing else. So on a float track
+                        // this switch really does nothing, and the row says so
+                        // rather than letting someone toggle it and wonder. The
+                        // equaliser is unaffected: it runs upstream of that sink.
+                        subtitle = if (outputStatus.actualEncoding == AudioFormat.ENCODING_PCM_FLOAT) {
+                            stringResource(R.string.skip_silence_float_subtitle)
+                        } else {
+                            stringResource(R.string.skip_silence_subtitle)
+                        },
+                        trailing = {
+                            Switch(
+                                checked = skipSilence,
+                                onCheckedChange = AppSettings::setSkipSilence,
+                                colors = settingsSwitchColors(),
+                            )
+                        },
+                        onClick = { AppSettings.setSkipSilence(!skipSilence) },
+                    )
+                }
             }
             val spatialAudioTitle = stringResource(R.string.spatial_audio)
             row(spatialAudioTitle, "surround", "3d") {
-                SettingsRow(
-                    icon = Icons.Rounded.SurroundSound,
-                    title = spatialAudioTitle,
-                    // Widening a JOC stream would fight the object-based mix
-                    // Dolby has already spatialized, so the service holds this
-                    // off for the duration of an Atmos track — see
-                    // `PlaybackService.applySpatialAudioEnabled`. Said on the
-                    // row because the switch stays where the listener left it,
-                    // and a switch reading "on" over an effect that is not
-                    // running is the same silent lie the equaliser screen used
-                    // to tell.
-                    subtitle = if (playingDolbyAtmos) {
-                        stringResource(R.string.spatial_audio_atmos_subtitle)
-                    } else {
-                        stringResource(R.string.spatial_audio_subtitle)
-                    },
-                    trailing = {
-                        Switch(
-                            checked = spatialAudio,
-                            onCheckedChange = AppSettings::setSpatialAudio,
-                            colors = settingsSwitchColors(),
-                        )
-                    },
-                    onClick = { AppSettings.setSpatialAudio(!spatialAudio) },
-                )
+                BypassedByBitPerfect(bitPerfectReady) {
+                    SettingsRow(
+                        icon = Icons.Rounded.SurroundSound,
+                        title = spatialAudioTitle,
+                        // Widening a JOC stream would fight the object-based mix
+                        // Dolby has already spatialized, so the service holds this
+                        // off for the duration of an Atmos track — see
+                        // `PlaybackService.applySpatialAudioEnabled`. Said on the
+                        // row because the switch stays where the listener left it,
+                        // and a switch reading "on" over an effect that is not
+                        // running is the same silent lie the equaliser screen used
+                        // to tell.
+                        subtitle = if (playingDolbyAtmos) {
+                            stringResource(R.string.spatial_audio_atmos_subtitle)
+                        } else {
+                            stringResource(R.string.spatial_audio_subtitle)
+                        },
+                        trailing = {
+                            Switch(
+                                checked = spatialAudio,
+                                onCheckedChange = AppSettings::setSpatialAudio,
+                                colors = settingsSwitchColors(),
+                            )
+                        },
+                        onClick = { AppSettings.setSpatialAudio(!spatialAudio) },
+                    )
+                }
             }
             // The system panel is not listed here as well. A device with a
             // Dolby or Dirac panel has something Raaga cannot reproduce and
@@ -1272,12 +1290,14 @@ fun SettingsScreen(
             }
             val equalizerTitle = stringResource(R.string.equalizer)
             row(equalizerTitle, "eq", "bass", "treble") {
-                SettingsRow(
-                    icon = Icons.Rounded.Tune,
-                    title = equalizerTitle,
-                    subtitle = stringResource(R.string.equalizer_subtitle),
-                    onClick = onEqualizer,
-                )
+                BypassedByBitPerfect(bitPerfectReady) {
+                    SettingsRow(
+                        icon = Icons.Rounded.Tune,
+                        title = equalizerTitle,
+                        subtitle = stringResource(R.string.equalizer_subtitle),
+                        onClick = onEqualizer,
+                    )
+                }
             }
             val releaseHardwareTitle = stringResource(R.string.release_hardware_on_pause)
             row(releaseHardwareTitle, "audio sink", "hardware lock", "pause", "dac", "battery") {
@@ -1297,19 +1317,21 @@ fun SettingsScreen(
             }
             val peakLimiterTitle = stringResource(R.string.peak_limiter)
             row(peakLimiterTitle, "peak limiter", "clipping", "anti-distortion", "equalizer") {
-                SettingsRow(
-                    icon = Icons.Rounded.GraphicEq,
-                    title = peakLimiterTitle,
-                    subtitle = stringResource(R.string.peak_limiter_subtitle),
-                    trailing = {
-                        Switch(
-                            checked = peakLimiterEnabled,
-                            onCheckedChange = AppSettings::setPeakLimiterEnabled,
-                            colors = settingsSwitchColors(),
-                        )
-                    },
-                    onClick = { AppSettings.setPeakLimiterEnabled(!peakLimiterEnabled) },
-                )
+                BypassedByBitPerfect(bitPerfectReady) {
+                    SettingsRow(
+                        icon = Icons.Rounded.GraphicEq,
+                        title = peakLimiterTitle,
+                        subtitle = stringResource(R.string.peak_limiter_subtitle),
+                        trailing = {
+                            Switch(
+                                checked = peakLimiterEnabled,
+                                onCheckedChange = AppSettings::setPeakLimiterEnabled,
+                                colors = settingsSwitchColors(),
+                            )
+                        },
+                        onClick = { AppSettings.setPeakLimiterEnabled(!peakLimiterEnabled) },
+                    )
+                }
             }
         }
     }
