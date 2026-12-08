@@ -115,6 +115,7 @@ class RaagaApplication : Application(), SingletonImageLoader.Factory {
             com.music.raaga.playback.audio.LosslessOutput.init(this@RaagaApplication)
             SpotifyToken.init(this@RaagaApplication)
             com.music.raaga.data.spotify.SpotifyAuthManager.init(this@RaagaApplication)
+            com.music.raaga.data.spotify.LocalPlaylistStore.init(this@RaagaApplication)
             if (AppSettings.consumeVersionUpdate(BuildConfig.VERSION_CODE)) {
                 AudioCache.clear()
                 SingletonImageLoader.get(this@RaagaApplication).let { loader ->
