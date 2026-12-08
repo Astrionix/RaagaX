@@ -67,6 +67,7 @@ import com.music.raaga.R
 import com.music.raaga.data.YtMusicRepository
 import com.music.raaga.data.model.ShelfItem
 import com.music.raaga.data.settings.AppSettings
+import com.music.raaga.ui.screens.shelfCardKeys
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -216,6 +217,7 @@ fun PlaylistsSubScreen(
         }
 
         // Content Area: Grid View vs List View
+        val playlistKeys = remember(displayedPlaylists) { shelfCardKeys(displayedPlaylists) }
         if (viewMode == LibraryViewMode.GRID) {
             LazyVerticalGrid(
                 columns = GridCells.Fixed(2),
@@ -332,7 +334,8 @@ fun PlaylistsSubScreen(
                 }
 
                 // Playlist Cards in 2-column Grid
-                items(displayedPlaylists, key = { it.browseId ?: it.title }) { playlist ->
+                items(displayedPlaylists.size, key = { playlistKeys[it] }) { index ->
+                    val playlist = displayedPlaylists[index]
                     val isPinned = playlist.browseId != null && playlist.browseId in pinnedPlaylists
                     var menuExpanded by remember { mutableStateOf(false) }
 
@@ -606,7 +609,8 @@ fun PlaylistsSubScreen(
                 }
 
                 // Playlist Items in List
-                items(displayedPlaylists, key = { it.browseId ?: it.title }) { playlist ->
+                items(displayedPlaylists.size, key = { playlistKeys[it] }) { index ->
+                    val playlist = displayedPlaylists[index]
                     val isPinned = playlist.browseId != null && playlist.browseId in pinnedPlaylists
                     var menuExpanded by remember { mutableStateOf(false) }
 
