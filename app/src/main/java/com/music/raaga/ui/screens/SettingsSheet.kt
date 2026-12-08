@@ -3745,6 +3745,93 @@ private fun AutoDownloadPlaylistSheet(
     }
 }
 
+/**
+ * A setting the bit-perfect output bypasses, faded and closed to touch while
+ * that output is ready. With the mode on but its DAC unplugged the setting
+ * works, and looks it.
+ */
+@Composable
+private fun BypassedByBitPerfect(bypassed: Boolean, content: @Composable () -> Unit) {
+    val alpha by animateFloatAsState(if (bypassed) 0.38f else 1f, label = "bypassed")
+    Column(
+        Modifier
+            .alpha(alpha)
+            .then(
+                if (bypassed) {
+                    Modifier.pointerInput(Unit) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial).consume()
+                            var sideways: Boolean? = null
+                            var travel = Offset.Zero
+                            do {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                event.changes.forEach { change ->
+                                    when {
+                                        change.changedToUpIgnoreConsumed() -> change.consume()
+                                        change.positionChanged() -> {
+                                            travel += change.positionChange()
+                                            if (sideways == null && travel.getDistance() > viewConfiguration.touchSlop / 2) {
+                                                sideways = abs(travel.x) > abs(travel.y)
+                                            }
+                                            if (sideways == true) change.consume()
+                                        }
+                                    }
+                                }
+                            } while (event.changes.any { it.pressed })
+                        }
+                    }
+                } else {
+                    Modifier
+                },
+            ),
+    ) {
+        content()
+    }
+}
+
+/** The main page's list of categories: a glyph and a name each, and a chevron into it. */
+@Composable
+private fun SettingsCategoryList(
+    onOpen: (SettingsCategory) -> Unit,
+    updateAvailable: Boolean,
+    checkingForUpdate: Boolean,
+) {
+    val categories = remember { SettingsCategory.entries.filter { it != SettingsCategory.AUDIO_QUALITY } }
+    SettingsGroup {
+        categories.forEachIndexed { index, category ->
+            if (index > 0) RowDivider()
+            val showUpdateStatus = category == SettingsCategory.SOFTWARE_UPDATE && (checkingForUpdate || updateAvailable)
+            SettingsRow(
+                icon = category.icon,
+                title = stringResource(category.titleRes),
+                trailing = if (showUpdateStatus) {
+                    {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (checkingForUpdate) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primary),
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Chevron()
+                        }
+                    }
+                } else null,
+                onClick = { onOpen(category) },
+            )
+        }
+    }
+}
+
 // ---- Building blocks --------------------------------------------------------
 
 internal val GroupShape = RoundedCornerShape(14.dp)
@@ -3766,7 +3853,11 @@ internal val TEXT_INSET = ROW_INSET + ICON_SIZE + ICON_GAP
  * every group has had its turn, which is why this is made fresh on each pass
  * rather than remembered.
  */
-private class SettingsSearch(query: String) {
+private class SettingsSearch(
+    query: String,
+    /** Drawing one category's page rather than the main one: its top bar and title name it. */
+    val inPage: Boolean = false,
+) {
     // Trimmed, because a trailing space is a typo rather than a search for
     // something ending in one — and on a phone keyboard it is one keystroke
     // away from every word typed.
@@ -3820,7 +3911,7 @@ private class SettingsGroupScope(
  * that didn't, so a filtered card is indistinguishable from a hand-written one.
  */
 @Composable
-private fun SearchableSettingsGroup(
+private inline fun SearchableSettingsGroup(
     search: SettingsSearch,
     header: String? = null,
     footer: String? = null,
@@ -3830,7 +3921,15 @@ private fun SearchableSettingsGroup(
     val scope = SettingsGroupScope(search, header)
     scope.content()
     if (scope.entries.isEmpty()) return
-    SettingsGroup(header = header, footer = footer, topSpacing = topSpacing) {
+    // A category's page is titled by its large heading; the header over its
+    // first card would only say the same word again. The card takes the
+    // header's place, straight under the heading.
+    val inPageHeader = header != null && search.inPage
+    SettingsGroup(
+        header = header.takeUnless { inPageHeader },
+        footer = footer,
+        topSpacing = if (inPageHeader) 0.dp else topSpacing,
+    ) {
         scope.entries.forEachIndexed { index, entry ->
             when {
                 index > 0 && entry.divided -> RowDivider()
@@ -3839,7 +3938,9 @@ private fun SearchableSettingsGroup(
                 // has nothing to sit under, so it is given that room back.
                 index == 0 && !entry.divided -> Spacer(Modifier.height(10.dp))
             }
-            entry.content()
+            CompositionLocalProvider(LocalSubRowStandalone provides entry.divided) {
+                entry.content()
+            }
         }
     }
 }
@@ -3994,6 +4095,7 @@ internal fun SettingsRow(
     badge: String? = null,
     enabled: Boolean = true,
     iconPainter: Painter? = null,
+    iconContent: (@Composable () -> Unit)? = null,
     onClick: (() -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
 ) {
@@ -4006,7 +4108,9 @@ internal fun SettingsRow(
             .padding(horizontal = ROW_INSET, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (iconPainter != null) {
+        if (iconContent != null) {
+            iconContent()
+        } else if (iconPainter != null) {
             Icon(
                 painter = iconPainter,
                 contentDescription = null,
@@ -4020,9 +4124,6 @@ internal fun SettingsRow(
                 tint = MaterialTheme.colorScheme.onBackground,
                 modifier = Modifier.size(ICON_SIZE),
             )
-        }
-        val stackedValue = value?.takeIf {
-            trailing == null && (it.length > 12 || (title.length > 22 && it.length > 8))
         }
         Spacer(Modifier.width(ICON_GAP))
         Column(Modifier.weight(1f)) {
@@ -4039,16 +4140,6 @@ internal fun SettingsRow(
                     Badge(badge)
                 }
             }
-            if (stackedValue != null) {
-                Text(
-                    text = stackedValue,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 2.dp, bottom = if (subtitle != null || subtitleContent != null) 2.dp else 0.dp),
-                )
-            }
             if (subtitleContent != null) {
                 subtitleContent()
             } else if (subtitle != null) {
@@ -4064,7 +4155,7 @@ internal fun SettingsRow(
         if (trailing != null) {
             trailing()
         } else if (value != null || onClick != null) {
-            if (value != null && stackedValue == null) {
+            if (value != null) {
                 Text(
                     text = value,
                     style = MaterialTheme.typography.bodyLarge,
@@ -4079,6 +4170,8 @@ internal fun SettingsRow(
         }
     }
 }
+
+private val LocalSubRowStandalone = staticCompositionLocalOf { false }
 
 /**
  * A toggle that reads as part of the option above it rather than a setting
@@ -4102,7 +4195,12 @@ internal fun SettingsSubRow(
             .fillMaxWidth()
             .clickable(enabled = enabled) { onCheckedChange(!checked) }
             .alpha(if (enabled) 1f else 0.45f)
-            .padding(start = ROW_INSET + indent, end = ROW_INSET, top = 0.dp, bottom = 10.dp),
+            .padding(
+                start = ROW_INSET + indent,
+                end = ROW_INSET,
+                top = if (LocalSubRowStandalone.current) 10.dp else 0.dp,
+                bottom = 10.dp,
+            ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
@@ -4132,6 +4230,7 @@ internal fun SettingsSubRow(
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
+            enabled = enabled,
             colors = settingsSwitchColors(),
         )
     }
