@@ -41,11 +41,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -184,6 +181,8 @@ fun FloatingBottomBar(
     onTabSelected: (Int) -> Unit,
     hazeState: HazeState,
     modifier: Modifier = Modifier,
+    /** Called when the user taps the currently active tab (scroll-to-top). */
+    onActiveTabTap: () -> Unit = {},
 ) {
     val pillShape = RoundedCornerShape(percent = 50)
     val container = MaterialTheme.colorScheme.surface
@@ -272,41 +271,6 @@ fun FloatingBottomBar(
             .padding(horizontal = PILL_INSET, vertical = PILL_INSET),
     ) {
         if (tabWidthPx > 0f) {
-            val isLight = MaterialTheme.colorScheme.surface.luminance() > 0.5f
-            val bgBrush = remember(isLight) {
-                if (isLight) {
-                    Brush.verticalGradient(
-                        listOf(
-                            Color.White.copy(alpha = 0.75f),
-                            Color.White.copy(alpha = 0.45f),
-                        )
-                    )
-                } else {
-                    Brush.verticalGradient(
-                        listOf(
-                            Color.White.copy(alpha = 0.22f),
-                            Color.White.copy(alpha = 0.08f),
-                        )
-                    )
-                }
-            }
-            val borderBrush = remember(isLight) {
-                if (isLight) {
-                    Brush.verticalGradient(
-                        listOf(
-                            Color.Black.copy(alpha = 0.16f),
-                            Color.Black.copy(alpha = 0.05f),
-                        )
-                    )
-                } else {
-                    Brush.verticalGradient(
-                        listOf(
-                            Color.White.copy(alpha = 0.70f),
-                            Color.White.copy(alpha = 0.12f),
-                        )
-                    )
-                }
-            }
             Box(
                 modifier = Modifier
                     .width(with(density) { tabWidthPx.toDp() })
@@ -321,14 +285,8 @@ fun FloatingBottomBar(
                         scaleX = 1f + lag * STRETCH
                         scaleY = 1f - lag * STRETCH * SQUASH
                     }
-                    .shadow(
-                        elevation = (6.dp * lag).coerceAtLeast(0.dp),
-                        shape = pillShape,
-                        ambientColor = Color.Black.copy(alpha = 0.35f),
-                        spotColor = Color.Black.copy(alpha = 0.35f),
-                    )
-                    .background(bgBrush, pillShape)
-                    .border(width = 1.dp, brush = borderBrush, shape = pillShape),
+                    .clip(pillShape)
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
             )
         }
 
@@ -395,6 +353,7 @@ fun FloatingBottomBar(
                     selectedTint = adaptiveTint,
                     unselectedTint = adaptiveTint?.copy(alpha = 0.65f),
                     onClick = { onTabSelected(index) },
+                    onActiveTabTap = onActiveTabTap,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -408,6 +367,7 @@ private fun BottomBarItem(
     selected: Boolean,
     glassSpec: AnimationSpec<Float>,
     onClick: () -> Unit,
+    onActiveTabTap: () -> Unit,
     modifier: Modifier = Modifier,
     /** Overrides the theme's primary/onSurfaceVariant tint — see the glass branch above. */
     selectedTint: Color? = null,
@@ -441,7 +401,11 @@ private fun BottomBarItem(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
             ) {
-                if (!selected) haptics.play(Haptic.Select)
+                if (selected) {
+                    onActiveTabTap()
+                } else {
+                    haptics.play(Haptic.Select)
+                }
                 onClick()
             }
             .padding(vertical = if (compactNavIconsOnly) 6.dp else TAB_VERTICAL_PADDING),
