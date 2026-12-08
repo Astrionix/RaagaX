@@ -52,6 +52,8 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -288,17 +290,32 @@ internal fun LandscapeArtwork(
     onStillCaptured: (ImageBitmap?, Long) -> Unit = { _, _ -> },
     onClipResumed: () -> Unit = {},
     pausedForTransition: Boolean = false,
+    /**
+     * The sleeve's shape, asked for each frame: its corner rounds off into the
+     * mini player's cover's as the player docks into it.
+     */
+    sleeveShape: () -> Shape = { LandscapeArtShape },
+    /** How much of the sleeve's shadow is cast, 1 at rest. */
+    shadowFraction: () -> Float = { 1f },
     modifier: Modifier = Modifier,
     overlay: @Composable BoxScope.() -> Unit = {},
 ) {
+    val casts = artLoaded || canvasRendered
     Box(modifier = modifier) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 // Only cast once there is a picture: on the flat placeholder
                 // tile a shadow reads as a second, darker square.
-                .shadow(if (artLoaded || canvasRendered) 14.dp else 0.dp, RoundedCornerShape(10.dp))
-                .clip(RoundedCornerShape(10.dp))
+                .graphicsLayer {
+                    shadowElevation = if (casts) 14.dp.toPx() * shadowFraction() else 0f
+                    shape = sleeveShape()
+                    clip = casts
+                }
+                .graphicsLayer {
+                    shape = sleeveShape()
+                    clip = true
+                }
                 .background(Color.Black.copy(alpha = 0.18f)),
             contentAlignment = Alignment.Center,
         ) {
@@ -512,6 +529,9 @@ internal fun LandscapeCredits(
         }
     }
 }
+
+internal val LANDSCAPE_ART_CORNER = 10.dp
+internal val LandscapeArtShape = RoundedCornerShape(LANDSCAPE_ART_CORNER)
 
 /**
  * The landscape player's right column with the lyrics open: the sheet, and
