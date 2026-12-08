@@ -150,7 +150,7 @@
     <string name="spatial_audio_subtitle">Amplía las pistas estéreo para una experiencia más inmersiva</string>
     <string name="spatial_audio_atmos_subtitle">En pausa para esta pista: Dolby Atmos ya es espacial</string>
     <string name="animated_cover_cellular">Reproducir portada animada con datos móviles</string>
-    <string name="replay">Resumen anual</string>
+    <string name="replay">Wrapped</string>
     <string name="replay_subtitle">Tus canciones, artistas, álbumes y géneros principales</string>
     <string name="work_out_genres">Calcular géneros</string>
     <string name="export_data">Exportar datos</string>
@@ -545,7 +545,7 @@
         <item quantity="other">%1$d minutos</item>
     </plurals>
     <string name="biggest_day_note">Tu día con más actividad fue el %1$s, con %2$s de reproducción.</string>
-    <string name="close_replay">Cerrar Replay</string>
+    <string name="close_replay">Cerrar Wrapped</string>
     <string name="couldnt_draw_picture">No se pudo crear la imagen</string>
     <string name="default_replay_holder">Oyente de Raaga</string>
     <string name="different_albums">Álbumes diferentes</string>
@@ -564,7 +564,7 @@
     <string name="minutes_listened">Minutos escuchados</string>
     <string name="minutes_short">%1$d min</string>
     <string name="not_enough_listening">Todavía no hay suficientes reproducciones</string>
-    <string name="not_enough_this_month">Escucha algunas canciones más este mes para desbloquear tu Replay.</string>
+    <string name="not_enough_this_month">Escucha algunas canciones más este mes para desbloquear tu Wrapped.</string>
     <string name="pinned">Fijado</string>
     <string name="replay_across"> repartidas en </string>
     <string name="replay_album_end"> concentró tu atención.</string>
@@ -573,7 +573,7 @@
     <string name="replay_artist_end"> no dejó de aparecer.</string>
     <string name="replay_artist_focus">Un artista</string>
     <string name="replay_artist_start">Durante todo el mes, </string>
-    <string name="replay_empty_description">Escucha un poco más y Raaga convertirá tu historial en un Replay.</string>
+    <string name="replay_empty_description">Escucha un poco más y Raaga convertirá tu historial en un Wrapped.</string>
     <string name="replay_genre_end"> definieron tu sonido.</string>
     <string name="replay_genre_focus">Tus géneros</string>
     <string name="replay_genre_start">En conjunto, </string>
@@ -593,8 +593,8 @@
     <string name="replay_songs_start">En total, </string>
     <string name="replay_summary_start">Tus reproducciones tuvieron un estilo </string>
     <string name="saved">Guardado</string>
-    <string name="share_my_replay">Compartir mi Replay</string>
-    <string name="share_your_replay">Comparte tu Replay</string>
+    <string name="share_my_replay">Compartir mi Wrapped</string>
+    <string name="share_your_replay">Comparte tu Wrapped</string>
     <string name="tap_share_for_picture">Toca Compartir para crear una imagen</string>
     <string name="top_album">Álbum principal</string>
     <string name="top_artist">Artista principal</string>
@@ -603,7 +603,7 @@
     <string name="when_you_listen_most">Cuándo escuchas más</string>
     <string name="your_biggest_day">Tu día con más actividad: %1$s</string>
     <string name="your_listening_experience">Tu experiencia musical</string>
-    <string name="your_replay">Tu Replay</string>
+    <string name="your_replay">Tu Wrapped</string>
     <plurals name="replay_artist_count">
         <item quantity="one">%1$s artista</item>
         <item quantity="other">%1$s artistas</item>
@@ -682,7 +682,7 @@
     <string name="song_cache_large_subtitle">Conserva hasta %1$s de audio descargado en el dispositivo. Puede ocupar una parte importante del espacio libre.</string>
     <string name="song_cache_limit_subtitle">Conserva el audio descargado para búsquedas instantáneas y nuevas reproducciones</string>
     <string name="replay_genres_enabled_subtitle">Consulta en MusicBrainz los géneros de un artista. Solo se envía el nombre del artista.</string>
-    <string name="replay_genres_disabled_subtitle">El gráfico de géneros de Replay permanece oculto mientras esta opción está desactivada</string>
+    <string name="replay_genres_disabled_subtitle">El gráfico de géneros de Wrapped permanece oculto mientras esta opción está desactivada</string>
     <string name="swipe_plays_next">Al deslizar una canción, se reproduce a continuación</string>
     <string name="swipe_adds_to_queue">Cuando está desactivado, deslizar añade la canción al final de la cola</string>
     <string name="import_backup_warning">Esto reemplaza los ajustes y el historial de reproducción de este dispositivo con el contenido del archivo. Exporta primero los datos actuales si quieres conservarlos.</string>
@@ -699,7 +699,7 @@
         <item quantity="other">%1$d meses de reproducciones</item>
     </plurals>
     <string name="no_local_albums">Todavía no hay archivos asociados a un álbum o playlist. Descarga un álbum o una playlist completa para que aparezca aquí.</string>
-    <string name="play_your_replay">Reproducir tu Replay</string>
+    <string name="play_your_replay">Reproducir tu Wrapped</string>
     <string name="counted_on_device_with_raaga">Calculado en este dispositivo con Raaga</string>
     <string name="this_month">Este mes</string>
     <string name="this_year">Este año</string>
@@ -1287,7 +1287,7 @@
     <string name="automix_mini_art_transition_subtitle">Muestra transiciones de portada en el minirreproductor durante AutoMix.</string>
     <string name="show_best_part">Botón Mejor parte</string>
     <string name="show_best_part_subtitle">Un botón en la portada que salta a la parte de la canción que más se repite</string>
-    <string name="replay_year_open">Abrir tu Replay %1$s</string>
+    <string name="replay_year_open">Abrir tu Wrapped %1$s</string>
     <string name="replay_year_building">Preparando tu año…</string>
     <string name="replay_year_opener_start">Tu</string>
     <string name="replay_year_opener_end">en Raaga</string>
@@ -1373,4 +1373,39 @@
     <string name="lastfm_continue_in_browser">Continuar en Last.fm</string>
     <string name="lastfm_open_again">Abrir Last.fm de nuevo</string>
     <string name="lastfm_sign_in_expired">El inicio de sesión ha caducado. Toca Continuar en Last.fm para intentarlo de nuevo.</string>
+    <string name="wrapped_hero_title">Your %1$s Wrapped</string>
+    <string name="wrapped_hero_subtitle">Dive into your listening story.</string>
+    <string name="wrapped_hero_cta">Let\'s go</string>
+    <string name="wrapped_continue_title">Continue your Wrapped</string>
+    <string name="wrapped_swipe_up">Swipe up for more</string>
+    <string name="wrapped_next">Next</string>
+    <string name="wrapped_share_story">Share this story</string>
+    <string name="wrapped_add_to_library">Add to Your Library</string>
+    <string name="wrapped_added_to_library">Added to Your Library</string>
+    <string name="wrapped_top_20">TOP\n20</string>
+    <string name="wrapped_top_20_title">Your Top %1$d</string>
+    <string name="wrapped_see_top_20">Top %1$d</string>
+    <string name="wrapped_tap_to_play">Tap to change tracks</string>
+    <string name="wrapped_pack_headline">Your\nTop %1$d\nArtists</string>
+    <string name="wrapped_pack_label">TRADING CARD PACK</string>
+    <string name="wrapped_pack_open_hint">Tap or swipe to rip open</string>
+    <string name="wrapped_card_top_artist_tab">%1$s TOP ARTIST</string>
+    <string name="wrapped_card_tap_to_flip">Tap to flip</string>
+    <string name="wrapped_card_swipe_next">Swipe card for next</string>
+    <string name="wrapped_card_share_of_year">SHARE</string>
+    <string name="wrapped_card_tracks_played">TRACKS PLAYED</string>
+    <string name="wrapped_card_days_or_time">TIME LISTENED</string>
+    <string name="wrapped_card_plays_count">TOTAL PLAYS</string>
+    <string name="wrapped_card_top_song">TOP SONG</string>
+    <string name="wrapped_playlist_title">Your Top\nSongs</string>
+    <string name="wrapped_playlist_tagline">All your favourite songs in one playlist</string>
+    <string name="wrapped_playlist_name">Your Top Songs %1$s</string>
+    <string name="wrapped_year_in_music">Your Year in Music</string>
+    <string name="wrapped_start_over">Start over</string>
+    <string name="wrapped_brand_footer">RAAGA WRAPPED</string>
+    <string name="wrapped_ordinal_1">1ST</string>
+    <string name="wrapped_ordinal_2">2ND</string>
+    <string name="wrapped_ordinal_3">3RD</string>
+    <string name="wrapped_ordinal_4">4TH</string>
+    <string name="wrapped_ordinal_5">5TH</string>
 </resources>
