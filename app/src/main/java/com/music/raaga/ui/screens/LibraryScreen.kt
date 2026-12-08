@@ -1,5 +1,6 @@
 package com.music.raaga.ui.screens
 
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
@@ -38,6 +39,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -60,8 +62,13 @@ import com.music.raaga.data.model.Song
 import com.music.raaga.data.model.UiState
 import com.music.raaga.data.settings.AppSettings
 import com.music.raaga.data.settings.LibrarySort
+import com.music.raaga.data.spotify.LocalPlaylistStore
+import com.music.raaga.download.DownloadStore
 import com.music.raaga.download.Downloads
 import com.music.raaga.download.SavedCollection
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.music.raaga.ui.components.LIBRARY_GRID_SPACING
 import com.music.raaga.ui.components.MessageState
 import com.music.raaga.ui.components.PAGE_GUTTER
@@ -124,6 +131,9 @@ fun LibraryScreen(
     replayHolder: String,
     replayMemberSince: String?,
     onOpenReplay: (ReplayStoryPage) -> Unit,
+    onOpenLocalMusic: () -> Unit = {},
+    onOpenSources: (() -> Unit)? = null,
+    onOpenImportedPlaylist: ((String, String) -> Unit)? = null,
     onSignIn: () -> Unit,
     onRetry: () -> Unit,
     refreshing: Boolean,
@@ -154,15 +164,15 @@ fun LibraryScreen(
     onAddToPlaylist: ((List<Song>) -> Unit)? = null,
 ) {
     val onDevice = stringResource(R.string.on_device)
+    val scope = rememberCoroutineScope()
     var internalCategory by rememberSaveable { mutableStateOf<LibraryCategory?>(null) }
-    val currentCategory = activeCategory ?: internalCategory
+    val currentCategory = if (onNavigateCategory != null) activeCategory else internalCategory
     val navigateTo: (LibraryCategory) -> Unit = { cat ->
-        if (cat == LibraryCategory.REPLAY) {
-            onOpenReplay(ReplayStoryPage.INTRO)
-        } else if (onNavigateCategory != null) {
-            onNavigateCategory(cat)
-        } else {
-            internalCategory = cat
+        when {
+            cat == LibraryCategory.REPLAY -> onOpenReplay(ReplayStoryPage.INTRO)
+            cat == LibraryCategory.LOCAL_MUSIC -> onOpenLocalMusic()
+            onNavigateCategory != null -> onNavigateCategory(cat)
+            else -> internalCategory = cat
         }
     }
     val goBack: () -> Unit = {
@@ -197,6 +207,19 @@ fun LibraryScreen(
     }
 
     val context = LocalContext.current
+    val localPlaylists by LocalPlaylistStore.playlists.collectAsStateWithLifecycle()
+    val mergedPlaylists = remember(extracted.playlists, localPlaylists) {
+        val localItems = localPlaylists.map { lp ->
+            ShelfItem(
+                title = lp.title,
+                subtitle = context.resources.getQuantityString(R.plurals.song_count_plural, lp.songs.size, lp.songs.size),
+                thumbnailUrl = lp.songs.firstNotNullOfOrNull { it.thumbnailUrl },
+                videoId = null,
+                browseId = lp.browseId,
+            )
+        }
+        (localItems + extracted.playlists).distinctBy { it.browseId ?: it.title }
+    }
     LaunchedEffect(extracted.songs, extracted.playlists, extracted.albums) {
         if (extracted.songs.isNotEmpty() || extracted.playlists.isNotEmpty() || extracted.albums.isNotEmpty()) {
             LibrarySongAggregator.syncAggregatedSongs(extracted.songs, extracted.playlists, extracted.albums)
@@ -242,7 +265,7 @@ fun LibraryScreen(
             )
 
             LibraryCategory.PLAYLISTS -> PlaylistsSubScreen(
-                playlists = extracted.playlists,
+                playlists = mergedPlaylists,
                 onBack = goBack,
                 onPlaylistClick = onShelfItemClick,
                 onNewPlaylist = { showNewPlaylistSheet = true },
@@ -283,8 +306,29 @@ fun LibraryScreen(
             LibraryCategory.DOWNLOADED -> DownloadedSubScreen(
                 onBack = goBack,
                 onSongClick = { list, idx -> onSongClick?.invoke(list, idx) },
+                onSongLongPress = { song -> onSongLongPress?.invoke(song) },
                 onAddToQueue = { list ->
-                    if (onSongClick != null) onSongClick(list, 0)
+                    onAddToQueue?.invoke(list) ?: onSongClick?.invoke(list, 0)
+                },
+                onDeleteSong = { song ->
+                    scope.launch {
+                        val saved = Downloads.saved.value
+                        val resolvedId = saved.entries
+                            .firstOrNull { it.key == song.videoId || (song.localUri != null && it.value == song.localUri) }
+                            ?.key
+                        val deleted = if (resolvedId != null) {
+                            Downloads.delete(context, resolvedId)
+                        } else {
+                            false
+                        }
+                        if (!deleted && song.localUri != null) {
+                            withContext(Dispatchers.IO) {
+                                DownloadStore.delete(context, Uri.parse(song.localUri))
+                            }
+                        }
+                        LibrarySongAggregator.removeOfflineSong(song)
+                        LibrarySongAggregator.syncOfflineSongs(context, forceRefresh = true)
+                    }
                 },
                 onAddToPlaylist = onAddToPlaylist,
                 bottomPadding = contentPadding.calculateBottomPadding(),
