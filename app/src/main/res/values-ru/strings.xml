@@ -691,7 +691,7 @@
     <string name="no_lyrics_sources_enabled">Ничего. Текст песен не будет загружаться.</string>
     <string name="song_cache_large_subtitle">Хранит на диске до %1$s загруженного аудио. Это может занять заметную часть свободного места.</string>
     <string name="song_cache_limit_subtitle">Хранит загруженное аудио на диске для мгновенной перемотки и повторного прослушивания</string>
-    <string name="replay_genres_enabled_subtitle">Запрашивает у Last.fm жанры исполнителя. Отправляется только имя исполнителя.</string>
+    <string name="replay_genres_enabled_subtitle">Запрашивает у MusicBrainz жанры исполнителя. Отправляется только имя исполнителя.</string>
     <string name="replay_genres_disabled_subtitle">Пока это отключено, график жанров в Replay остаётся скрытым</string>
     <string name="swipe_plays_next">Свайп песни ставит её следующей</string>
     <string name="swipe_adds_to_queue">Если отключено, свайп добавляет песню в конец очереди</string>
@@ -1430,4 +1430,10 @@
         <item quantity="many">Импортирован %1$s (%2$d треков)</item>
         <item quantity="other">Импортирован %1$s (%2$d треков)</item>
     </plurals>
+    <string name="find_a_playlist">Найти плейлист</string>
+    <string name="no_playlists_match">Нет плейлистов по запросу «%1$s»</string>
+    <string name="lastfm_waiting_for_approval">Разрешите доступ Raaga на странице Last.fm и вернитесь сюда. Остальное произойдёт само.</string>
+    <string name="lastfm_continue_in_browser">Перейти на Last.fm</string>
+    <string name="lastfm_open_again">Открыть Last.fm снова</string>
+    <string name="lastfm_sign_in_expired">Срок входа истёк. Нажмите «Перейти на Last.fm», чтобы попробовать снова.</string>
 </resources>
