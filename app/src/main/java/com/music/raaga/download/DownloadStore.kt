@@ -7,8 +7,10 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.StatFs
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import com.music.raaga.data.DebugLog as Log
+import com.music.raaga.data.LocalMediaRepository
 import com.music.raaga.data.settings.AppSettings
 import androidx.annotation.RequiresApi
 import com.music.raaga.data.model.Song
@@ -259,14 +261,55 @@ object DownloadStore {
      * taps download twice gets two copies rather than being told they already
      * have one.
      */
-    fun existing(context: Context, name: String): Uri? =
+    fun existing(context: Context, name: String): Uri? {
         if (!AppSettings.exportDownloads.value) {
-            privateFile(context, name).takeIf { it.exists() }?.let(Uri::fromFile)
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            return privateFile(context, name).takeIf { it.exists() }?.let(Uri::fromFile)
+        }
+        customDownloadTreeUri()?.let { return safFind(context, it, name) }
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             mediaStoreEntry(context, name)
         } else {
             legacyFile(name).takeIf { it.exists() }?.let(Uri::fromFile)
         }
+    }
+
+    private fun customDownloadTreeUri(): Uri? {
+        if (!AppSettings.exportDownloads.value) return null
+        val raw = AppSettings.downloadFolderUri.value
+        return raw.takeIf { it.isNotBlank() }?.let(Uri::parse)
+    }
+
+    private fun safFind(context: Context, treeUri: Uri, name: String): Uri? = runCatching {
+        val treeDocId = DocumentsContract.getTreeDocumentId(treeUri)
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, treeDocId)
+        context.contentResolver.query(
+            childrenUri,
+            arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            ),
+            null,
+            null,
+            null,
+        )?.use { cursor ->
+            val idCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+            val nameCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+            while (cursor.moveToNext()) {
+                if (cursor.getString(nameCol) == name) {
+                    val docId = cursor.getString(idCol) ?: continue
+                    return@runCatching DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                }
+            }
+            null
+        }
+    }.onFailure { Log.w(TAG, "SAF lookup failed for $name: ${it.message}") }.getOrNull()
+
+    private fun safCreateDocument(context: Context, treeUri: Uri, mimeType: String, name: String): Uri {
+        val treeDocId = DocumentsContract.getTreeDocumentId(treeUri)
+        val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, treeDocId)
+        return DocumentsContract.createDocument(context.contentResolver, parentUri, mimeType, name)
+            ?: error("Could not create $name in selected download folder")
+    }
 
     @RequiresApi(Build.VERSION_CODES.Q)
     private fun mediaStoreEntry(context: Context, name: String): Uri? = runCatching {
