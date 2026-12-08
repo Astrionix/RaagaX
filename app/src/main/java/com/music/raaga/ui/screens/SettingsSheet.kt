@@ -9,7 +9,17 @@ import android.net.Uri
 import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.positionChanged
+import kotlin.math.abs
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -119,7 +129,9 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -154,6 +166,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.music.raaga.data.LibrarySongAggregator
+import com.music.raaga.download.DownloadStore
+import com.music.raaga.ui.components.rememberAudioPermissionState
 import com.music.raaga.ui.theme.settingsSwitchColors
 import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
@@ -200,7 +215,7 @@ import androidx.annotation.StringRes
 import androidx.compose.material3.IconButton
 
 enum class SettingsCategory(
-    @StringRes val titleRes: Int,
+    @param:StringRes val titleRes: Int,
 ) {
     AUDIO_QUALITY(R.string.audio_quality),
     DOWNLOADS(R.string.downloads),
@@ -216,6 +231,25 @@ enum class SettingsCategory(
     LANGUAGE(R.string.language),
     SOFTWARE_UPDATE(R.string.software_update),
     ADVANCED_OPTIONS(R.string.advanced_options),
+    ;
+
+    val icon: ImageVector
+        get() = when (this) {
+            AUDIO_QUALITY -> Icons.Rounded.GraphicEq
+            DOWNLOADS -> Icons.Rounded.Download
+            PLAYBACK -> Icons.Rounded.Waves
+            CONTENT_PREFERENCES -> Icons.Rounded.SmartDisplay
+            APPEARANCE -> Icons.Rounded.Brightness4
+            PERFORMANCE -> RaagaIcons.Performance
+            LOCAL_MUSIC -> Icons.Rounded.Folder
+            STORAGE -> Icons.Rounded.Storage
+            BACKUP_AND_RESTORE -> Icons.Rounded.Cloud
+            YOUR_DATA -> Icons.Rounded.Sync
+            MISCELLANEOUS -> Icons.Rounded.Tune
+            LANGUAGE -> Icons.Rounded.Language
+            SOFTWARE_UPDATE -> Icons.Rounded.SystemUpdate
+            ADVANCED_OPTIONS -> Icons.Rounded.Extension
+        }
 }
 
 /**
