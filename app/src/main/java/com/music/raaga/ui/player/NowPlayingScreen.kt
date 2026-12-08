@@ -2273,7 +2273,7 @@ fun NowPlayingScreen(
         return@FrostedPlayerFrame
     }
 
-    Box(modifier = Modifier.fillMaxSize().onSizeChanged { playerBounds = it }.background(Color.Black)) {
+    Box(modifier = Modifier.fillMaxSize().onSizeChanged { playerBounds = it }.then(dockHost).background(Color.Black)) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -2371,54 +2371,6 @@ fun NowPlayingScreen(
             )
         }
 
-        // The artwork, edge to edge and running up behind the status bar,
-        // dissolving into the backdrop where the sleeve's bottom edge would
-        // have been. It lives out here rather than in the sleeve because that
-        // is the only way to escape the player's side gutter and its status-bar
-        // inset — a banner that stops short of either reads as a misplaced card
-        // rather than as the artwork the screen is made of.
-        if (heroHeight > 0.dp) {
-            if (staticHeroUnderlay == null && heroMode && !(stillCovered && heroClip != null) &&
-                (!collapsePastHalf || heroShowing)
-            ) {
-                // Dropping this painter (once the canvas is opaque, or while a
-                // panel is open) also drops the proof that this particular
-                // destination can draw. If it is mounted again, keep the
-                // sleeve visible until the new painter reports Success.
-                DisposableEffect(art.request) {
-                    onDispose { heroArtLoaded = false }
-                }
-                AutoMixPlayerCover(
-                    art = art,
-                    frames = autoMixFrames.baseUnderCanvas(pair),
-                    onState = { state ->
-                        art.onState(state)
-                        heroArtLoaded = state is AsyncImagePainter.State.Success
-                    },
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .fillMaxWidth()
-                        .height(heroHeight)
-                        // Haze must observe the drawable layer itself. A
-                        // source on the surrounding layout only captured its
-                        // mesh backdrop, leaving the cover sharp in the pill.
-                        .hazeSource(playerHaze)
-                        .graphicsLayer {
-                            // Hands its opacity to the clip as the clip takes
-                            // over, and takes it straight back if there is no
-                            // clip mounted to hand it to.
-                            alpha = heroVisible() *
-                                (1f - if (heroClip != null) canvasCover.floatValue else 0f)
-                            // The mask below erases part of what this layer
-                            // drew, which it can only do in a buffer of its own.
-                            compositingStrategy = CompositingStrategy.Offscreen
-                        }
-                        .artworkBottomFade({ 1f }, { HERO_FADE_FRACTION }),
-                )
-            }
-
-        }
-
         // Mount once, behind the controls. A known portrait aspect changes the
         // invisible view to full-player bounds before its first frame is shown.
         if ((heroMode && heroHeight > 0.dp) || incomingFullWindow || spotifyCanvasFullscreen) {
@@ -2478,7 +2430,7 @@ fun NowPlayingScreen(
                     // and back, not just once it hands off to the still frame at
                     // p >= 0.5 — see [CanvasArtworkPlayer.pausedForTransition].
                     pausedForTransition = lyricsOpen || queueOpen || queueDragging ||
-                        collapseStarted || (overlayOpen.value && !fullscreen) ||
+                        collapseStarted || dockMoving || (overlayOpen.value && !fullscreen) ||
                         (standby && pair?.started != true) || (!standby && freezeOutgoingCanvas),
                     // Spotify's 9:16 Canvas is the phone background, so it
                     // covers every edge. Other providers retain the contained
@@ -2587,29 +2539,6 @@ fun NowPlayingScreen(
                         .hazeSource(playerHaze),
                 )
             }
-            if (heroIncomingStill != null && fullBleedArt && pair != null &&
-                (!collapsePastHalf || heroShowing) && heroHeight > 0.dp
-            ) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .fillMaxWidth()
-                        .height(heroHeight)
-                        .hazeSource(playerHaze)
-                        .graphicsLayer {
-                            alpha = heroVisible()
-                            compositingStrategy = CompositingStrategy.Offscreen
-                        }
-                        .artworkBottomFade({ 1f }, { HERO_FADE_FRACTION }),
-                ) {
-                    AutoMixIncomingStill(
-                        result = heroIncomingStill,
-                        eased = pair::reveal,
-                        generation = pair.generation,
-                        polish = !stillMoving,
-                    )
-                }
-            }
         }
 
         // This transparent top gradient is always present while the modal
@@ -2649,7 +2578,7 @@ fun NowPlayingScreen(
             Box(
                 Modifier.matchParentSize()
                     .graphicsLayer {
-                        alpha = canvasCover.floatValue * (1f - 2f * p()).coerceIn(0f, 1f)
+                        alpha = canvasCover.floatValue * (1f - 2f * p()).coerceIn(0f, 1f) * dockFade()
                     }
                     .background(PortraitClipScrim),
             )
