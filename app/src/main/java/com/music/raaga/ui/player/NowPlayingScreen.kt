@@ -1837,11 +1837,29 @@ fun NowPlayingScreen(
                 showAudioPipeline || showQualityPickerSheet || showMixView || lyricsShareRequest != null || currentLyricsOffsetOpen
         }
     }
-    val clipTransitionAlpha: () -> Float = { (1f - 2f * p()).coerceIn(0f, 1f) }
+    val dock = LocalPlayerDock.current
+    if (dock != null) {
+        DisposableEffect(dock) {
+            onDispose { dock.attached = false }
+        }
+    }
+    val dockFrame = remember { DockFrame() }
+    val dockT: () -> Float = {
+        if (dock == null) {
+            1f
+        } else {
+            val open = dock.openFraction()
+            if (dockFrame.anchor != null && dock.hasMiniArt()) open else 1f
+        }
+    }
+    val docking: () -> Boolean = { dockT() < 1f }
+    val dockMoving by remember { derivedStateOf { docking() } }
+    val dockFade: () -> Float = { ((dockT() - DOCK_FADE_LEAD) / (1f - DOCK_FADE_LEAD)).coerceIn(0f, 1f) }
+    val clipTransitionAlpha: () -> Float = { (1f - 2f * p()).coerceIn(0f, 1f) * dockFade() }
     val stillClip = canvas?.takeIf { !spotifyCanvasFullscreen }
     val stillUrl = stillClip?.url
     fun still(): CanvasStill? = CanvasStills.current?.takeIf { it.url == stillUrl }
-    val stillMoving = collapseStarted || lyricsOpen || queueOpen || queueDragging
+    val stillMoving = collapseStarted || dockMoving || lyricsOpen || queueOpen || queueDragging
     val queueArtworkMoving by remember { derivedStateOf { queueSlide.floatValue > 0f } }
     val gestureArtwork = !lyricsOpen && (queueDragging || queueOpen || queueArtworkMoving)
     val gesturePair = pair?.takeIf { it.usesGestureSleeve(gestureArtwork) }
@@ -1902,6 +1920,35 @@ fun NowPlayingScreen(
         }
     }
     val onClipResumed: () -> Unit = { CanvasStills.fresh = false }
+    val sleeveLayer = rememberGraphicsLayer()
+
+    val dockHost: Modifier = Modifier
+        .then(
+            if (dock != null) {
+                Modifier.onGloballyPositioned { coordinates ->
+                    dockFrame.host = coordinates
+                    if (dockFrame.anchor != null && dockFrame.anchorFor == coordinates.size) {
+                        return@onGloballyPositioned
+                    }
+                    val offset = dock.offset() ?: return@onGloballyPositioned
+                    dockFrame.anchorFor = coordinates.size
+                    dockFrame.anchor = coordinates.positionOnScreen() - Offset(0f, offset.toInt().toFloat())
+                    if (!dock.attached) dock.attached = true
+                }
+            } else {
+                Modifier
+            },
+        )
+        .drawWithContent {
+            drawContent()
+            if (docking()) {
+                translate(dockFrame.portalLeft, dockFrame.portalTop) {
+                    val portalScale = dockFrame.portalScale
+                    scale(portalScale, portalScale, pivot = Offset.Zero) { drawLayer(sleeveLayer) }
+                }
+            }
+        }
+        .graphicsLayer { alpha = if (docking()) dockFade().coerceAtLeast(DOCK_FADE_FLOOR) else 1f }
 
     FrostedPlayerFrame(
         modifier = modifier,
@@ -1928,7 +1975,39 @@ fun NowPlayingScreen(
         val transitionWindow by AppSettings.smartTransitionWindow.collectAsStateWithLifecycle()
         val panelOpen = lyricsOpen || queueOpen
 
-        Box(modifier = Modifier.fillMaxSize()) {
+        fun landscapeDockPose(): LandscapeDockPose? {
+            if (dock == null) return null
+            val t = dockT()
+            val mini = dock.miniArtOnScreen() ?: return null
+            val anchor = dockFrame.anchor ?: return null
+            val host = dockFrame.host?.takeIf { it.isAttached } ?: return null
+            val sleeve = dockFrame.landscapeArt?.takeIf { it.isAttached } ?: return null
+            val offset = (dock.offset() ?: return null).toInt().toFloat()
+            val travel = dock.sheetTravel.takeIf { it > 0f } ?: return null
+            if (sleeve.size.width <= 0) return null
+            val open = Rect(
+                offset = anchor + host.localPositionOf(sleeve, Offset.Zero),
+                size = Size(sleeve.size.width.toFloat(), sleeve.size.height.toFloat()),
+            )
+            val ride = ((mini.top - open.top) / travel).coerceIn(0f, 1f)
+            val rect = lerp(mini, open.translate(0f, offset * ride), t)
+            return LandscapeDockPose(
+                left = rect.left - anchor.x,
+                top = rect.top - anchor.y - offset,
+                scale = rect.width / open.width,
+            )
+        }
+        val landscapeArtShape: () -> Shape = {
+            val t = dockT()
+            if (dock == null || t >= 1f) {
+                dockFrame.cornerShape(LANDSCAPE_ART_CORNER)
+            } else {
+                val scale = landscapeDockPose()?.scale?.takeIf { it > 0f } ?: 1f
+                dockFrame.cornerShape(lerp(dock.miniArtCorner(), LANDSCAPE_ART_CORNER, t) / scale)
+            }
+        }
+
+        Box(modifier = Modifier.fillMaxSize().then(dockHost)) {
             LandscapePlayerLayout(
                 pane = when {
                     lyricsOpen -> PlayerPane.Lyrics
@@ -1958,13 +2037,43 @@ fun NowPlayingScreen(
                         hideCanvas = staticCanvasMix,
                         hiddenCanvasAlpha = { if (canvasRetiring) retiringCanvasAlpha() else 0f },
                         freezeCanvas = freezeOutgoingCanvas,
-                        pausedForTransition = overlayOpen.value,
+                        transitionAlpha = dockFade,
+                        transitionStill = { still()?.image },
+                        transitionStillVisible = { dockMoving && stillTakesOver() },
+                        captureStill = dockMoving,
+                        onStillCaptured = onStillCaptured,
+                        onClipResumed = onClipResumed,
+                        pausedForTransition = dockMoving || overlayOpen.value,
+                        sleeveShape = landscapeArtShape,
+                        shadowFraction = dockT,
                         modifier = artworkModifier
+                            .then(
+                                if (dock != null) {
+                                    Modifier.onGloballyPositioned { dockFrame.landscapeArt = it }
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .drawWithContent {
+                                val pose = if (docking()) landscapeDockPose() else null
+                                if (pose != null) {
+                                    dockFrame.portalLeft = pose.left
+                                    dockFrame.portalTop = pose.top
+                                    dockFrame.portalScale = pose.scale
+                                    sleeveLayer.record { this@drawWithContent.drawContent() }
+                                } else {
+                                    if (!docking()) {
+                                        drawContent()
+                                    }
+                                }
+                            }
                             .then(skipSwipeGesture)
                             .graphicsLayer {
-                                scaleX = landscapeArtScale
-                                scaleY = landscapeArtScale
-                                translationX = swipeSettle.value
+                                val t = dockT()
+                                val scale = if (t >= 1f) landscapeArtScale else 1f + (landscapeArtScale - 1f) * t
+                                scaleX = scale
+                                scaleY = scale
+                                translationX = if (t >= 1f) swipeSettle.value else swipeSettle.value * t
                             }
                             // With a panel up the sleeve is the way back to
                             // the player, as the portrait thumbnail is.
