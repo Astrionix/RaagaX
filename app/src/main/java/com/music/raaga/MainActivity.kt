@@ -2704,6 +2704,15 @@ private fun RaagaApp(
         // BackHandler below has to close first, or back would skip past it
         // straight to Library. See [onLibraryItemClick].
         BackHandler(enabled = libraryShowAll != null && detail == null) { libraryShowAll = null }
+        BackHandler(
+            enabled = selectedTab == TAB_LIBRARY && activeLibraryCategory != null &&
+                libraryShowAll == null && detail == null && !showSettings && !showAccountScrobbling &&
+                !showSources && !showListenTogether && !showEqualizer && !showWearOs &&
+                !showDriveDevices && !showDriveBackup && !showReplay && !showHistory &&
+                !showDiscord && selectedMoodGenre == null,
+        ) {
+            activeLibraryCategory = null
+        }
         BackHandler(enabled = detailActiveShelf != null) { detailActiveShelf = null }
 
         // On a tablet the page and the player stand side by side rather than
@@ -2715,7 +2724,9 @@ private fun RaagaApp(
             Box(Modifier.weight(1f).fillMaxHeight()) {
                 val coveredByPlayer by remember {
                     derivedStateOf {
-                        showNowPlaying && (playerSong != null || (activeRemoteDevice != null && remoteSong != null))
+                        showNowPlaying &&
+                            (playerSong != null || (activeRemoteDevice != null && remoteSong != null)) &&
+                            (reducePlayerMotion || (playerDock.attached && playerDock.openFraction() >= 1f))
                     }
                 }
                 AnimatedContent(
@@ -2740,7 +2751,7 @@ private fun RaagaApp(
                         // button sets `showSettings` from every page including
                         // this one, so with Replay winning the tie the button
                         // was live, hit, and changed nothing on screen.
-                        showSettings -> "settings"
+                        showSettings -> activeSettingsCategory?.let { "settings:${it.name}" } ?: "settings"
                         showReplay -> "replay"
                         detail != null -> detail.browseId
                         else -> "$TAB_KEY$selectedTab"
@@ -2811,7 +2822,7 @@ private fun RaagaApp(
                     // as its own replacement — which then fades out from under
                     // the identical copy fading in behind it.
                     val live = detailStack.lastOrNull()?.takeIf {
-                        it.browseId == key && key != "settings" && key != "account_scrobbling" &&
+                        it.browseId == key && !key.startsWith("settings") && key != "account_scrobbling" &&
                             key != "discord" && key != "replay" && key != "history" &&
                             key != "library_show_all"
                     }
@@ -2963,9 +2974,12 @@ private fun RaagaApp(
                         )
                     } else if (key == "equalizer") {
                         EqualizerScreen(contentPadding = listPadding)
-                    } else if (key == "settings") {
+                    } else if (key == "settings" || key.startsWith("settings:")) {
+                        val settingsSection = key.removePrefix("settings:")
+                            .takeIf { key.startsWith("settings:") }
+                            ?.let { name -> SettingsCategory.entries.firstOrNull { it.name == name } }
                         SettingsScreen(
-                            activeCategory = activeSettingsCategory,
+                            activeCategory = settingsSection,
                             onActiveCategoryChange = { activeSettingsCategory = it },
                             windowWidth = windowWidth,
                             signedIn = signedIn,
@@ -3040,94 +3054,20 @@ private fun RaagaApp(
                             contentPadding = listPadding,
                         )
                     } else if (page != null && page.browseId.isDeviceFolder()) {
-                        // Local Music and Downloads — both the tabbed Songs / Artists /
-                        // Albums view. Two folders of tracks already on the device, so
-                        // there is nothing to tell them apart on screen beyond what is
-                        // in them and what to say when that is nothing.
-                        //
-                        // A single downloaded playlist is not one of these: it has one
-                        // running order and nothing to tab through, so it falls to the
-                        // release page below.
-                        val localState = page.songs
-                        val localSongs = (localState as? com.music.raaga.data.model.UiState.Success)
-                            ?.data.orEmpty()
-                        // Only the Downloads folder has releases behind it: Local
-                        // Music is files this app never asked for, so there is
-                        // nothing on record about how they were grouped. Keyed on
-                        // the record as well as the list, so downloading an album
-                        // while its folder is open adds the folder rather than
-                        // waiting for the page to be reopened.
-                        val downloadCollections = remember(localSongs, savedCollections) {
-                            if (page.browseId == "local:downloads") {
-                                Downloads.collectionsAmong(localSongs)
-                            } else {
-                                emptyList()
-                            }
-                        }
-                        LocalMusicScreen(
-                            songs = localSongs,
-                            collections = downloadCollections,
-                            isDownloads = page.browseId == "local:downloads",
+                        DeviceFolderDetailContent(
+                            page = page,
+                            savedCollections = savedCollections,
+                            webdavUrl = webdavUrl,
                             currentSong = player.song,
                             isPlaying = player.isPlaying,
-                            onDeleteDownloads = { selected ->
-                                scope.launch {
-                                    selected.forEach { song -> Downloads.delete(context, song.videoId) }
-                                    val msg = if (selected.size == 1) {
-                                        context.getString(R.string.delete_download)
-                                    } else {
-                                        context.getString(R.string.delete)
-                                    }
-                                    showQueueNotice(msg)
-                                }
-                            },
-                            onUploadToWebDav =
-                                if (com.music.raaga.data.webdav.WebDavConfig.isConfigured(webdavUrl)) {
-                                    { selected -> uploadToWebDav(selected) }
-                                } else {
-                                    null
-                                },
-                            onSongClick = { songs, index ->
-                                playFrom(
-                                    songs,
-                                    index,
-                                    QueueSource(page.title, PlaybackSourceType.BROWSE, page.browseId),
-                                )
-                            },
+                            hasLocalMediaPermission = hasLocalMediaPermission,
+                            onRequestLocalMediaPermission = requestLocalAudioPermission,
+                            onUploadToWebDav = { uploadToWebDav(it) },
+                            onShowQueueNotice = showQueueNotice,
+                            onPlayFrom = { songs, index, source -> playFrom(songs, index, source) },
                             onSongLongPress = openSongMenu,
                             onSongSwipe = onSongSwipe,
-                            onShuffle = { songs ->
-                                QueueShuffle.enableForNextQueue()
-                                playFrom(
-                                    songs,
-                                    songs.indices.random(),
-                                    QueueSource(page.title, PlaybackSourceType.BROWSE, page.browseId),
-                                )
-                            },
-                            emptyMessage = (localState as? com.music.raaga.data.model.UiState.Error)
-                                ?.message,
-                            // An album or artist here is a grouping of rows rather than
-                            // a page, so the menu is handed the rows themselves — there
-                            // is no id anything could be fetched with.
-                            onCollectionLongPress = { label, grouped ->
-                                // An artist grouping is never one of these — only a
-                                // release downloaded whole has a record to match,
-                                // which is exactly the distinction `asked` draws in
-                                // `albumEntries`.
-                                val downloadId = downloadCollections.firstOrNull {
-                                    it.title == label && it.songs == grouped
-                                }?.id
-                                browseActions = BrowseTarget(
-                                    browseId = null,
-                                    title = label,
-                                    subtitle = grouped.firstOrNull()?.artist.orEmpty()
-                                        .takeUnless { it == label }
-                                        .orEmpty(),
-                                    thumbnailUrl = grouped.firstOrNull()?.thumbnailUrl,
-                                    songs = grouped,
-                                    downloadId = downloadId,
-                                )
-                            },
+                            onBrowseActions = { browseActions = it },
                             contentPadding = listPadding,
                         )
                     } else if (page != null) {
@@ -3509,6 +3449,31 @@ private fun RaagaApp(
                                 replayLandingPage = page
                                 showReplay = true
                             },
+                            onOpenLocalMusic = {
+                                if (!LocalMediaRepository.hasStoragePermission(context)) {
+                                    requestLocalAudioPermission()
+                                }
+                                viewModel.openDetail(
+                                    browseId = "local:all",
+                                    title = context.getString(R.string.local_music),
+                                    subtitle = context.getString(R.string.audio_files_on_device),
+                                    type = BrowseType.OTHER,
+                                )
+                            },
+                            activeCategory = activeLibraryCategory,
+                            onNavigateCategory = { activeLibraryCategory = it },
+                            onBackCategory = { activeLibraryCategory = null },
+                            onEditWebDav = { showWebDavEditor = true },
+                            onEditSmb = { showSmbEditor = true },
+                            onOpenSources = { showSources = true },
+                            onOpenImportedPlaylist = { browseId, title ->
+                                viewModel.openDetail(
+                                    browseId = browseId,
+                                    title = title,
+                                    type = BrowseType.PLAYLIST,
+                                )
+                            },
+                            onOpenSettings = { showSettings = true },
                             onSignIn = { webSession = WebSessionMode.SIGN_IN },
                             onRetry = viewModel::loadLibrary,
                             refreshing = MainViewModel.Feed.LIBRARY in refreshing,
@@ -3564,6 +3529,8 @@ private fun RaagaApp(
                         showDiscord -> "Discord"
                         showHistory -> stringResource(R.string.history)
                         libraryShowAll != null && detail == null -> libraryShowAll?.title.orEmpty()
+                        selectedTab == TAB_LIBRARY && activeLibraryCategory != null && detail == null ->
+                            stringResource(activeLibraryCategory!!.titleRes)
                         showAccountScrobbling -> stringResource(R.string.account_scrobbling)
                         showSources -> stringResource(R.string.sources)
                         showListenTogether -> stringResource(R.string.listen_together)
@@ -3593,6 +3560,7 @@ private fun RaagaApp(
                                 showWearOs || showDriveDevices || showDriveBackup || showEqualizer ||
                                 showDiscord || showHistory ||
                                 (libraryShowAll != null && detail == null) ||
+                                (selectedTab == TAB_LIBRARY && activeLibraryCategory != null && detail == null) ||
                                 (detail != null && detailActiveShelf != null) ||
                                 selectedMoodGenre != null -> true
                             // The page leads with its own large "Replay", so the bar
@@ -3611,7 +3579,7 @@ private fun RaagaApp(
                         detail == null && selectedMoodGenre == null && selectedTab == TAB_HOME
                     ) {
                         replayYearBadge?.let { badge ->
-                            { com.music.raaga.ui.screens.ReplayYearButton(badge, height = 24.dp) }
+                            { com.music.raaga.ui.screens.ReplayYearButton(badge, height = 28.dp) }
                         }
                     } else {
                         null
@@ -3620,6 +3588,7 @@ private fun RaagaApp(
                         showDiscord -> ({ showDiscord = false })
                         showHistory -> ({ showHistory = false })
                         libraryShowAll != null && detail == null -> ({ libraryShowAll = null })
+                        selectedTab == TAB_LIBRARY && activeLibraryCategory != null && detail == null -> ({ activeLibraryCategory = null })
                         showAccountScrobbling -> ({ showAccountScrobbling = false })
                         showSources -> ({ showSources = false })
                         showListenTogether -> ({ showListenTogether = false })
@@ -3721,7 +3690,7 @@ private fun RaagaApp(
                             // a history is a record of what was played, which reads
                             // as that tab's business rather than every tab's.
                             if (!showHistory && !showReplay && !showDiscord && libraryShowAll == null &&
-                                detail == null && selectedTab == TAB_LIBRARY
+                                activeLibraryCategory == null && detail == null && selectedTab == TAB_LIBRARY
                             ) {
                                 IconButton(
                                     onClick = {
@@ -3892,6 +3861,14 @@ private fun RaagaApp(
                     modifier = Modifier.align(Alignment.BottomCenter),
                 )
 
+                // Whichever bar is drawing reports its height here, for the
+                // guard to read at layout — never in composition, see the guard.
+                val floatingBarsHeight = remember { mutableIntStateOf(0) }
+                FloatingBarsTapGuard(
+                    barsHeight = { floatingBarsHeight.intValue },
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                )
+
                 // One tab handler, whichever bar is drawing it.
                 val onTabSelected: (Int) -> Unit = { index ->
                     viewModel.clearDetail()
@@ -3904,6 +3881,7 @@ private fun RaagaApp(
                     showReplay = false
                     showHistory = false
                     libraryShowAll = null
+                    activeLibraryCategory = null
                     selectedTab = index
 
                     // Every search tab tap resets the field, focuses it, and opens
