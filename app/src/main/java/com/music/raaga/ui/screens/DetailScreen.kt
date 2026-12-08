@@ -401,8 +401,11 @@ fun DetailScreen(
     // list. When no filter is active, matches contains the full running order
     // and plays the complete release/playlist from the tapped position.
     val queue = remember(matches) { matches.map { it.value } }
-    val suggested = remember(page.suggestedSongs, query) {
-        page.suggestedSongs.matching(query).map { it.value }
+    // Never a track the playlist already holds: one added from elsewhere
+    // while the page is open leaves the suggestions it was in.
+    val suggested = remember(page.suggestedSongs, songs, query) {
+        val inPlaylist = songs.mapTo(HashSet()) { it.videoId }
+        page.suggestedSongs.filterNot { it.videoId in inPlaylist }.matching(query).map { it.value }
     }
     val cleanedDescription = remember(page.description) {
         InnertubeParser.cleanDescription(page.description)
@@ -2059,6 +2062,7 @@ private fun ArtistShelfGridPage(
     modifier: Modifier = Modifier,
 ) {
     val gridState = rememberLazyGridState()
+    val cardKeys = remember(shelf.items) { shelfCardKeys(shelf.items) }
     BoxWithConstraints(modifier.fillMaxSize().background(palette.background)) {
         val grid = libraryGrid(maxWidth - PAGE_GUTTER * 2)
         LazyVerticalGrid(
@@ -2074,7 +2078,8 @@ private fun ArtistShelfGridPage(
                 .fillMaxSize()
                 .padding(horizontal = PAGE_GUTTER),
         ) {
-            items(shelf.items, key = { it.browseId ?: it.title }) { item ->
+            items(shelf.items.size, key = { cardKeys[it] }) { index ->
+                val item = shelf.items[index]
                 SectionCard(
                     item = item,
                     palette = palette,
