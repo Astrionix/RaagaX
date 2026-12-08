@@ -359,6 +359,11 @@ fun MiniPlayer(
     /** @see com.music.raaga.data.listentogether.ListenTogether.State.controlsLocked */
     controlsLocked: Boolean = false,
     onBlockedControl: () -> Unit = {},
+    /** Where the player's artwork lands when it closes into this bar. */
+    dock: PlayerDock? = null,
+    /** Dragging the bar up into the player. */
+    pull: MiniPlayerPull? = null,
+    /** False while the expanded player covers this bar. */
     animationsActive: Boolean = true,
     modifier: Modifier = Modifier,
     autoMixArtwork: (@Composable (String?, Modifier) -> Unit)? = null,
@@ -377,54 +382,12 @@ fun MiniPlayer(
     // a pill instead of a rounded rectangle. Same idiom as [FloatingBottomBar]
     // directly below it, so the two shapes are the same family.
     val shape = RoundedCornerShape(percent = 50)
-    val specularPillBorder = remember {
-        Brush.verticalGradient(
-            listOf(
-                Color.White.copy(alpha = 0.35f),
-                Color.White.copy(alpha = 0.08f),
-            )
-        )
-    }
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val pillScale by animateFloatAsState(
-        targetValue = if (isPressed) 0.98f else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessMediumLow,
-        ),
-        label = "miniPlayerPressScale",
-    )
-    val dragOffsetY = remember { Animatable(0f) }
     Box(
         modifier = modifier
-            .padding(horizontal = PAGE_GUTTER)
-            .graphicsLayer {
-                scaleX = pillScale
-                scaleY = pillScale
-                translationY = dragOffsetY.value
-            }
-            .clip(shape)
-            .then(
-                if (reduceDynamicBlur) {
-                    Modifier.background(MaterialTheme.colorScheme.surface)
-                } else {
-                    Modifier.optimizedHazeEffect(
-                        state = hazeState,
-                        style = HazeMaterials.thin(MaterialTheme.colorScheme.surface),
-                    )
-                },
-            )
-            .border(1.dp, specularPillBorder, shape)
-            // Deliberately silent: the whole bar is the target, so it catches
-            // stray taps meant for the page behind it, and the sheet rising is
-            // its own confirmation. The glyphs on it still buzz.
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onExpand,
-            )
-            .miniPlayerTrackSwipe(
+            .padding(horizontal = BAR_GUTTER)
+            // Ahead of the surface, so a pull lifts the whole of it, frost and all.
+            .miniPlayerGestures(
+                pull = pull,
                 onNext = {
                     haptics.play(Haptic.SkipNext)
                     onNext()
@@ -436,10 +399,22 @@ fun MiniPlayer(
                 locked = controlsLocked,
                 onBlocked = onBlockedControl,
             )
-            .miniPlayerVerticalExpand(
-                onExpand = onExpand,
-                offsetY = dragOffsetY,
-            ),
+            .clip(shape)
+            .then(
+                if (reduceDynamicBlur) {
+                    Modifier.background(MaterialTheme.colorScheme.surface)
+                } else {
+                    Modifier.optimizedHazeEffect(
+                        state = hazeState,
+                        style = HazeMaterials.thin(MaterialTheme.colorScheme.surface),
+                    )
+                },
+            )
+            .border(0.5.dp, Color.White.copy(alpha = 0.10f), shape)
+            // Deliberately silent: the whole bar is the target, so it catches
+            // stray taps meant for the page behind it, and the sheet rising is
+            // its own confirmation. The glyphs on it still buzz.
+            .clickable(onClick = onExpand),
     ) {
         Row(
             modifier = Modifier
@@ -453,6 +428,7 @@ fun MiniPlayer(
             Box(
                 modifier = Modifier
                     .size(40.dp)
+                    .playerDockArt(dock, ART_CORNER)
                     .clip(RoundedCornerShape(ART_CORNER))
                     .thumbnailBorder(RoundedCornerShape(ART_CORNER))
                     .background(MaterialTheme.colorScheme.surfaceVariant),
@@ -465,13 +441,13 @@ fun MiniPlayer(
                     song = song,
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onBackground,
+                    badgeColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fadeOverflow = true,
                 )
-                Text(
+                FadingLine(
                     text = song.artist,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
             }
             // Crossfade between the spinner and the play/pause button so the
