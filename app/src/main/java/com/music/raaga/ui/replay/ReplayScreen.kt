@@ -692,38 +692,56 @@ private fun Habits(summary: ReplaySummary, dark: Boolean) {
         val streak = remember { com.music.raaga.data.stats.ListeningStats.currentStreak() }
         if (streak > 0) {
             val streakColor = if (dark) Color.White else Color.Black
+            val streakAccent = Color(0xFFFF9100)
             Spacer(Modifier.height(10.dp))
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
-                    .background(Color(0xFFFF9100).copy(alpha = 0.15f))
+                    .background(streakColor.copy(alpha = 0.09f))
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(text = "🔥", fontSize = 20.sp)
-                    Spacer(Modifier.width(10.dp))
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(streakAccent.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.LocalFireDepartment,
+                            contentDescription = null,
+                            tint = streakAccent,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
                     Column {
                         Text(
-                            text = "Listening Streak",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFFFF9100),
+                            text = stringResource(R.string.listening_streak),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.W700,
+                            color = streakAccent,
                         )
                         Text(
-                            text = "Keep listening every day to build your streak",
+                            text = stringResource(R.string.listening_streak_subtitle),
                             style = MaterialTheme.typography.bodySmall,
-                            color = streakColor.copy(alpha = 0.7f),
+                            color = streakColor.copy(alpha = 0.65f),
                         )
                     }
                 }
+                Spacer(Modifier.width(12.dp))
                 Text(
-                    text = "$streak days",
+                    text = pluralStringResource(R.plurals.listening_streak_days, streak, streak),
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = Color(0xFFFF9100),
+                    fontWeight = FontWeight.W800,
+                    color = streakAccent,
                 )
             }
         }
