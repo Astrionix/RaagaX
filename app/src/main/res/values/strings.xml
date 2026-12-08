@@ -2031,4 +2031,20 @@ A safety checkpoint of your current state will be automatically created before r
     </plurals>
     <string name="best_part">Best Part</string>
     <string name="best_part_description">Skip to the best part</string>
+    <string name="download_folder">Download folder</string>
+    <string name="use_default_download_folder">Use default download folder</string>
+    <string name="use_default_download_folder_subtitle">Save downloads in Music/Raaga</string>
+    <string name="allow_audio_access">Allow access</string>
+    <string name="allow_audio_access_title">Allow audio access</string>
+    <string name="allow_audio_access_subtitle">Grant audio permission to show all music folders on your device</string>
+    <string name="audio_access_granted">Audio access granted</string>
+    <plurals name="offline_songs_count">
+        <item quantity="one">%1$d offline song</item>
+        <item quantity="other">%1$d offline songs</item>
+    </plurals>
+    <plurals name="playlist_imported_count">
+        <item quantity="one">Imported %1$s (%2$d song)</item>
+        <item quantity="other">Imported %1$s (%2$d songs)</item>
+    </plurals>
+    <string name="playlist_import_failed">Could not import playlist: %1$s</string>
 </resources>
