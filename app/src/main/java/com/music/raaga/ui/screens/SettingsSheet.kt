@@ -805,11 +805,10 @@ fun SettingsScreen(
         // does this minute cost"; these answer "what am I keeping, and when may
         // it be fetched" — and those two questions only make sense read
         // together, which is what puts them side by side here.
-        if (searchQuery.isNotBlank() || activeCategory == SettingsCategory.DOWNLOADS) {
+        if (shows(SettingsCategory.DOWNLOADS)) {
             SearchableSettingsGroup(
                 search,
-                header = if (searchQuery.isNotBlank()) stringResource(R.string.downloads) else null,
-                topSpacing = 8.dp,
+                header = stringResource(R.string.downloads),
             ) {
                 val downloadQualityTitle = stringResource(R.string.download_quality)
             row(downloadQualityTitle, "offline", "lossless") {
@@ -838,9 +837,41 @@ fun SettingsScreen(
                 SettingsSubRow(
                     title = exportDownloadsTitle,
                     checked = exportDownloads,
-                    onCheckedChange = AppSettings::setExportDownloads,
-                    subtitle = "Music/Raaga".takeIf { exportDownloads },
+                    onCheckedChange = { enabled ->
+                        AppSettings.setExportDownloads(enabled)
+                        LibrarySongAggregator.syncOfflineSongs(context, forceRefresh = true)
+                    },
+                    subtitle = (
+                        LocalMediaRepository.selectedFolderLabel(downloadFolderUri)
+                            ?: "Music/${DownloadStore.FOLDER}"
+                        ).takeIf { exportDownloads },
                 )
+            }
+            if (exportDownloads) {
+                val downloadFolderTitle = stringResource(R.string.download_folder)
+                row(downloadFolderTitle, "folder", "location", "path", divided = false) {
+                    SettingsRow(
+                        icon = Icons.Rounded.Folder,
+                        title = downloadFolderTitle,
+                        subtitle = LocalMediaRepository.selectedFolderLabel(downloadFolderUri)
+                            ?: "Music/${DownloadStore.FOLDER}",
+                        onClick = { downloadFolderPicker.launch(null) },
+                    )
+                }
+                if (downloadFolderUri.isNotBlank()) {
+                    val useDefaultDownloadFolderTitle = stringResource(R.string.use_default_download_folder)
+                    row(useDefaultDownloadFolderTitle, "folder", "default", divided = false) {
+                        SettingsRow(
+                            icon = Icons.Rounded.Download,
+                            title = useDefaultDownloadFolderTitle,
+                            subtitle = stringResource(R.string.use_default_download_folder_subtitle),
+                            onClick = {
+                                AppSettings.setDownloadFolderUri("")
+                                LibrarySongAggregator.syncOfflineSongs(context, forceRefresh = true)
+                            },
+                        )
+                    }
+                }
             }
             val saveSyncedLyricsTitle = stringResource(R.string.save_synced_lyrics)
             row(saveSyncedLyricsTitle, "lrc", "lyrics", "sync lyrics", divided = false) {
