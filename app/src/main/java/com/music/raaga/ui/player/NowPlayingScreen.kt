@@ -3336,9 +3336,36 @@ fun NowPlayingScreen(
                     }
                 }
 
-                    // Measured stats stay on the sleeve's bottom centre. They
-                    // fade away with Spotify's lower control deck rather than
-                    // following the compact credits to the bottom edge.
+                // The card's slot: holds the stats line and dismiss-band hit bounds.
+                Box(
+                    modifier = Modifier
+                        .offset { IntOffset(artStart().roundToPx(), artTop().roundToPx()) }
+                        .layout { measurable, constraints ->
+                            val side = artSize().roundToPx()
+                            val placeable = measurable.measure(
+                                constraints.constrain(Constraints.fixed(side, side)),
+                            )
+                            layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
+                        }
+                        .onGloballyPositioned { dismissBandTop = it.boundsInRoot().top }
+                        .graphicsLayer {
+                            val idle = cardScale()
+                            scaleX = idle
+                            scaleY = idle
+                            translationX = swipeSettle.value * (1f - p())
+                        }
+                        .then(
+                            if (queueOpen || lyricsOpen) {
+                                Modifier.clickable {
+                                    queueOpen = false
+                                    closeLyrics()
+                                }
+                            } else {
+                                Modifier
+                            },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
                     if (!collapsePastHalf) {
                         SleeveNerdStats(
                             song = song,
@@ -3347,17 +3374,12 @@ fun NowPlayingScreen(
                                 .padding(horizontal = 10.dp, vertical = 8.dp)
                                 .graphicsLayer {
                                     alpha = (1f - p() * 2f) * spotifyChromeAlpha
-                                    // Full screen, the art runs on past the
-                                    // card's foot (the banner dissolving there,
-                                    // or a Canvas to the screen's edges), so
-                                    // the foot sits lower, nearer the title.
                                     translationY = BANNER_FOOT_DROP.toPx() * if (spotifyCanvasPresentation) {
                                         1f - p()
                                     } else {
                                         heroVisible()
                                     }
                                 },
-                            // Under the stats, or in their place with them off.
                             bestPart = { BestPartPill(song, position, playerHaze, onSeek, overlayOpen = { overlayOpen.value }) },
                         )
                     }
