@@ -65,20 +65,13 @@ object LocalMediaRepository {
     }
 
     /**
-     * Retrieves all songs in the `Music/Raaga` directory, combining app downloads
-     * with any local audio files present in that folder.
-     *
-     * The download record is the better source for a title and a credit — it
-     * holds what the catalogue row said, not what a scanner guessed off a
-     * filename — but it only started carrying the album at all recently, and
-     * an album page's rows never name their own release. So whatever the media
-     * scanner read off each file is collected alongside and used to fill the
-     * gaps, which is what keeps the Albums tab from being empty for everything
-     * downloaded before that field existed.
+     * Retrieves all songs in the configured downloads folder (`Music/Raaga` by default,
+     * or the user's selected SAF folder), combining app downloads with any local audio files
+     * present in that folder.
      */
     suspend fun getDownloadedSongs(context: Context): List<Song> = withContext(Dispatchers.IO) {
         val appDownloads = Downloads.getDownloadedSongs(context)
-        val knownUris = appDownloads.mapNotNull { it.localUri }.toSet()
+        val knownUris = appDownloads.mapNotNull { it.localUri }.toMutableSet()
         val extraSongs = mutableListOf<Song>()
 
         /** uri to what the media scanner read off that file. */
@@ -91,7 +84,6 @@ object LocalMediaRepository {
                     MediaStore.Audio.Media.DISPLAY_NAME,
                     MediaStore.Audio.Media.RELATIVE_PATH,
                     MediaStore.Audio.Media.ALBUM,
-                    MediaStore.Audio.Media.ALBUM_ID,
                     MediaStore.Audio.Media.DATE_ADDED,
                     MediaStore.Audio.Media.DATE_MODIFIED,
                 )
@@ -107,34 +99,31 @@ object LocalMediaRepository {
                 )?.use { cursor ->
                     val idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
                     val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
+                    val relCol = cursor.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
                     val albumCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
-                    val albumIdCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
                     val dateAddedCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED)
                     val dateModifiedCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_MODIFIED)
-                    val albumArtBaseUri = Uri.parse("content://media/external/audio/albumart")
 
                     while (cursor.moveToNext()) {
                         val id = cursor.getLong(idCol)
                         val name = cursor.getString(nameCol) ?: continue
+                        val relPath = if (relCol >= 0) cursor.getString(relCol) else null
                         val contentUri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id).toString()
-                        val albumId = cursor.getLong(albumIdCol)
                         val tags = ScannedTags(
                             albumName = cursor.getString(albumCol).cleanTag(),
-                            artworkUrl = if (albumId > 0) {
-                                ContentUris.withAppendedId(albumArtBaseUri, albumId).toString()
-                            } else {
-                                null
-                            },
+                            artworkUrl = trackArtworkUrl(contentUri),
                             dateAddedSeconds = cursor.getLong(dateAddedCol),
                             dateModifiedSeconds = cursor.getLong(dateModifiedCol),
+                            localPath = relPath?.let { "/${it.trim('/')}/$name" },
                         )
                         scanned[contentUri] = tags
-                        if (contentUri !in knownUris && isAudioFileName(name)) {
+                        if (knownUris.add(contentUri) && isAudioFileName(name)) {
                             extraSongs.add(buildSongFromUri(context, contentUri, name, tags))
                         }
                     }
                 }
             } else {
+                @Suppress("DEPRECATION")
                 val folder = File(
                     android.os.Environment.getExternalStoragePublicDirectory(
                         android.os.Environment.DIRECTORY_MUSIC,
@@ -145,14 +134,14 @@ object LocalMediaRepository {
                     folder.listFiles()?.forEach { file ->
                         if (file.isFile && isAudioFileName(file.name)) {
                             val uriStr = Uri.fromFile(file).toString()
-                            if (uriStr !in knownUris) {
+                            if (knownUris.add(uriStr)) {
                                 val modified = file.lastModified().takeIf { it > 0 }?.div(1_000)
                                 extraSongs.add(
                                     buildSongFromUri(
                                         context,
                                         uriStr,
                                         file.name,
-                                        ScannedTags(null, null, modified, modified),
+                                        ScannedTags(null, null, modified, modified, file.absolutePath),
                                     ),
                                 )
                             }
