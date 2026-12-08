@@ -30,6 +30,7 @@ enum class LibraryCategory(
     ALBUMS("ALBUMS", R.string.albums, Icons.Rounded.Album),
     SONGS("SONGS", R.string.songs, Icons.Rounded.MusicNote),
     DOWNLOADED("DOWNLOADED", R.string.downloaded, Icons.Rounded.Download),
+    LOCAL_MUSIC("LOCAL_MUSIC", R.string.local_music, Icons.Rounded.Folder),
     IMPORT_AND_SOURCES("IMPORT_AND_SOURCES", R.string.import_and_sources, Icons.Rounded.Storage),
     REPLAY("REPLAY", R.string.replay, Icons.Rounded.Replay),
     RECENTLY_ADDED("RECENTLY_ADDED", R.string.recently_added, Icons.Rounded.QueueMusic);
