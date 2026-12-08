@@ -65,9 +65,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -78,6 +78,7 @@ import com.music.raaga.data.settings.AppSettings
 import com.music.raaga.ui.player.MeshGradientBackground
 import com.music.raaga.ui.player.rememberArtworkColors
 import com.music.raaga.ui.replay.BACK_ZONE
+import com.music.raaga.ui.replay.ReplayWordmark
 import com.music.raaga.ui.replay.Segment
 import com.music.raaga.ui.replay.StoryFrame
 import com.music.raaga.ui.replay.rotated
@@ -437,25 +438,16 @@ private fun YearChrome(
         Spacer(Modifier.height(14.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                text = "Replay ${year % 100}",
+                text = "Replay'${year % 100}",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.W700,
                 color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            Icon(
-                painter = painterResource(R.drawable.ic_logo),
-                contentDescription = null,
-                tint = Color.White.copy(alpha = 0.9f),
-                modifier = Modifier.size(width = 26.dp, height = 17.dp),
-            )
-            Spacer(Modifier.width(7.dp))
-            Text(
-                text = "Raaga",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.W700,
-                color = Color.White.copy(alpha = 0.9f),
-            )
+            Spacer(Modifier.width(12.dp))
+            ReplayWordmark(height = 22.dp)
         }
     }
 }
