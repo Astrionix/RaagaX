@@ -162,7 +162,7 @@
     <string name="spatial_audio_subtitle">Daha sürükleyici bir dinleme için stereo parçaları genişletir</string>
     <string name="spatial_audio_atmos_subtitle">Bu parça için duraklatıldı — Dolby Atmos zaten uzamsal</string>
     <string name="animated_cover_cellular">Mobil veri ile hareketli kapağı oynat</string>
-    <string name="replay">Replay</string>
+    <string name="replay">Wrapped</string>
     <string name="replay_subtitle">En çok dinlediğin şarkılar, sanatçılar, albümler ve türler</string>
     <string name="work_out_genres">Türleri belirle</string>
     <string name="export_data">Verileri dışa aktar</string>
@@ -562,7 +562,7 @@
         <item quantity="other">%1$d dakika</item>
     </plurals>
     <string name="biggest_day_note">En yoğun günün %2$s dinlemeyle %1$s oldu.</string>
-    <string name="close_replay">Replay\'i Kapat</string>
+    <string name="close_replay">Wrapped\'i Kapat</string>
     <string name="couldnt_draw_picture">Resim oluşturulamadı</string>
     <string name="default_replay_holder">Raaga dinleyicisi</string>
     <string name="different_albums">Farklı albümler</string>
@@ -581,7 +581,7 @@
     <string name="minutes_listened">Dinlenen dakika</string>
     <string name="minutes_short">%1$d dk</string>
     <string name="not_enough_listening">Henüz yeterli dinleme yok</string>
-    <string name="not_enough_this_month">Replay\'ini açmak için bu ay birkaç şarkı daha çal.</string>
+    <string name="not_enough_this_month">Wrapped\'ini açmak için bu ay birkaç şarkı daha çal.</string>
     <string name="pinned">Sabitlendi</string>
     <string name="replay_across"> üzerinde </string>
     <string name="replay_album_end"> ilgini çekti.</string>
@@ -590,7 +590,7 @@
     <string name="replay_artist_end"> tekrar tekrar dinlendi.</string>
     <string name="replay_artist_focus">Bir sanatçı</string>
     <string name="replay_artist_start">Ay boyunca, </string>
-    <string name="replay_empty_description">Biraz daha dinle, Raaga geçmişini bir Replay\'e dönüştürsün.</string>
+    <string name="replay_empty_description">Biraz daha dinle, Raaga geçmişini bir Wrapped\'e dönüştürsün.</string>
     <string name="replay_genre_end"> tarzını şekillendirdi.</string>
     <string name="replay_genre_focus">Türlerin</string>
     <string name="replay_genre_start">Birlikte, </string>
@@ -610,8 +610,8 @@
     <string name="replay_songs_start">Toplamda, </string>
     <string name="replay_summary_start">Dinlemende bir </string>
     <string name="saved">Kaydedildi</string>
-    <string name="share_my_replay">Replay\'imi paylaş</string>
-    <string name="share_your_replay">Replay\'ini paylaş</string>
+    <string name="share_my_replay">Wrapped\'imi paylaş</string>
+    <string name="share_your_replay">Wrapped\'ini paylaş</string>
     <string name="tap_share_for_picture">Bir resim oluşturmak için Paylaş\'a dokun</string>
     <string name="top_album">En çok dinlenen albüm</string>
     <string name="top_artist">En çok dinlenen sanatçı</string>
@@ -620,7 +620,7 @@
     <string name="when_you_listen_most">En çok ne zaman dinlediğin</string>
     <string name="your_biggest_day">En yoğun günün: %1$s</string>
     <string name="your_listening_experience">Dinleme deneyimin</string>
-    <string name="your_replay">Replay\'in</string>
+    <string name="your_replay">Wrapped\'in</string>
     <plurals name="replay_artist_count">
         <item quantity="one">%1$s sanatçı</item>
         <item quantity="other">%1$s sanatçı</item>
@@ -702,7 +702,7 @@
     <string name="song_cache_large_subtitle">Diskte %1$s\'a kadar indirilen sesi tutar. Bu, boş alanının önemli bir kısmını kaplayabilir.</string>
     <string name="song_cache_limit_subtitle">Anında atlama ve tekrar dinleme için indirilen sesi diskte tutar</string>
     <string name="replay_genres_enabled_subtitle">MusicBrainz\'den bir sanatçının türlerini ister. Yalnızca sanatçı adı gönderilir.</string>
-    <string name="replay_genres_disabled_subtitle">Bu kapalıyken Replay tür grafiği gizli kalır</string>
+    <string name="replay_genres_disabled_subtitle">Bu kapalıyken Wrapped tür grafiği gizli kalır</string>
     <string name="swipe_plays_next">Bir şarkıyı kaydırmak onu sonraki olarak çalar</string>
     <string name="swipe_adds_to_queue">Kapalıyken kaydırmak şarkıyı sıranın sonuna ekler</string>
     <string name="import_backup_warning">Bu, dosyanın içeriğiyle bu cihazın ayarlarını ve dinleme geçmişini değiştirir. Korumak istiyorsan önce mevcut verileri dışa aktar.</string>
@@ -719,7 +719,7 @@
         <item quantity="other">%1$d aylık dinleme</item>
     </plurals>
     <string name="no_local_albums">Burada henüz bir albüme veya çalma listesine ait bir şey yok. Tam bir albüm veya çalma listesi indir, burada görünecek.</string>
-    <string name="play_your_replay">Replay\'ini çal</string>
+    <string name="play_your_replay">Wrapped\'ini çal</string>
     <string name="counted_on_device_with_raaga">Bu cihazda Raaga ile sayıldı</string>
     <string name="this_month">Bu ay</string>
     <string name="this_year">Bu yıl</string>
@@ -1270,7 +1270,7 @@
     <string name="automix_mini_art_transition_subtitle">AutoMix sırasında mini oynatıcıda kapak geçişlerini gösterir.</string>
     <string name="show_best_part">En İyi Kısım düğmesi</string>
     <string name="show_best_part_subtitle">Kapak üzerinde, şarkının en çok tekrar dinlenen kısmına atlayan bir düğme</string>
-    <string name="replay_year_open">%1$s Replay’ini aç</string>
+    <string name="replay_year_open">%1$s Wrapped’ini aç</string>
     <string name="replay_year_building">Yılın hazırlanıyor…</string>
     <string name="replay_year_opener_start">Raaga’da</string>
     <string name="replay_year_opener_end">yılın</string>
@@ -1351,4 +1351,39 @@
     <string name="lastfm_continue_in_browser">Last.fm\'e devam et</string>
     <string name="lastfm_open_again">Last.fm\'i yeniden aç</string>
     <string name="lastfm_sign_in_expired">Bu oturum açma işleminin süresi doldu. Yeniden denemek için Last.fm\'e devam et\'e dokunun.</string>
+    <string name="wrapped_hero_title">Your %1$s Wrapped</string>
+    <string name="wrapped_hero_subtitle">Dive into your listening story.</string>
+    <string name="wrapped_hero_cta">Let\'s go</string>
+    <string name="wrapped_continue_title">Continue your Wrapped</string>
+    <string name="wrapped_swipe_up">Swipe up for more</string>
+    <string name="wrapped_next">Next</string>
+    <string name="wrapped_share_story">Share this story</string>
+    <string name="wrapped_add_to_library">Add to Your Library</string>
+    <string name="wrapped_added_to_library">Added to Your Library</string>
+    <string name="wrapped_top_20">TOP\n20</string>
+    <string name="wrapped_top_20_title">Your Top %1$d</string>
+    <string name="wrapped_see_top_20">Top %1$d</string>
+    <string name="wrapped_tap_to_play">Tap to change tracks</string>
+    <string name="wrapped_pack_headline">Your\nTop %1$d\nArtists</string>
+    <string name="wrapped_pack_label">TRADING CARD PACK</string>
+    <string name="wrapped_pack_open_hint">Tap or swipe to rip open</string>
+    <string name="wrapped_card_top_artist_tab">%1$s TOP ARTIST</string>
+    <string name="wrapped_card_tap_to_flip">Tap to flip</string>
+    <string name="wrapped_card_swipe_next">Swipe card for next</string>
+    <string name="wrapped_card_share_of_year">SHARE</string>
+    <string name="wrapped_card_tracks_played">TRACKS PLAYED</string>
+    <string name="wrapped_card_days_or_time">TIME LISTENED</string>
+    <string name="wrapped_card_plays_count">TOTAL PLAYS</string>
+    <string name="wrapped_card_top_song">TOP SONG</string>
+    <string name="wrapped_playlist_title">Your Top\nSongs</string>
+    <string name="wrapped_playlist_tagline">All your favourite songs in one playlist</string>
+    <string name="wrapped_playlist_name">Your Top Songs %1$s</string>
+    <string name="wrapped_year_in_music">Your Year in Music</string>
+    <string name="wrapped_start_over">Start over</string>
+    <string name="wrapped_brand_footer">RAAGA WRAPPED</string>
+    <string name="wrapped_ordinal_1">1ST</string>
+    <string name="wrapped_ordinal_2">2ND</string>
+    <string name="wrapped_ordinal_3">3RD</string>
+    <string name="wrapped_ordinal_4">4TH</string>
+    <string name="wrapped_ordinal_5">5TH</string>
 </resources>
