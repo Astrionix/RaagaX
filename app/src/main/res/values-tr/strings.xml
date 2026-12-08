@@ -701,7 +701,7 @@
     <string name="no_lyrics_sources_enabled">Yok. Sözler alınmayacak.</string>
     <string name="song_cache_large_subtitle">Diskte %1$s\'a kadar indirilen sesi tutar. Bu, boş alanının önemli bir kısmını kaplayabilir.</string>
     <string name="song_cache_limit_subtitle">Anında atlama ve tekrar dinleme için indirilen sesi diskte tutar</string>
-    <string name="replay_genres_enabled_subtitle">Last.fm\'den bir sanatçının türlerini ister. Yalnızca sanatçı adı gönderilir.</string>
+    <string name="replay_genres_enabled_subtitle">MusicBrainz\'den bir sanatçının türlerini ister. Yalnızca sanatçı adı gönderilir.</string>
     <string name="replay_genres_disabled_subtitle">Bu kapalıyken Replay tür grafiği gizli kalır</string>
     <string name="swipe_plays_next">Bir şarkıyı kaydırmak onu sonraki olarak çalar</string>
     <string name="swipe_adds_to_queue">Kapalıyken kaydırmak şarkıyı sıranın sonuna ekler</string>
@@ -1345,4 +1345,10 @@
         <item quantity="one">%1$s içe aktarıldı (%2$d şarkı)</item>
         <item quantity="other">%1$s içe aktarıldı (%2$d şarkı)</item>
     </plurals>
+    <string name="find_a_playlist">Çalma listesi bul</string>
+    <string name="no_playlists_match">“%1$s” ile eşleşen çalma listesi yok</string>
+    <string name="lastfm_waiting_for_approval">Last.fm sayfasında Raaga\'a izin verin, ardından buraya dönün. Gerisi kendiliğinden tamamlanır.</string>
+    <string name="lastfm_continue_in_browser">Last.fm\'e devam et</string>
+    <string name="lastfm_open_again">Last.fm\'i yeniden aç</string>
+    <string name="lastfm_sign_in_expired">Bu oturum açma işleminin süresi doldu. Yeniden denemek için Last.fm\'e devam et\'e dokunun.</string>
 </resources>
