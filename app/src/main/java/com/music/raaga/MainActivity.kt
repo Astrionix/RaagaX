@@ -5776,9 +5776,198 @@ private const val TAB_LIBRARY = 3
 private const val TAB_SEARCH = 4
 
 /**
+ * Smoothly scroll a LazyList back to the top with eased deceleration.
+ *
+ * For near lists (≤ FAR_LIST_THRESHOLD items above), animates the full estimated distance then
+ * finishes at exactly index 0. For far lists, does a bounded jump near the top first, then
+ * animates the remaining short distance — avoiding long-distance scroll inconsistencies.
+ */
+private suspend fun LazyListState.scrollToTopEased() {
+    val firstIndex = this.firstVisibleItemIndex
+    val scrollOffset = this.firstVisibleItemScrollOffset
+    if (firstIndex == 0 && scrollOffset == 0) return
+
+    val visibleItems = this.layoutInfo.visibleItemsInfo
+    if (visibleItems.isEmpty()) return
+
+    val avgHeight: Float = visibleItems.sumOf { it.size }.toFloat() / visibleItems.size
+    val estimatedDistance: Float = avgHeight * firstIndex + scrollOffset
+
+    if (firstIndex > FAR_LIST_THRESHOLD) {
+        val targetIndex = firstIndex - FAR_LIST_THRESHOLD.coerceAtMost(firstIndex)
+        this.scrollToItem(targetIndex)
+        kotlinx.coroutines.delay(16L)
+        val remainingOffset: Float = this.firstVisibleItemScrollOffset.toFloat() +
+            visibleItems.getOrNull(0)?.size?.toFloat().orZero()
+        if (remainingOffset > 0) {
+            this.animateScrollBy(
+                value = -remainingOffset,
+                animationSpec = tween(SCROLL_TO_TOP_DURATION_MS, easing = FastOutSlowInEasing),
+            )
+        }
+    } else {
+        if (estimatedDistance > 0) {
+            this.animateScrollBy(
+                value = -estimatedDistance,
+                animationSpec = tween(SCROLL_TO_TOP_DURATION_MS, easing = FastOutSlowInEasing),
+            )
+        }
+    }
+    if (this.firstVisibleItemIndex != 0 || this.firstVisibleItemScrollOffset != 0) {
+        this.animateScrollToItem(0)
+    }
+}
+
+private fun Float?.orZero(): Float = this ?: 0f
+
+/**
  * What a tab's key is prefixed with in the content switcher above.
  *
  * The index is read back off it there rather than off `selectedTab`, so the
  * prefix has to be the one thing both the writing and the reading agree on.
  */
 private const val TAB_KEY = "tab:"
+
+@Composable
+private fun OfflineLibrarySyncEffects(
+    context: Context,
+    viewModel: MainViewModel,
+    openPage: DetailPage?,
+    savedDownloads: Map<String, String>,
+    savedCollections: Map<String, com.music.raaga.download.SavedCollection>,
+    localMusicFolderUri: String,
+    downloadFolderUri: String,
+    exportDownloads: Boolean,
+    filterNonMusicAudio: Boolean,
+    hasLocalMediaPermission: Boolean,
+) {
+    LaunchedEffect(savedDownloads, savedCollections, openPage?.browseId) {
+        val page = openPage ?: return@LaunchedEffect
+        val open = page.browseId
+        if (page.songs !is UiState.Loading &&
+            (open == "local:downloads" || Downloads.recordIdOf(open) != null)
+        ) {
+            viewModel.reloadLocalDetail(open)
+        }
+    }
+    LaunchedEffect(
+        savedDownloads,
+        localMusicFolderUri,
+        downloadFolderUri,
+        exportDownloads,
+        filterNonMusicAudio,
+        hasLocalMediaPermission,
+    ) {
+        LibrarySongAggregator.syncOfflineSongs(context, forceRefresh = true)
+    }
+    LaunchedEffect(localMusicFolderUri, filterNonMusicAudio) {
+        if (openPage?.browseId == "local:all") {
+            viewModel.reloadLocalDetail("local:all")
+        }
+    }
+    LaunchedEffect(downloadFolderUri, exportDownloads) {
+        if (openPage?.browseId == "local:downloads") {
+            viewModel.reloadLocalDetail("local:downloads")
+        }
+    }
+}
+
+@Composable
+private fun DeviceFolderDetailContent(
+    page: DetailPage,
+    savedCollections: Map<String, com.music.raaga.download.SavedCollection>,
+    webdavUrl: String,
+    currentSong: Song?,
+    isPlaying: Boolean,
+    hasLocalMediaPermission: Boolean,
+    onRequestLocalMediaPermission: () -> Unit,
+    onUploadToWebDav: (List<Song>) -> Unit,
+    onShowQueueNotice: (String) -> Unit,
+    onPlayFrom: (List<Song>, Int, QueueSource) -> Unit,
+    onSongLongPress: (Song) -> Unit,
+    onSongSwipe: (Song) -> Unit,
+    onBrowseActions: (BrowseTarget) -> Unit,
+    contentPadding: PaddingValues,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val localState = page.songs
+    val localSongs = (localState as? UiState.Success)?.data.orEmpty()
+    val downloadCollections = remember(localSongs, savedCollections) {
+        if (page.browseId == "local:downloads") {
+            Downloads.collectionsAmong(localSongs)
+        } else {
+            emptyList()
+        }
+    }
+    LocalMusicScreen(
+        songs = localSongs,
+        collections = downloadCollections,
+        isDownloads = page.browseId == "local:downloads",
+        currentSong = currentSong,
+        isPlaying = isPlaying,
+        onDeleteDownloads = { selected ->
+            scope.launch {
+                selected.forEach { song -> Downloads.delete(context, song.videoId) }
+                val msg = if (selected.size == 1) {
+                    context.getString(R.string.delete_download)
+                } else {
+                    context.getString(R.string.delete)
+                }
+                onShowQueueNotice(msg)
+            }
+        },
+        onUploadToWebDav =
+            if (com.music.raaga.data.webdav.WebDavConfig.isConfigured(webdavUrl)) {
+                onUploadToWebDav
+            } else {
+                null
+            },
+        onSongClick = { songs, index ->
+            onPlayFrom(
+                songs,
+                index,
+                QueueSource(page.title, PlaybackSourceType.BROWSE, page.browseId),
+            )
+        },
+        onSongLongPress = onSongLongPress,
+        onSongSwipe = onSongSwipe,
+        onShuffle = { songs ->
+            QueueShuffle.enableForNextQueue()
+            onPlayFrom(
+                songs,
+                songs.indices.random(),
+                QueueSource(page.title, PlaybackSourceType.BROWSE, page.browseId),
+            )
+        },
+        emptyMessage = (localState as? UiState.Error)?.message,
+        emptyActionLabel = if (page.browseId == "local:all" && !hasLocalMediaPermission) {
+            stringResource(R.string.allow_audio_access)
+        } else {
+            null
+        },
+        onEmptyAction = if (page.browseId == "local:all" && !hasLocalMediaPermission) {
+            onRequestLocalMediaPermission
+        } else {
+            null
+        },
+        onCollectionLongPress = { label, grouped ->
+            val downloadId = downloadCollections.firstOrNull {
+                it.title == label && it.songs == grouped
+            }?.id
+            onBrowseActions(
+                BrowseTarget(
+                    browseId = null,
+                    title = label,
+                    subtitle = grouped.firstOrNull()?.artist.orEmpty()
+                        .takeUnless { it == label }
+                        .orEmpty(),
+                    thumbnailUrl = grouped.firstOrNull()?.thumbnailUrl,
+                    songs = grouped,
+                    downloadId = downloadId,
+                ),
+            )
+        },
+        contentPadding = contentPadding,
+    )
+}
