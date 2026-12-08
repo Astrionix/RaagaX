@@ -31,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -45,10 +46,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.raaga.data.settings.AppSettings
-import com.music.raaga.ui.player.rememberArtworkColors
 import kotlinx.coroutines.delay
-import kotlin.math.abs
-import kotlin.math.max
 import kotlin.math.min
 
 /**
@@ -66,29 +64,23 @@ class ReplayYearBadge(
 )
 
 /**
- * `REPLAY'26 ▶`, beside the wordmark on Home.
- *
- * ## The letters
- *
- * Each character is its own glyph and rolls into the pill on its own: odd ones
- * drop in from above, even ones rise from below, a beat apart, landing with a
- * small overshoot, so the word clicks into place like a split-flap board. The
- * pill clips them, so nothing is ever drawn outside it. Then the play mark pops.
- *
- * Every five seconds the letters carry on through and out the other side, then
- * roll straight back in, and in between the pill sits still. Something that moves all the time
- * on a home screen stops being noticed; something that moves now and then is
- * what the eye goes back to.
- *
- * All of it runs off two timers read in each glyph's layer, so the rolling
- * redraws layers and composes nothing. With animation reduced it is simply
- * there.
+ * `WRAPPED'26 ▶`, beside the wordmark on Home, with Spotify Wrapped's iridescent
+ * rainbow pill styling and rolling split-flap letters.
  */
 @Composable
 fun ReplayYearButton(badge: ReplayYearBadge, height: Dp, modifier: Modifier = Modifier) {
     val reduceMotion by AppSettings.reduceAnimation.collectAsStateWithLifecycle()
-    val glyphs = remember(badge.year) { "REPLAY'" + (badge.year % 100).toString().padStart(2, '0') }
-    val fill = pillColor(rememberArtworkColors(badge.artworkUrl).colors)
+    val glyphs = remember(badge.year) { "WRAPPED'" + (badge.year % 100).toString().padStart(2, '0') }
+    val fill = remember {
+        Brush.horizontalGradient(
+            listOf(
+                Color(0xFFC6F5B3),
+                Color(0xFF9DF0F6),
+                Color(0xFFC4A7FF),
+                Color(0xFFFBA299),
+            ),
+        )
+    }
 
     // Time into the roll-in and the roll-out, in ms.
     val rollIn = remember { Animatable(0f) }
@@ -116,8 +108,9 @@ fun ReplayYearButton(badge: ReplayYearBadge, height: Dp, modifier: Modifier = Mo
     val pressed by interaction.collectIsPressedAsState()
     val press by animateFloatAsState(if (pressed) 0.96f else 1f, tween(120), label = "replay-year-press")
     val haptics = LocalHapticFeedback.current
-    val fontSize = with(LocalDensity.current) { (height * 0.5f).toSp() }
-    val style = TextStyle(fontSize = fontSize, fontWeight = FontWeight.W900, color = Color.White, lineHeight = fontSize)
+    val fontSize = with(LocalDensity.current) { (height * 0.46f).toSp() }
+    val ink = Color(0xFF141416)
+    val style = TextStyle(fontSize = fontSize, fontWeight = FontWeight.W900, color = ink, lineHeight = fontSize)
 
     Row(
         modifier = modifier
@@ -128,7 +121,7 @@ fun ReplayYearButton(badge: ReplayYearBadge, height: Dp, modifier: Modifier = Mo
             .height(height)
             .clip(RoundedCornerShape(height / 2))
             .background(fill)
-            .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(height / 2))
+            .border(1.dp, Color.White.copy(alpha = 0.55f), RoundedCornerShape(height / 2))
             .clickable(interactionSource = interaction, indication = null, role = Role.Button) {
                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 badge.onOpen()
@@ -168,8 +161,8 @@ fun ReplayYearButton(badge: ReplayYearBadge, height: Dp, modifier: Modifier = Mo
             Icon(
                 imageVector = Icons.Rounded.PlayArrow,
                 contentDescription = null,
-                tint = Color.White,
-                modifier = Modifier.size(height * 0.62f),
+                tint = ink,
+                modifier = Modifier.size(height * 0.58f),
             )
         }
     }
@@ -185,37 +178,6 @@ private fun backOut(x: Float): Float {
     return 1f + c3 * y * y * y + c1 * y * y
 }
 
-/**
- * The pill's fill: the most colourful of the artwork's mesh colours, held dark
- * and rich enough for white type, so the button already looks like the story
- * it opens. Worked out in plain RGB→HSL here because this module also runs on
- * the desktop, without Android's colour utilities.
- */
-private fun pillColor(colors: List<Color>): Color {
-    val best = colors.maxByOrNull { c ->
-        val (_, s, l) = hsl(c)
-        s * (1f - abs(l - 0.5f))
-    } ?: return FALLBACK_FILL
-    val (h, s, _) = hsl(best)
-    return Color.hsl(h, s.coerceIn(0.55f, 0.85f), 0.40f)
-}
-
-private fun hsl(c: Color): Triple<Float, Float, Float> {
-    val mx = max(c.red, max(c.green, c.blue))
-    val mn = min(c.red, min(c.green, c.blue))
-    val l = (mx + mn) / 2f
-    if (mx == mn) return Triple(0f, 0f, l)
-    val d = mx - mn
-    val s = if (l > 0.5f) d / (2f - mx - mn) else d / (mx + mn)
-    val h = when (mx) {
-        c.red -> ((c.green - c.blue) / d + if (c.green < c.blue) 6f else 0f)
-        c.green -> (c.blue - c.red) / d + 2f
-        else -> (c.red - c.green) / d + 4f
-    } * 60f
-    return Triple(h, s, l)
-}
-
-private val FALLBACK_FILL = Color(0xFFE5243B)
 private const val GLYPH_STAGGER = 45f
 private const val GLYPH_MS = 380f
 private const val PLAY_MS = 300f
