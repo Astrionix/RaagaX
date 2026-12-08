@@ -202,6 +202,7 @@ fun Song.toSongBundle(): Bundle = bundleOf(
     "albumName" to albumName,
     "isVideo" to isVideo,
     "isVideoOrigin" to isVideoOrigin,
+    "isPodcast" to isPodcast,
     "setVideoId" to setVideoId,
     "fromAutoplay" to fromAutoplay,
     "radioName" to radioName,
@@ -226,6 +227,7 @@ fun songFromBundle(b: Bundle): Song = Song(
     albumName = b.getString("albumName"),
     isVideo = b.getBoolean("isVideo"),
     isVideoOrigin = b.getBoolean("isVideoOrigin"),
+    isPodcast = b.getBoolean("isPodcast"),
     setVideoId = b.getString("setVideoId"),
     fromAutoplay = b.getBoolean("fromAutoplay"),
     radioName = b.getString("radioName"),
@@ -468,6 +470,7 @@ fun MediaItem.toSong() = Song(
     isVideo = mediaMetadata.extras?.getBoolean(EXTRA_IS_VIDEO) == true,
     isVideoOrigin = mediaMetadata.extras?.getBoolean(EXTRA_VIDEO_ORIGIN) == true ||
         mediaMetadata.extras?.getBoolean(EXTRA_IS_VIDEO) == true,
+    isPodcast = mediaMetadata.extras?.getBoolean(EXTRA_IS_PODCAST) == true,
     setVideoId = mediaMetadata.extras?.getString(EXTRA_SET_VIDEO_ID),
     queueTier = this.queueTier,
     queueEntryId = this.queueEntryId,
@@ -556,6 +559,7 @@ private const val EXTRA_DURATION = "raaga.durationText"
 private const val EXTRA_EXPLICIT = "raaga.explicit"
 private const val EXTRA_IS_VIDEO = "raaga.isVideo"
 private const val EXTRA_VIDEO_ORIGIN = "raaga.isVideoOrigin"
+private const val EXTRA_IS_PODCAST = "raaga.isPodcast"
 
 /** Set only on the replacement item produced by [QualityUpgrade]. */
 const val EXTRA_QUALITY_UPGRADED = "raaga.qualityUpgraded"
@@ -733,7 +737,7 @@ fun Song.toMediaItem(): MediaItem {
                 if (queueTier != QueueTier.CONTEXT || queueEntryId != null || fromAutoplay ||
                     offlineUri != null || durationText != null ||
                     artistId != null || albumId != null || setVideoId != null ||
-                    isExplicit != null || isVideo || isVideoOrigin || radioName != null ||
+                    isExplicit != null || isVideo || isVideoOrigin || isPodcast || radioName != null ||
                     playbackSource != null || playbackSourceType != null || playbackSourceId != null
                 ) {
                     setExtras(
@@ -754,6 +758,7 @@ fun Song.toMediaItem(): MediaItem {
                             EXTRA_EXPLICIT to isExplicit,
                             EXTRA_IS_VIDEO to isVideo,
                             EXTRA_VIDEO_ORIGIN to isVideoOrigin,
+                            EXTRA_IS_PODCAST to isPodcast,
                         ),
                     )
                 }
