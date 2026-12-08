@@ -55,6 +55,11 @@ data class Song(
      */
     val isVideoOrigin: Boolean = isVideo,
     /**
+     * A podcast episode rather than music, by the type YouTube's own row
+     * states. Replay leaves these off its charts and counts only their minutes.
+     */
+    val isPodcast: Boolean = false,
+    /**
      * This track's identity *within one playlist*, which is not its [videoId]:
      * the same song added twice is two entries with two set-video-ids, and
      * removing one of them is only expressible in those terms. Present only on
@@ -154,6 +159,7 @@ data class Song(
         albumName: String? = null,
         isVideo: Boolean = false,
         isVideoOrigin: Boolean = isVideo,
+        isPodcast: Boolean = false,
         setVideoId: String? = null,
         fromAutoplay: Boolean,
         radioName: String? = null,
@@ -180,6 +186,7 @@ data class Song(
         albumName = albumName,
         isVideo = isVideo,
         isVideoOrigin = isVideoOrigin,
+        isPodcast = isPodcast,
         setVideoId = setVideoId,
         queueTier = if (fromAutoplay) QueueTier.AUTOPLAY else QueueTier.CONTEXT,
         queueEntryId = null,
