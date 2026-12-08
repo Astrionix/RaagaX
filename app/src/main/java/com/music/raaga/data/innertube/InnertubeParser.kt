@@ -711,6 +711,7 @@ object InnertubeParser {
             // otherwise a music-video upload gives itself away with widescreen
             // art where a catalogue track has square album cover art.
             isVideo = !episode && (rowType == "video" || thumbnails.isNotSquare()),
+            isPodcast = episode,
             isExplicit = renderer.hasExplicitBadge(),
         )
     }
@@ -742,6 +743,7 @@ object InnertubeParser {
                 renderer.o("playbackProgress").o("musicPlaybackProgressRenderer")
                     .o("durationText").runs(),
             ),
+            isPodcast = true,
             isExplicit = renderer.hasExplicitBadge(),
         )
     }
@@ -1229,6 +1231,7 @@ object InnertubeParser {
                 // A catalogue track is credited "Artist • Album • Year"; the
                 // matching music video is "Artist • 417M views • 2.4M likes".
                 isVideo = byline.any { it.contains("views", ignoreCase = true) },
+                isPodcast = renderer.isPodcastEpisode(),
                 isExplicit = renderer.hasExplicitBadge(),
             )
         }
