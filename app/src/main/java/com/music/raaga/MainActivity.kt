@@ -543,6 +543,23 @@ private fun RaagaApp(
      * permanent pane.
      */
     var showNowPlaying by remember { mutableStateOf(false) }
+    val playerDock = remember { PlayerDock() }
+    val playerSheetScope = rememberCoroutineScope()
+    val playerSheetMotion = remember {
+        PlayerSheetMotion(
+            scope = playerSheetScope,
+            dock = playerDock,
+            shown = { showNowPlaying },
+            setShown = { showNowPlaying = it },
+        )
+    }
+    playerSheetMotion.windowInfo = LocalWindowInfo.current
+    val reducePlayerMotion by AppSettings.reduceAnimation.collectAsStateWithLifecycle()
+    val activeDock = playerDock.takeIf { !reducePlayerMotion }
+    playerSheetMotion.flingVelocity = with(LocalDensity.current) { PLAYER_PULL_FLING_VELOCITY.toPx() }
+    val dismissPlayer: () -> Unit = {
+        if (reducePlayerMotion) showNowPlaying = false else playerSheetMotion.close()
+    }
     // The far end of the relay from a widget's artwork. Cleared here rather than
     // where it was set, so the request is spent by being served — see
     // [PlayerDeepLink.handled]. The sheet itself is gated on there being a track,
@@ -599,6 +616,7 @@ private fun RaagaApp(
     // A Library shelf's "Show all" — the shelf it was opened from, so its own
     // cards can be laid out again as a full-screen grid. See [LibraryGridPage].
     var libraryShowAll by remember { mutableStateOf<HomeShelf?>(null) }
+    var activeLibraryCategory by rememberSaveable { mutableStateOf<LibraryCategory?>(null) }
     var detailActiveShelf by remember { mutableStateOf<HomeShelf?>(null) }
     var librarySortMenuOpen by remember { mutableStateOf(false) }
     var showLyricsSources by remember { mutableStateOf(false) }
@@ -746,7 +764,7 @@ private fun RaagaApp(
         val invite = incomingJamInvite ?: return@LaunchedEffect
         activeJamInviteCode = invite.code
         activeJamInviteServer = invite.serverUrl
-        showNowPlaying = false
+        dismissPlayer()
         showReplay = false
         replayStory = null
         showReplayShare = false
@@ -820,6 +838,7 @@ private fun RaagaApp(
     LaunchedEffect(showSettings) {
         if (!showSettings) {
             showAccountScrobbling = false
+            activeSettingsCategory = null
         }
     }
 
@@ -830,51 +849,34 @@ private fun RaagaApp(
     // taken again whenever the record of what's on disk changes.
     val savedDownloads by Downloads.saved.collectAsStateWithLifecycle()
     val localMusicFolderUri by AppSettings.localMusicFolderUri.collectAsStateWithLifecycle()
+    val downloadFolderUri by AppSettings.downloadFolderUri.collectAsStateWithLifecycle()
+    val exportDownloads by AppSettings.exportDownloads.collectAsStateWithLifecycle()
     val filterNonMusicAudio by AppSettings.filterNonMusicAudio.collectAsStateWithLifecycle()
+    val (hasLocalMediaPermission, requestLocalAudioPermission) = rememberAudioPermissionState { granted ->
+        if (granted) viewModel.reloadLocalDetail("local:all")
+    }
     val webdavUrl by AppSettings.webdavUrl.collectAsStateWithLifecycle()
     val smbHost by AppSettings.smbHost.collectAsStateWithLifecycle()
     val librarySort by AppSettings.librarySort.collectAsStateWithLifecycle()
-    // The releases those files were asked for as — read here rather than in the
-    // page so the Downloads folder recomposes when one is added, the same way it
-    // does when a file is.
     val savedCollections by Downloads.collections.collectAsStateWithLifecycle()
-    // The playlists among them, for the Library page's On Device shelf. Read off
-    // both records: the collection record is what says a playlist was downloaded
-    // as a playlist, and what is on disk is what says it still has anything left
-    // to open.
     val downloadedPlaylists = remember(savedCollections, savedDownloads) {
         Downloads.savedPlaylists()
     }
-    // What a browse id is recorded under in Downloads.collections, when it names
-    // a release downloaded whole — see BrowseTarget.downloadId. A downloaded
-    // playlist's own page and its card both carry the id under the
-    // `local:playlist:` prefix; a release still reachable by its real id (an
-    // album's own page, a search hit) is looked up directly under that instead.
     val downloadIdFor: (String?) -> String? = { id ->
         id?.let { Downloads.recordIdOf(it) ?: it }?.takeIf { it in savedCollections }
     }
-    LaunchedEffect(savedDownloads, savedCollections, detail?.browseId) {
-        val openPage = detail ?: return@LaunchedEffect
-        val open = openPage.browseId
-        // A downloaded playlist's page is a snapshot of the same folder and goes
-        // stale for the same reasons — and it is the one page a delete can empty
-        // out entirely, which is worth saying rather than leaving rows behind
-        // that play nothing.
-        // openDetail is already taking the initial snapshot while the page is
-        // Loading. Starting reloadLocalDetail at the same time used to perform
-        // the same disk work twice on every open, which was especially visible
-        // for large download libraries and slow content providers.
-        if (openPage.songs !is UiState.Loading &&
-            (open == "local:downloads" || Downloads.recordIdOf(open) != null)
-        ) {
-            viewModel.reloadLocalDetail(open)
-        }
-    }
-    LaunchedEffect(localMusicFolderUri, filterNonMusicAudio) {
-        if (detail?.browseId == "local:all") {
-            viewModel.reloadLocalDetail("local:all")
-        }
-    }
+    OfflineLibrarySyncEffects(
+        context = context,
+        viewModel = viewModel,
+        openPage = detail,
+        savedDownloads = savedDownloads,
+        savedCollections = savedCollections,
+        localMusicFolderUri = localMusicFolderUri,
+        downloadFolderUri = downloadFolderUri,
+        exportDownloads = exportDownloads,
+        filterNonMusicAudio = filterNonMusicAudio,
+        hasLocalMediaPermission = hasLocalMediaPermission,
+    )
     LaunchedEffect(webdavUrl) {
         if (detail?.browseId == com.music.raaga.data.webdav.WebDavConfig.BROWSE_ID) {
             viewModel.reloadLocalDetail(com.music.raaga.data.webdav.WebDavConfig.BROWSE_ID)
@@ -1600,7 +1602,7 @@ private fun RaagaApp(
     }
     val searchRecognizedSong: (String) -> Unit = { query ->
         resumeAfterRecognition = false
-        showNowPlaying = false
+        dismissPlayer()
         while (viewModel.detailStack.value.isNotEmpty()) {
             viewModel.closeDetail()
         }
@@ -1857,7 +1859,7 @@ private fun RaagaApp(
                 }
             }
             is LinkRequest.Page -> {
-                showNowPlaying = false
+                dismissPlayer()
                 // Titled by the page itself once it lands — a link carries a
                 // browse id and nothing else. See MainViewModel.openDetail.
                 viewModel.openDetail(request.browseId, title = "")
@@ -1874,7 +1876,7 @@ private fun RaagaApp(
                     // Either the link was a search to look at, or "play X"
                     // found nothing to start — and the results are a better
                     // answer to a spoken request than silence is.
-                    showNowPlaying = false
+                    dismissPlayer()
                     selectedTab = TAB_SEARCH
                     viewModel.searchFor(request.query)
                 }
@@ -2032,15 +2034,6 @@ private fun RaagaApp(
                 .show()
         }
     }
-    val mediaPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        if (granted) {
-            viewModel.reloadLocalDetail("local:all")
-        } else {
-            Toast.makeText(context, context.getString(R.string.storage_required_read), Toast.LENGTH_SHORT).show()
-        }
-    }
     // Gallery image picker for custom playlist covers.
     // browseId of the playlist whose cover is being changed — held while the
     // picker is open so the result handler knows where to store the URI.
@@ -2067,12 +2060,7 @@ private fun RaagaApp(
     val onLibraryItemClick: (ShelfItem) -> Unit = { item ->
         item.browseId?.let { id ->
             if (id == "local:all" && !LocalMediaRepository.hasStoragePermission(context)) {
-                val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    Manifest.permission.READ_MEDIA_AUDIO
-                } else {
-                    Manifest.permission.READ_EXTERNAL_STORAGE
-                }
-                mediaPermissionLauncher.launch(perm)
+                requestLocalAudioPermission()
             }
             // Left set rather than cleared: a card opened from a shelf's
             // "Show all" page stacks a detail page over it exactly as one
@@ -2529,7 +2517,7 @@ private fun RaagaApp(
                 songActions = song
             },
             onOpenAlbum = { id ->
-                showNowPlaying = false
+                dismissPlayer()
                 viewModel.openDetail(
                     id,
                     song.albumName ?: song.title,
@@ -2539,7 +2527,7 @@ private fun RaagaApp(
                 )
             },
             onOpenArtist = { id ->
-                showNowPlaying = false
+                dismissPlayer()
                 // No artwork: this track's cover isn't the artist's
                 // picture, and the page fills its own in once loaded.
                 viewModel.openDetail(
@@ -2559,7 +2547,7 @@ private fun RaagaApp(
 
                 // A context link is navigation, not another page stacked over
                 // Now Playing. Clear the current route before restoring it.
-                showNowPlaying = false
+                dismissPlayer()
                 viewModel.clearDetail()
                 showSettings = false
                 showAccountScrobbling = false
@@ -2617,7 +2605,7 @@ private fun RaagaApp(
             onListenTogether = {
                 // The player is a sheet over the page, so it has to come down
                 // for the page to be read at all.
-                showNowPlaying = false
+                dismissPlayer()
                 showSettings = true
                 showListenTogether = true
             },
