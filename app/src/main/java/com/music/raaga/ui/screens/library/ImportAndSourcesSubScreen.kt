@@ -321,7 +321,7 @@ fun ImportAndSourcesSubScreen(
                 subtitle = "High fidelity streaming audio catalog",
                 statusText = "Active",
                 isConfigured = true,
-                onClick = {},
+                onClick = onOpenSources,
             )
         }
 
