@@ -90,9 +90,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import com.music.raaga.data.matchesSearch
 import com.music.raaga.data.model.CARD_ART_PX
 import com.music.raaga.data.model.ROW_ART_PX
 import com.music.raaga.data.model.Song
+import com.music.raaga.data.sortedForAlbum
+import com.music.raaga.data.sortedForLibrary
+import com.music.raaga.data.useTrackTags
 import com.music.raaga.R
 import com.music.raaga.ui.components.ExplicitSongTitle
 import com.music.raaga.data.model.artworkAt
@@ -144,6 +148,8 @@ fun LocalMusicScreen(
      * reason there are none, which "0 songs" on its own doesn't give.
      */
     emptyMessage: String? = null,
+    emptyActionLabel: String? = null,
+    onEmptyAction: (() -> Unit)? = null,
     /**
      * One of the Artists / Albums groupings, held rather than tapped — the
      * album/playlist menu, with the rows it covers already in hand. Nothing
@@ -378,7 +384,11 @@ fun LocalMusicScreen(
                             .fillMaxSize()
                             .padding(bodyContentPadding),
                     ) {
-                        MessageState(message = emptyMessage)
+                        MessageState(
+                            message = emptyMessage,
+                            actionLabel = emptyActionLabel,
+                            onAction = onEmptyAction,
+                        )
                     }
                 }
 
@@ -931,7 +941,7 @@ private fun albumEntries(
                 artist = group.firstOrNull()?.artist.orEmpty(),
                 thumbnailUrl = group.firstNotNullOfOrNull { it.thumbnailUrl },
                 playlist = false,
-                songs = group,
+                songs = group.sortedForAlbum(),
                 asked = false,
                 key = "tagged:$name",
             )
@@ -1405,6 +1415,7 @@ private fun DrillDownSongList(
         }
     } else {
         val listState = rememberLazyListState()
+        val useTags = remember(songs) { songs.useTrackTags() }
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
@@ -1432,7 +1443,7 @@ private fun DrillDownSongList(
                     selected = song.videoId in selectedIds,
                     isCurrent = song.isSameTrackAs(currentSong),
                     isPlaying = song.isSameTrackAs(currentSong) && isPlaying,
-                    trackNumber = index + 1,
+                    trackNumber = if (useTags) song.trackNumber ?: (index + 1) else index + 1,
                     onClick = { onSongClick(songs, index) },
                     onLongPress = { onSongLongPress(song) },
                     onMore = onSongMore?.let { more -> { more(song) } },
@@ -1450,27 +1461,6 @@ private fun DrillDownSongList(
             }
         }
     }
-}
-
-// ── Shared helpers ────────────────────────────────────────────────────────────
-
-/** Whether this track is a hit for a query typed into [LocalSearchField]. */
-private fun Song.matchesSearch(query: String): Boolean =
-    title.contains(query, ignoreCase = true) ||
-        artist.contains(query, ignoreCase = true) ||
-        albumName?.contains(query, ignoreCase = true) == true
-
-private fun List<Song>.sortedForLibrary(order: LocalMusicSort): List<Song> = when (order) {
-    LocalMusicSort.TITLE_ASC -> sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.title })
-    LocalMusicSort.TITLE_DESC -> sortedWith(compareByDescending<Song> { it.title.lowercase(Locale.ROOT) })
-    LocalMusicSort.DATE_ADDED -> sortedWith(
-        compareByDescending<Song> { it.localDateAddedSeconds ?: Long.MIN_VALUE }
-            .thenBy(String.CASE_INSENSITIVE_ORDER) { it.title },
-    )
-    LocalMusicSort.DATE_MODIFIED -> sortedWith(
-        compareByDescending<Song> { it.localDateModifiedSeconds ?: Long.MIN_VALUE }
-            .thenBy(String.CASE_INSENSITIVE_ORDER) { it.title },
-    )
 }
 
 /**
