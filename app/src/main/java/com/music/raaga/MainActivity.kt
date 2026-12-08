@@ -22,12 +22,14 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -45,6 +47,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -75,6 +78,7 @@ import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Sort
 import androidx.compose.material.icons.rounded.Upgrade
 import com.music.raaga.data.listentogether.ServerConnectionState
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -82,6 +86,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
+import androidx.compose.material3.SheetState
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -103,27 +110,38 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.music.raaga.auth.DiscordLoginScreen
 import com.music.raaga.auth.WebSessionMode
 import com.music.raaga.auth.YtMusicLoginScreen
 import com.music.raaga.data.AppUpdateChecker
+import com.music.raaga.data.LibrarySongAggregator
 import com.music.raaga.data.LocalMediaRepository
 import com.music.raaga.data.listentogether.JamInviteLink
 import com.music.raaga.data.listentogether.ListenTogether
@@ -131,6 +149,7 @@ import com.music.raaga.data.NerdStats
 import com.music.raaga.data.TrackLog
 import com.music.raaga.data.innertube.InnertubeParser
 import com.music.raaga.data.model.BrowseType
+import com.music.raaga.data.model.DetailPage
 import com.music.raaga.data.model.HomeShelf
 import com.music.raaga.data.model.LikeStatus
 import com.music.raaga.data.model.PlaybackSourceType
@@ -168,6 +187,7 @@ import com.music.raaga.ui.screens.SignatureApiEditor
 import com.music.raaga.ui.screens.SourceEditorAlert
 import com.music.raaga.ui.screens.SourcesScreen
 import com.music.raaga.ui.screens.SpotifyCanvasAuthScreen
+import com.music.raaga.ui.screens.library.LibraryCategory
 import com.music.raaga.playback.AudioCache
 import com.music.raaga.playback.LinkRequest
 import com.music.raaga.playback.MusicLink
@@ -210,6 +230,7 @@ import com.music.raaga.ui.components.DownloadManagerSheet
 import com.music.raaga.ui.components.ImportSpotifyPlaylistSheet
 import com.music.raaga.ui.components.PlaylistPickerSheet
 import com.music.raaga.ui.components.SongActionsSheet
+import com.music.raaga.ui.components.rememberAudioPermissionState
 import androidx.media3.session.MediaController
 import android.view.KeyEvent
 import com.music.raaga.data.connect.AndroidConnect
@@ -221,11 +242,14 @@ import com.music.raaga.playback.setQueueDragActive
 import com.music.raaga.playback.replayFromHistory
 import com.music.raaga.ui.MainViewModel
 import com.music.raaga.ui.components.BottomFadeScrim
+import com.music.raaga.ui.components.FloatingBarsTapGuard
 import com.music.raaga.ui.components.BottomTab
 import com.music.raaga.ui.components.FLOATING_BAR_MAX_WIDTH
 import com.music.raaga.ui.components.FloatingBottomBar
 import com.music.raaga.ui.components.GlassNavBar
 import com.music.raaga.ui.components.floatingtabbar.rememberFloatingTabBarScrollConnection
+import com.music.raaga.ui.haptics.Haptic
+import com.music.raaga.ui.haptics.rememberHaptics
 import com.music.raaga.ui.components.FrostedTopBar
 import com.music.raaga.ui.screens.SettingsCategory
 import com.music.raaga.ui.components.LastfmLoginAlert
@@ -257,7 +281,10 @@ import com.music.raaga.ui.components.FieldConfig
 import com.music.raaga.ui.icons.RaagaIcons
 import androidx.media3.common.Player
 import com.music.raaga.data.YtMusicRepository
+import com.music.raaga.ui.player.LocalPlayerDock
 import com.music.raaga.ui.player.NowPlayingScreen
+import com.music.raaga.ui.player.PlayerDock
+import com.music.raaga.ui.player.PlayerSheetMotion
 import com.music.raaga.ui.player.rememberMiniAutoMixArtwork
 import com.music.raaga.ui.screens.DetailScreen
 import com.music.raaga.ui.screens.sortedForDetail
@@ -271,6 +298,7 @@ import com.music.raaga.ui.screens.SearchScreen
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import com.music.raaga.ui.components.SongRecognitionDialog
@@ -295,9 +323,13 @@ import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.materials.ExperimentalHazeMaterialsApi
 import dev.chrisbanes.haze.materials.HazeMaterials
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import java.util.Locale
+
+private const val SCROLL_TO_TOP_DURATION_MS = 550
+private const val FAR_LIST_THRESHOLD = 15
 
 /** A full first screen of a native YouTube Music radio before AutoPlay tops it up. */
 private const val INITIAL_RADIO_TRACKS = 24
