@@ -3037,6 +3037,9 @@ fun NowPlayingScreen(
                 if (bannerSettled && bannerBottom != heroHeight) {
                     SideEffect { heroHeight = bannerBottom }
                 }
+                val bannerTopPx = with(density) {
+                    -(statusBarTop.roundToPx() + topStrip.roundToPx() + ART_BOX_TOP_PAD.roundToPx())
+                }
                 val boxWidthPx = constraints.maxWidth
                 val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
                 val square = with(density) {
@@ -3044,64 +3047,147 @@ fun NowPlayingScreen(
                     val start = ((maxWidth - fullArt) / 2).roundToPx()
                     val left = if (rtl) boxWidthPx - start - side else start
                     val x = ((playerBounds.width - boxWidthPx) / 2f).roundToInt() + left
-                    val y = statusBarTop.roundToPx() + topStrip.roundToPx() + ART_BOX_TOP_PAD.roundToPx() + groupTop.roundToPx()
+                    val y = groupTop.roundToPx() - bannerTopPx
                     Rect(Offset(x.toFloat(), y.toFloat()), Size(side.toFloat(), side.toFloat()))
                 }
                 if (square != expandedSquare) SideEffect { expandedSquare = square }
 
-                // Empty state lives on this Box, not the AsyncImage: a
-                // background *and* a painter both trying to fill the same
-                // clipped shape is what read as two overlapping squares
-                // whenever there was nothing to paint. One layer, one square.
-                // [PlayerArtwork.loaded] is hoisted to the screen, where the banner needs
-                // it too.
+                fun fromStart(start: Float, width: Float): Float =
+                    if (rtl) boxWidthPx - start - width else start
+                fun bannerShare(): Float = if (heroHeight > 0.dp && playerBounds.width > 0) {
+                    autoMixStaticSleeveShare(fullBleedArt, heroT.value, heroIncomingStill != null)
+                } else 0f
+                fun bannerShown(): Float = bannerShare() * (1f - p())
+                fun cardScale(): Float = artScale + (1f - artScale) * p()
+                fun cardRect(): Rect = with(density) {
+                    val side = artSize().roundToPx().toFloat()
+                    Rect(
+                        offset = Offset(
+                            fromStart(artStart().roundToPx().toFloat(), side),
+                            artTop().roundToPx().toFloat(),
+                        ),
+                        size = Size(side, side),
+                    )
+                }
+                fun sleeveRect(): Rect {
+                    val card = cardRect()
+                    val share = bannerShare()
+                    if (share == 0f) return card
+                    val banner = with(density) {
+                        Rect(
+                            offset = Offset(-(playerBounds.width - boxWidthPx) / 2f, bannerTopPx.toFloat()),
+                            size = Size(
+                                playerBounds.width.toFloat(),
+                                sleeveStillBottomPx().takeIf { it > 0f } ?: heroHeight.roundToPx().toFloat(),
+                            ),
+                        )
+                    }
+                    val thumbSide = with(density) { THUMB_SIZE.roundToPx().toFloat() }
+                    val thumb = Rect(Offset(fromStart(0f, thumbSide), 0f), Size(thumbSide, thumbSide))
+                    return lerp(card, lerp(banner, thumb, p()), share)
+                }
+                val boxLeftPx = ((playerBounds.width - boxWidthPx) / 2f).roundToInt()
+                fun miniInBox(): Rect? {
+                    if (dock == null || !docking()) return null
+                    val mini = dock.miniArtOnScreen() ?: return null
+                    val anchor = dockFrame.anchor ?: return null
+                    val offset = dock.offset() ?: return null
+                    dockFrame.offset = offset.toInt().toFloat()
+                    return mini.translate(
+                        -(anchor.x + boxLeftPx),
+                        -(anchor.y + dockFrame.offset - bannerTopPx),
+                    )
+                }
+                fun dockRide(sleeve: Rect, mini: Rect): Float {
+                    val travel = dock?.sheetTravel ?: return 0f
+                    if (travel <= 0f) return 0f
+                    return ((mini.top + dockFrame.offset - sleeve.top) / travel).coerceIn(0f, 1f)
+                }
+                fun towardsDock(rect: Rect, mini: Rect?): Rect {
+                    if (mini == null) return rect
+                    val unridden = dockFrame.offset * (1f - dockFrame.ride)
+                    return lerp(mini, rect.translate(0f, -unridden), dockT())
+                }
+                fun sleeveShown(): Float = bannerShown() * dockT()
+                fun sleeveCorner(): Dp {
+                    val corner = 8.dp * (1f - sleeveShown())
+                    val t = dockT()
+                    return if (dock == null || t >= 1f) corner else lerp(dock.miniArtCorner(), corner, t)
+                }
+
+                // Unified portrait sleeve morphing smoothly between card, full-bleed banner,
+                // collapsed thumbnail, and the mini player's cover.
                 Box(
                     modifier = Modifier
-                        // The lambda overload deliberately: the Dp one reads
-                        // its arguments at composition, so an animated offset
-                        // recomposes and re-measures this Box — cover, clip and
-                        // all — once per frame. Read at placement instead, the
-                        // same movement costs a placement pass.
-                        .offset { IntOffset(artStart().roundToPx(), artTop().roundToPx()) }
-                        // What `.size(artSize)` measured, asked at measure
-                        // time instead of composition.
                         .layout { measurable, constraints ->
-                            val side = artSize().roundToPx()
+                            val mini = miniInBox()
+                            val open = sleeveRect()
+                            if (mini != null) dockFrame.ride = dockRide(open, mini)
+                            val rect = towardsDock(open, mini)
+                            dockFrame.miniInBox = mini
+                            dockFrame.sleeve = rect
                             val placeable = measurable.measure(
-                                constraints.constrain(Constraints.fixed(side, side)),
+                                Constraints.fixed(rect.width.roundToInt(), rect.height.roundToInt()),
                             )
-                            layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
+                            layout(constraints.maxWidth, 0) {
+                                val x = rect.left.roundToInt()
+                                val y = rect.top.roundToInt()
+                                dockFrame.portalLeft = (boxLeftPx + x).toFloat()
+                                dockFrame.portalScale = 1f
+                                dockFrame.portalTop = (y - bannerTopPx).toFloat()
+                                placeable.place(x, y)
+                            }
                         }
-                        // Where the dismiss band starts. Read here, above the
-                        // paused shrink below, so the band covers the sleeve's
-                        // slot rather than the 86% of it that is drawn while
-                        // paused — the ring of backdrop the shrink opens up is
-                        // still the artwork as far as a finger is concerned, and
-                        // a band that breathed with the shrink would hand it
-                        // back and forth on every play and pause.
-                        .onGloballyPositioned { dismissBandTop = it.boundsInRoot().top }
-                        .graphicsLayer {
-                            // The paused shrink and the swipe nudge only make
-                            // sense on the full sleeve.
-                            val collapse = p()
-                            val idle = artScale + (1f - artScale) * collapse
-                            scaleX = idle
-                            scaleY = idle
-                            translationX = swipeSettle.value * (1f - collapse)
-                        }
-                        // Collapsed, the sleeve is the way back: tapping the
-                        // thumbnail puts the queue or the lyrics away again.
-                        .then(
-                            if (queueOpen || lyricsOpen) {
-                                Modifier.clickable {
-                                    queueOpen = false
-                                    closeLyrics()
-                                }
+                        .drawWithContent {
+                            if (docking()) {
+                                sleeveLayer.record { this@drawWithContent.drawContent() }
                             } else {
-                                Modifier
-                            },
-                        ),
-                    contentAlignment = Alignment.Center,
+                                drawContent()
+                            }
+                        }
+                        .graphicsLayer {
+                            val share = bannerShare()
+                            val idle = cardScale()
+                            val t = dockT()
+                            val open = idle + (1f - idle) * share
+                            val scale = if (t >= 1f) open else 1f + (open - 1f) * t
+                            scaleX = scale
+                            scaleY = scale
+                            translationX = swipeSettle.value * (1f - p()) * (1f - share) * t
+                        }
+                        .hazeSource(playerHaze)
+                        .graphicsLayer {
+                            alpha = when {
+                                gesturePair != null || stillTakesOver() -> 1f
+                                canvasRetiring -> canvasRetire.value
+                                staticHeroUnderlay != null -> 0f
+                                heroMode && pair?.liveOutgoing == true -> 1f
+                                heroMode && pair?.liveIncoming == true -> 1f - pair.standbyOpacity()
+                                staticCanvasMix -> 1f
+                                heroClip != null -> 1f - canvasCover.floatValue
+                                else -> 1f
+                            }
+                        }
+                        .graphicsLayer {
+                            val shown = sleeveShown()
+                            shadowElevation = if (coverLoaded()) {
+                                10.dp.toPx() * (1f - 2f * shown).coerceAtLeast(0f) * dockT()
+                            } else {
+                                0f
+                            }
+                            shape = dockFrame.cornerShape(sleeveCorner())
+                            clip = coverLoaded()
+                        }
+                        .graphicsLayer {
+                            shape = dockFrame.cornerShape(sleeveCorner())
+                            clip = true
+                            compositingStrategy = if (sleeveShown() > 0f) {
+                                CompositingStrategy.Offscreen
+                            } else {
+                                CompositingStrategy.Auto
+                            }
+                        }
+                        .artworkBottomFade(::sleeveShown, ::stillFadeFraction),
                 ) {
                     // The sleeve proper. Separated from the box around it so
                     // the banner can dissolve the card — shadow, corners, tile
