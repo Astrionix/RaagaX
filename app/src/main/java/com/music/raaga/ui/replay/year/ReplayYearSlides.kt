@@ -1,6 +1,7 @@
 package com.music.raaga.ui.replay.year
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -12,24 +13,30 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicText
-import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.BlendMode
@@ -53,10 +60,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.ColorUtils
 import com.music.raaga.R
@@ -64,15 +69,27 @@ import com.music.raaga.ui.haptics.Haptic
 import com.music.raaga.data.model.CARD_ART_PX
 import com.music.raaga.data.model.HEADER_ART_PX
 import com.music.raaga.data.model.ROW_ART_PX
+import com.music.raaga.data.model.Song
+import com.music.raaga.data.spotify.LocalPlaylistStore
 import com.music.raaga.ui.player.MeshPalette
-import com.music.raaga.ui.replay.CHROME_HEIGHT
 import com.music.raaga.ui.replay.Cover
 import com.music.raaga.ui.replay.HeadlineRun
 import com.music.raaga.ui.replay.ReplayRow
+import com.music.raaga.ui.replay.WrappedAcidLime
+import com.music.raaga.ui.replay.WrappedAquaCyan
+import com.music.raaga.ui.replay.WrappedCharcoal
+import com.music.raaga.ui.replay.WrappedCoral
+import com.music.raaga.ui.replay.WrappedLavender
+import com.music.raaga.ui.replay.WrappedSummaryPosterCard
+import com.music.raaga.ui.replay.WrappedTopArtistsGlassCard
+import com.music.raaga.ui.replay.WrappedTopGenresTable
+import com.music.raaga.ui.replay.WrappedTradingCardExperience
 import com.music.raaga.ui.replay.albumRows
 import com.music.raaga.ui.replay.artistRows
+import com.music.raaga.ui.replay.artistTradingCardsFor
 import com.music.raaga.ui.replay.formatDay
 import com.music.raaga.ui.replay.formatHour
+import com.music.raaga.ui.replay.genreRows
 import com.music.raaga.ui.replay.grouped
 import com.music.raaga.ui.replay.songRows
 import java.time.LocalDate
@@ -82,41 +99,41 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * One card of the year story, drawn over the backdrop the shell has already
- * laid down. Every card follows the same three beats: the line that sets it up,
- * the reveal at [YearSlide.revealAtMs] (which is when the clip's chorus lands),
- * and the detail after it.
+ * One card of the year story, drawn over the Spotify Wrapped grain & aura
+ * backdrop laid down by the shell.
  */
 @Composable
-fun YearSlideContent(slide: YearSlide, year: ReplayYear, palette: MeshPalette) {
-    val accent = remember(palette) { accentOf(palette) }
+fun YearSlideContent(
+    slide: YearSlide,
+    year: ReplayYear,
+    palette: MeshPalette,
+    staticMode: Boolean = false,
+    activeGenre: String? = null,
+    onSelectGenre: (ReplayRow) -> Unit = {},
+    onFocusArtistSong: (Song?) -> Unit = {},
+) {
+    val accent = remember(slide) { slideAccent(slide) }
     val confetti = remember(palette) { confettiOf(palette) }
     Column(
         Modifier
             .fillMaxSize()
-            .padding(horizontal = 22.dp)
-            .padding(top = CHROME_HEIGHT + 6.dp, bottom = 72.dp),
+            .then(if (staticMode) Modifier else Modifier.statusBarsPadding().navigationBarsPadding())
+            .padding(horizontal = 20.dp)
+            .padding(
+                top = 84.dp,
+                bottom = if (!staticMode && slide == YearSlide.SUMMARY) 120.dp else 80.dp,
+            ),
     ) {
         when (slide) {
             YearSlide.OPENER -> Opener(year, accent, confetti)
             YearSlide.MINUTES -> Minutes(year, accent, confetti)
             YearSlide.BUSIEST_DAY -> BusiestDay(year, accent)
             YearSlide.CLOCK -> Clock(year, accent)
-            YearSlide.GENRES -> Genres(year, accent)
-            YearSlide.ARTIST_REVEAL -> ArtistReveal(year, accent, confetti)
-            YearSlide.TOP_ARTISTS -> RankList(
-                stringResource(R.string.replay_year_top_artists),
-                year.data.summary.artistRows(5),
-                circular = true,
-                accent = accent,
-            )
+            YearSlide.GENRES -> Genres(year, accent, activeGenre, onSelectGenre)
+            YearSlide.ARTIST_REVEAL -> ArtistReveal(year, accent, staticMode, onFocusArtistSong)
+            YearSlide.TOP_ARTISTS -> TopArtistsGlassSlide(year, accent)
             YearSlide.SONG_REVEAL -> SongReveal(year, accent, confetti)
-            YearSlide.TOP_SONGS -> RankList(
-                stringResource(R.string.replay_year_top_songs),
-                year.data.summary.songRows(5).drop(1),
-                circular = false,
-                accent = accent,
-            )
+            YearSlide.TOP_SONGS -> TopSongsWrappedSlide(year, accent, staticMode)
             YearSlide.ALBUMS -> RankList(
                 stringResource(R.string.replay_year_albums),
                 year.data.summary.albumRows(5),
@@ -195,8 +212,15 @@ private fun ColumnScope.Opener(year: ReplayYear, accent: Color, confetti: List<C
     Text(
         stringResource(R.string.replay_year_opener_detail),
         style = Detail.copy(fontWeight = FontWeight.W500),
-        color = Color.White.copy(alpha = 0.8f),
+        color = Color.White.copy(alpha = 0.85f),
         modifier = Modifier.enter(clock, reveal + 300),
+    )
+    Spacer(Modifier.height(6.dp))
+    Text(
+        stringResource(R.string.wrapped_swipe_up),
+        style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.W800),
+        color = WrappedAquaCyan,
+        modifier = Modifier.enter(clock, reveal + 600),
     )
     Spacer(Modifier.height(8.dp))
 }
@@ -581,106 +605,174 @@ private fun ColumnScope.Clock(year: ReplayYear, accent: Color) {
 }
 
 @Composable
-private fun ColumnScope.Genres(year: ReplayYear, accent: Color) {
+private fun ColumnScope.Genres(
+    year: ReplayYear,
+    accent: Color,
+    activeGenre: String?,
+    onSelectGenre: (ReplayRow) -> Unit,
+) {
     val clock = LocalSlideClock.current
-    val reveal = YearSlide.GENRES.revealAtMs
-    val genres = year.data.summary.genres.take(5)
-    SetupLine(stringResource(R.string.replay_year_genres_start))
-    Spacer(Modifier.weight(0.5f))
-    Column(Modifier.fillMaxWidth().clipToBounds()) {
-        genres.forEachIndexed { index, genre ->
-            // The top genre stands out; the rest share one size.
-            val size = if (index == 0) 70.sp else 60.sp
-            Row(
-                verticalAlignment = Alignment.Bottom,
-                modifier = Modifier
-                    .enter(
-                        clock,
-                        start = reveal + index * 240L,
-                        duration = 620,
-                        fromX = if (index % 2 == 0) (-300).dp else 300.dp,
-                        fromY = 0.dp,
-                        fromRotation = if (index % 2 == 0) -8f else 8f,
-                        haptic = Haptic.Tap,
-                    )
-                    .then(if (index == 0) Modifier.breathe(clock, reveal + 700) else Modifier),
-            ) {
-                Text(
-                    "${index + 1}",
-                    style = huge(size * 0.42f),
-                    color = accent,
-                    modifier = Modifier.padding(end = 8.dp, bottom = 6.dp),
-                )
-                // A long name ("Bollywood", "Singer-Songwriter") shrinks to the
-                // width of the card rather than running off its edge.
-                BasicText(
-                    genre.title.replaceFirstChar { it.titlecase() },
-                    style = huge(size).copy(lineHeight = 0.95.em, color = if (index == 0) accent else Color.White),
-                    maxLines = 1,
-                    softWrap = false,
-                    autoSize = TextAutoSize.StepBased(minFontSize = size * 0.45f, maxFontSize = size, stepSize = 1.sp),
-                )
-            }
-        }
-    }
+    val genres = year.data.summary.genreRows(5)
+    if (genres.isEmpty()) return
+    Spacer(Modifier.weight(0.4f))
+    WrappedTopGenresTable(
+        title = stringResource(R.string.replay_year_genres_start),
+        rows = genres,
+        activeTitle = activeGenre,
+        accent = accent,
+        onSelectRow = onSelectGenre,
+        modifier = Modifier.enter(clock, 180L),
+    )
     Spacer(Modifier.weight(1f))
 }
 
 @Composable
-private fun ColumnScope.ArtistReveal(year: ReplayYear, accent: Color, confetti: List<Color>) {
+private fun ColumnScope.ArtistReveal(
+    year: ReplayYear,
+    accent: Color,
+    staticMode: Boolean,
+    onFocusArtistSong: (Song?) -> Unit,
+) {
+    val cards = remember(year) { artistTradingCardsFor(year.data.summary) }
+    if (cards.isEmpty()) return
+    Spacer(Modifier.weight(0.3f))
+    WrappedTradingCardExperience(
+        cards = cards,
+        yearBadge = year.year.toString(),
+        initiallyOpened = staticMode,
+        accent = accent,
+        onCardFocused = { onFocusArtistSong(it.topSong) },
+    )
+    Spacer(Modifier.weight(1f))
+}
+
+@Composable
+private fun ColumnScope.TopArtistsGlassSlide(year: ReplayYear, accent: Color) {
+    val clock = LocalSlideClock.current
+    val rows = year.data.summary.artistRows(5)
+    if (rows.isEmpty()) return
+    Text(
+        text = stringResource(R.string.replay_year_top_artists),
+        style = Setup.copy(fontWeight = FontWeight.W900),
+        color = accent,
+        textAlign = TextAlign.Center,
+        modifier = Modifier
+            .fillMaxWidth()
+            .enter(clock, 120L),
+    )
+    Spacer(Modifier.height(14.dp))
+    WrappedTopArtistsGlassCard(
+        rows = rows,
+        accent = accent,
+        modifier = Modifier
+            .weight(1f, fill = false)
+            .enter(clock, 320L),
+    )
+    Spacer(Modifier.weight(0.4f))
+}
+
+@Composable
+private fun ColumnScope.TopSongsWrappedSlide(year: ReplayYear, accent: Color, staticMode: Boolean) {
     val clock = LocalSlideClock.current
     val summary = year.data.summary
-    val reveal = YearSlide.ARTIST_REVEAL.revealAtMs
-    val top = summary.artists.firstOrNull() ?: return
-    SetupLine(stringResource(R.string.replay_year_artist_start))
-    Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-        // The countdown: the rest of the top five flicker past before the one.
-        val runners = summary.artists.drop(1).take(4).reversed()
-        val step = if (runners.isEmpty()) 0L else ((reveal - 1_500L) / runners.size).coerceAtMost(420L)
-        runners.forEachIndexed { index, artist ->
-            val rank = runners.size - index + 1
-            val from = 1_500L + index * step
-            clock.beat(from + step / 2, Haptic.Tap)
+    val rows = summary.songRows(5)
+    if (rows.isEmpty()) return
+    val playlistTitle = stringResource(R.string.wrapped_playlist_name, year.year.toString())
+    val playlistId = "wrapped_${year.year}"
+    var added by remember(playlistId) {
+        mutableStateOf(LocalPlaylistStore.getPlaylist(playlistId) != null)
+    }
+
+    Text(
+        text = stringResource(R.string.top_songs),
+        style = Setup.copy(fontWeight = FontWeight.W900),
+        color = accent,
+        textAlign = TextAlign.Center,
+        modifier = Modifier
+            .fillMaxWidth()
+            .enter(clock, 120L),
+    )
+    Spacer(Modifier.height(14.dp))
+    rows.forEachIndexed { index, row ->
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 5.dp)
+                .enter(clock, 240L + index * 120L, duration = 420, fromX = 90.dp, fromY = 0.dp),
+        ) {
             Text(
-                "#$rank  ${artist.title}",
-                style = huge(34.sp).copy(letterSpacing = (-1).sp),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                color = Color.White.copy(alpha = 0.9f),
-                modifier = Modifier.graphicsLayer {
-                    val t = clock.elapsed()
-                    val p = window(t, from, step.coerceAtLeast(1))
-                    alpha = if (p <= 0f || p >= 1f) 0f else sin(p * PI.toFloat())
-                    if (!clock.reduceMotion) {
-                        val s = 0.7f + 0.5f * p
-                        scaleX = s
-                        scaleY = s
-                    }
+                "${row.rank}",
+                style = huge(24.sp).copy(letterSpacing = (-0.5).sp),
+                color = accent,
+                modifier = Modifier.width(30.dp),
+            )
+            Cover(
+                url = row.artworkUrl,
+                fallbackText = row.title,
+                size = 56.dp,
+                shape = RoundedCornerShape(6.dp),
+                px = ROW_ART_PX,
+                elevated = true,
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    row.title,
+                    style = TextStyle(fontSize = 18.sp, fontWeight = FontWeight.W800),
+                    color = accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                row.subtitle?.takeIf { it.isNotBlank() }?.let {
+                    Text(
+                        it,
+                        style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.W500),
+                        color = accent.copy(alpha = 0.85f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+    if (!staticMode && summary.songs.isNotEmpty()) {
+        Spacer(Modifier.height(12.dp))
+        Row(
+            Modifier
+                .align(Alignment.CenterHorizontally)
+                .clip(RoundedCornerShape(50))
+                .background(if (added) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.92f))
+                .clickable {
+                    LocalPlaylistStore.savePlaylist(
+                        title = playlistTitle,
+                        songs = summary.songs.take(50).map { it.song },
+                        existingId = playlistId,
+                    )
+                    added = true
+                }
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = if (added) Icons.Rounded.Check else Icons.Rounded.AutoAwesome,
+                contentDescription = null,
+                tint = if (added) WrappedAcidLime else WrappedCharcoal,
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = if (added) {
+                    stringResource(R.string.wrapped_added_to_library)
+                } else {
+                    stringResource(R.string.wrapped_add_to_library)
                 },
+                style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.W800),
+                color = if (added) WrappedAcidLime else WrappedCharcoal,
             )
         }
-        OrbitRings(start = reveal, color = accent, modifier = Modifier.size(300.dp))
-        Burst(at = reveal + 380, colors = confetti, modifier = Modifier.size(340.dp))
-        Cover(
-            url = top.artworkUrl,
-            fallbackText = top.title,
-            size = 210.dp,
-            shape = CircleShape,
-            px = HEADER_ART_PX,
-            elevated = true,
-            modifier = Modifier
-                .breathe(clock, reveal + 900)
-                .slam(clock, reveal, from = 2.4f),
-        )
     }
-    KineticText(listOf(HeadlineRun(top.title, bold = true)), start = reveal + 420, style = huge(46.sp).copy(letterSpacing = (-1.5).sp))
-    Spacer(Modifier.height(8.dp))
-    Text(
-        stringResource(R.string.replay_year_minutes_together, grouped(top.ms / 60_000)) +
-            "  ·  " + pluralStringResource(R.plurals.replay_play_count, top.plays, grouped(top.plays.toLong())),
-        style = Detail,
-        modifier = Modifier.enter(clock, reveal + 900),
-    )
+    Spacer(Modifier.weight(1f))
 }
 
 @Composable
@@ -912,89 +1004,36 @@ private fun ColumnScope.Summary(year: ReplayYear, accent: Color) {
     val clock = LocalSlideClock.current
     val summary = year.data.summary
     val artist = summary.artists.firstOrNull()
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Cover(
-            url = artist?.artworkUrl ?: summary.songs.firstOrNull()?.song?.thumbnailUrl,
-            fallbackText = artist?.title.orEmpty(),
-            size = 112.dp,
-            shape = if (artist != null) CircleShape else RoundedCornerShape(8.dp),
-            px = CARD_ART_PX,
-            elevated = true,
-            modifier = Modifier.slam(clock, 200, from = 1.8f),
-        )
-        Spacer(Modifier.width(16.dp))
-        Text(
-            stringResource(R.string.replay_year_summary_title, year.year.toString()),
-            style = huge(44.sp).copy(letterSpacing = (-1.5).sp),
-            modifier = Modifier.enter(clock, 450),
-        )
-    }
-    Spacer(Modifier.height(26.dp))
-    Row(Modifier.fillMaxWidth()) {
-        SummaryColumn(
-            stringResource(R.string.replay_year_summary_artists),
-            summary.artists.take(5).map { it.title },
-            start = 700,
-            accent = accent,
-            modifier = Modifier.weight(1f),
-        )
-        Spacer(Modifier.width(14.dp))
-        SummaryColumn(
-            stringResource(R.string.replay_year_summary_songs),
-            summary.songs.take(5).map { it.song.title },
-            start = 950,
-            accent = accent,
-            modifier = Modifier.weight(1f),
-        )
-    }
+    Spacer(Modifier.weight(0.3f))
+    Text(
+        text = stringResource(R.string.wrapped_year_in_music),
+        style = Setup.copy(fontWeight = FontWeight.W900),
+        color = accent,
+        textAlign = TextAlign.Center,
+        modifier = Modifier
+            .fillMaxWidth()
+            .enter(clock, 120L),
+    )
+    Spacer(Modifier.height(14.dp))
+    WrappedSummaryPosterCard(
+        yearLabel = year.year.toString(),
+        heroArtworkUrl = artist?.artworkUrl ?: summary.songs.firstOrNull()?.song?.thumbnailUrl,
+        heroFallback = artist?.title.orEmpty(),
+        topArtists = summary.artists.take(5).map { it.title },
+        topSongs = summary.songs.take(5).map { it.song.title },
+        minutesText = grouped(summary.minutes),
+        topGenre = summary.genres.firstOrNull()?.title,
+        accent = accent,
+        modifier = Modifier.enter(clock, 320L),
+    )
     Spacer(Modifier.weight(1f))
-    Row(Modifier.fillMaxWidth()) {
-        SummaryStat(stringResource(R.string.replay_year_summary_minutes), grouped(summary.minutes), 1_900, Modifier.weight(1f))
-        summary.genres.firstOrNull()?.let {
-            Spacer(Modifier.width(14.dp))
-            SummaryStat(stringResource(R.string.top_genre), it.title.replaceFirstChar { c -> c.titlecase() }, 2_100, Modifier.weight(1f))
-        }
-    }
 }
 
-@Composable
-private fun SummaryColumn(title: String, names: List<String>, start: Long, accent: Color, modifier: Modifier) {
-    val clock = LocalSlideClock.current
-    Column(modifier) {
-        Text(
-            title,
-            style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.W700),
-            color = Color.White.copy(alpha = 0.7f),
-            modifier = Modifier.enter(clock, start),
-        )
-        Spacer(Modifier.height(6.dp))
-        names.forEachIndexed { index, name ->
-            Row(Modifier.padding(vertical = 3.dp).enter(clock, start + 120L + index * 110L, fromY = 18.dp)) {
-                Text(
-                    "${index + 1}",
-                    style = TextStyle(fontSize = 17.sp, fontWeight = FontWeight.W900),
-                    color = accent,
-                    modifier = Modifier.width(20.dp),
-                )
-                Text(
-                    name,
-                    style = TextStyle(fontSize = 17.sp, fontWeight = FontWeight.W700),
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun SummaryStat(label: String, value: String, start: Long, modifier: Modifier) {
-    val clock = LocalSlideClock.current
-    Column(modifier.enter(clock, start, fromScale = 0.7f)) {
-        Text(label, style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.W700), color = Color.White.copy(alpha = 0.7f))
-        Text(value, style = huge(30.sp).copy(letterSpacing = (-0.8).sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
+private fun slideAccent(slide: YearSlide): Color = when (slide) {
+    YearSlide.OPENER, YearSlide.MINUTES, YearSlide.ALBUMS -> WrappedAquaCyan
+    YearSlide.BUSIEST_DAY, YearSlide.CLOCK, YearSlide.ARTIST_REVEAL, YearSlide.TOP_ARTISTS, YearSlide.DISCOVERY -> WrappedLavender
+    YearSlide.GENRES, YearSlide.SONG_REVEAL, YearSlide.TOP_SONGS, YearSlide.SUMMARY -> WrappedCoral
+    YearSlide.MONTHS -> WrappedAcidLime
 }
 
 // -- Colour ------------------------------------------------------------------
