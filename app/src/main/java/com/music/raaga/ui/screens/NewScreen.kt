@@ -418,6 +418,7 @@ private fun NewArtistShelf(
 ) {
     if (shelf.items.isEmpty()) return
 
+    val cardKeys = remember(shelf.items) { shelfCardKeys(shelf.items) }
     Column(modifier = modifier.padding(bottom = 24.dp)) {
         SectionHeader(title = shelf.title, subtitle = shelf.subtitle)
         LazyRow(
@@ -425,9 +426,10 @@ private fun NewArtistShelf(
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             items(
-                items = shelf.items,
-                key = { it.browseId ?: it.title },
-            ) { item ->
+                count = shelf.items.size,
+                key = { cardKeys[it] },
+            ) { index ->
+                val item = shelf.items[index]
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
