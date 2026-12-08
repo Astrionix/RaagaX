@@ -668,7 +668,7 @@
     <string name="no_lyrics_sources_enabled">Keine. Songtexte werden nicht abgerufen.</string>
     <string name="song_cache_large_subtitle">Behält bis zu %1$s heruntergeladenes Audio auf dem Speicher. Das kann einen spürbaren Teil deines freien Speicherplatzes beanspruchen.</string>
     <string name="song_cache_limit_subtitle">Behält heruntergeladenes Audio auf dem Speicher für sofortiges Springen und Wiederholen</string>
-    <string name="replay_genres_enabled_subtitle">Fragt Last.fm nach den Genres eines Künstlers. Nur der Künstlername wird gesendet.</string>
+    <string name="replay_genres_enabled_subtitle">Fragt MusicBrainz nach den Genres eines Künstlers. Nur der Künstlername wird gesendet.</string>
     <string name="replay_genres_disabled_subtitle">Das Replay-Genre-Diagramm bleibt ausgeblendet, solange dies deaktiviert ist</string>
     <string name="swipe_plays_next">Ein gewischter Song wird als Nächstes gespielt</string>
     <string name="swipe_adds_to_queue">Wenn deaktiviert, fügt Wischen den Song ans Ende der Warteschlange hinzu</string>
@@ -1390,4 +1390,10 @@
         <item quantity="one">%1$s importiert (%2$d Song)</item>
         <item quantity="other">%1$s importiert (%2$d Songs)</item>
     </plurals>
+    <string name="find_a_playlist">Playlist finden</string>
+    <string name="no_playlists_match">Keine Playlists für „%1$s“</string>
+    <string name="lastfm_waiting_for_approval">Erlaube Raaga auf der Last.fm-Seite und kehre dann hierher zurück. Der Rest geschieht automatisch.</string>
+    <string name="lastfm_continue_in_browser">Weiter zu Last.fm</string>
+    <string name="lastfm_open_again">Last.fm erneut öffnen</string>
+    <string name="lastfm_sign_in_expired">Diese Anmeldung ist abgelaufen. Tippe auf „Weiter zu Last.fm“, um es erneut zu versuchen.</string>
 </resources>
