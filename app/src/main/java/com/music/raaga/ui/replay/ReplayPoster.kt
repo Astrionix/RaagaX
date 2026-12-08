@@ -297,27 +297,36 @@ internal fun drawBackdrop(
     hue: Float,
     height: Float = POSTER_H.toFloat(),
 ) {
-    val colors = paletteOf(lead).map { rotated(it, hue) }
-    canvas.drawColor(dimmed(colors.first()))
+    val artColors = paletteOf(lead).map { rotated(it, hue) }
+    val wrappedStops = listOf(
+        0xFFFA9185.toInt(),
+        0xFFC7E363.toInt(),
+        0xFF9DF0F6.toInt(),
+        0xFF9CA7FF.toInt(),
+    )
+    val colors = artColors.mapIndexed { idx, c ->
+        ColorUtils.blendARGB(c, wrappedStops[idx % wrappedStops.size], 0.52f)
+    }
+    canvas.drawColor(0xFF000000.toInt())
 
     val anchors = listOf(
-        0.20f to 0.16f,
-        0.84f to 0.22f,
-        0.76f to 0.66f,
-        0.18f to 0.78f,
+        0.22f to 0.08f,
+        0.82f to 0.14f,
+        0.78f to 0.88f,
+        0.20f to 0.94f,
     )
     val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     colors.forEachIndexed { index, color ->
         val (fx, fy) = anchors[index]
         val cx = POSTER_W * fx
         val cy = height * fy
-        val radius = POSTER_W * 0.95f
+        val radius = POSTER_W * 0.78f
         paint.shader = RadialGradient(
             cx,
             cy,
             radius,
             intArrayOf(
-                ColorUtils.setAlphaComponent(color, 210),
+                ColorUtils.setAlphaComponent(color, 130),
                 ColorUtils.setAlphaComponent(color, 0),
             ),
             floatArrayOf(0f, 1f),
@@ -327,14 +336,13 @@ internal fun drawBackdrop(
     }
     paint.shader = null
 
-    // Ink, weighted to the foot where the smaller type is.
     paint.shader = android.graphics.LinearGradient(
         0f,
         0f,
         0f,
         height,
-        intArrayOf(0x8C000000.toInt(), 0x59000000, 0xCC000000.toInt()),
-        floatArrayOf(0f, 0.42f, 1f),
+        intArrayOf(0x38000000, 0x10000000, 0x4C000000),
+        floatArrayOf(0f, 0.45f, 1f),
         Shader.TileMode.CLAMP,
     )
     canvas.drawRect(0f, 0f, POSTER_W.toFloat(), height, paint)
@@ -395,9 +403,9 @@ private fun drawHeader(
 ): Float {
     val label = summary.localizedLabel(context)
     val title = if (label.length == 4 && label.all { it.isDigit() }) {
-        "Replay'${label.takeLast(2)}"
+        "Wrapped'${label.takeLast(2)}"
     } else {
-        "Replay · $label"
+        "Wrapped · $label"
     }
     canvas.drawText(title, MARGIN, 132f, type.heading(46f, 0xFFFFFFFF.toInt()))
     // The official Raaga logo at the top right
@@ -787,7 +795,7 @@ private const val CARD_ROWS = 5
 private const val COLUMN_GAP = 36f
 private const val ROW_HEIGHT = 116f
 private const val ART = 84f
-private const val ACCENT = 0xFFFA2D48.toInt()
+private const val ACCENT = 0xFFFA9185.toInt()
 
 private const val POSTER_ROWS = 5
 private const val POSTER_ALBUMS = 3
