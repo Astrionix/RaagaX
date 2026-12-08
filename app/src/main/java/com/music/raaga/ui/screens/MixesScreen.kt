@@ -284,13 +284,15 @@ private fun FeatureCarousel(
     onItemClick: (ShelfItem) -> Unit,
     onItemLongPress: ((ShelfItem) -> Unit)?,
 ) {
+    val cardKeys = remember(items) { shelfCardKeys(items) }
     Column(Modifier.padding(bottom = 26.dp)) {
         SectionHeader(title)
         LazyRow(
             contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            items(items, key = { it.browseId ?: it.title }) { item ->
+            items(items.size, key = { cardKeys[it] }) { index ->
+                val item = items[index]
                 FeatureCard(
                     item = item,
                     onClick = { onItemClick(item) },
