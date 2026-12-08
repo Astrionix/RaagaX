@@ -857,25 +857,13 @@ object SourceResolver {
                 )
             } ?: return null
             var matches = TrackMatcher.ranked(candidates, target)
-            matches = matches.filter { candidate ->
-                val res = StreamValidationInterceptor.validateCandidate(
-                    target = target,
-                    candidateTitle = candidate.title,
-                    candidateArtist = candidate.artist,
-                    candidateDurationSec = TrackMatcher.secondsOf(candidate.durationText),
-                    isVideo = candidate.isVideo,
-                )
-                res is ValidationResult.Passed
-            }
             if (requireSharedArtist) {
                 matches = matches.filter { TrackMatcher.sharesArtist(target.artist, it.artist) }
             }
             // JioSaavn can return different audio under the same title and
-            // artist on different releases. With no album on the requested
-            // track there is no honest way to choose between those rows;
-            // duration is not enough when the wrong recording is only a
-            // second away. Treat it as this source missing and retain the
-            // known-correct fallback.
+            // artist on different releases. Evaluate conflicting albums before
+            // the narrow 3s duration gate removes one of the releases, so a
+            // competing album within TrackMatcher's tolerance isn't hidden.
             if (source.kind == SourceKind.JIOSAAVN &&
                 TrackMatcher.hasConflictingAlbums(matches, target)
             ) {
