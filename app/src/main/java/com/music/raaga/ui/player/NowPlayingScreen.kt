@@ -3189,50 +3189,41 @@ fun NowPlayingScreen(
                         }
                         .artworkBottomFade(::sleeveShown, ::stillFadeFraction),
                 ) {
-                    // The sleeve proper. Separated from the box around it so
-                    // the banner can dissolve the card — shadow, corners, tile
-                    // and all — without taking the stats line with it.
-                    //
-                    // Held fully opaque until the destination banner has
-                    // artwork of its own,
-                    // regardless of [heroT]: the banner is sticky across skips
-                    // by design (see [heroSettled]), but its content is not — a
-                    // new track's cover has to come from somewhere while the
-                    // banner waits on Coil or the clip's first frame, and the
-                    // sleeve underneath, with its loading icon, is that
-                    // somewhere. Once either destination source catches up,
-                    // hiding the sleeve behind the banner is invisible.
-                    // [PlayerArtwork.loaded] alone is not enough: the sleeve and banner
-                    // use separate painters, and the banner can still be empty
-                    // for a frame after the sleeve reports Success.
                     Box(
                         modifier = Modifier
-                            .fillMaxSize()
-                            // The compact sleeve is the source while full
-                            // bleed artwork is off, including its Canvas.
-                            .hazeSource(playerHaze)
-                            .graphicsLayer {
-                                alpha = when {
-                                    gesturePair != null || stillTakesOver() -> 1f
-                                    canvasRetiring -> canvasRetire.value
-                                    staticHeroUnderlay != null -> 0f
-                                    heroMode && !fullBleedArt && heroIncomingStill != null -> 1f
-                                    heroMode && (heroArtLoaded || autoMixFrames != null || canvasRendered) -> 1f - heroVisible()
-                                    else -> 1f
+                            .layout { measurable, constraints ->
+                                val card = towardsDock(cardRect(), dockFrame.miniInBox)
+                                val sleeve = dockFrame.sleeve
+                                val placeable = measurable.measure(
+                                    Constraints.fixed(card.width.roundToInt(), card.height.roundToInt()),
+                                )
+                                layout(constraints.maxWidth, 0) {
+                                    placeable.place(
+                                        (card.left - sleeve.left).roundToInt(),
+                                        (card.top - sleeve.top).roundToInt(),
+                                    )
                                 }
                             }
-                            // A drop shadow grounds a photo; on the flat
-                            // placeholder tile it has nothing to sit behind, so
-                            // it just reads as a second, darker square ringing
-                            // the first. Only cast it once there's actually art.
-                            .shadow(
-                                if (coverLoaded()) 10.dp else 0.dp,
-                                TileShape,
-                            )
-                            .clip(TileShape)
+                            .graphicsLayer {
+                                val share = bannerShare()
+                                val idle = cardScale()
+                                val t = dockT()
+                                val scale = if (t >= 1f) {
+                                    idle / (idle + (1f - idle) * share)
+                                } else {
+                                    (1f + (idle - 1f) * t) / (1f + (idle + (1f - idle) * share - 1f) * t)
+                                }
+                                scaleX = scale
+                                scaleY = scale
+                                translationX = swipeSettle.value * (1f - p()) * share * t
+                                shape = TileShape
+                                clip = share > 0f
+                            }
                             .drawWithContent {
-                                drawRect(Color.Black.copy(alpha = 0.18f))
-                                drawContent()
+                                if (!heroMode || pair?.liveOutgoing != true || stillTakesOver() || gesturePair != null) {
+                                    drawRect(Color.Black.copy(alpha = 0.18f))
+                                    drawContent()
+                                }
                             },
                         contentAlignment = Alignment.Center,
                     ) {
@@ -3250,102 +3241,100 @@ fun NowPlayingScreen(
                                     },
                             )
                         }
-                        if (gesturePair != null) {
-                            AutoMixGestureCover(art, autoMixFrames, gesturePair) {
-                                gesturePair.gestureOutgoing?.image ?: still()?.takeIf { CanvasStills.fresh }?.image
-                            }
-                        } else if (heroIncomingStill != null && !fullBleedArt && pair != null) {
-                            AutoMixIncomingStill(
-                                heroIncomingStill, pair::reveal, pair.generation, polish = !stillMoving,
-                            )
-                        } else AutoMixPlayerCover(
-                            art = art,
-                            frames = autoMixFrames.baseUnderCanvas(pair),
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .drawWithContent {
-                                    if (heroMode && pair?.liveOutgoing == true && !stillTakesOver()) return@drawWithContent
-                                    if (staticCanvasMix) {
-                                        drawContent()
-                                        return@drawWithContent
-                                    }
-                                    val frame = still()
-                                    if (frame == null) {
-                                        if (coverLoaded() || !canvasRendered) drawContent()
-                                    } else if (
-                                        stillTakesOver() || !canvasRendered ||
-                                        (heroMode && canvasCover.floatValue < 1f)
-                                    ) {
-                                        if (canvas?.source == CanvasSource.APPLE && stillTakesOver() && coverLoaded()) {
-                                            drawContent()
-                                            drawCropped(frame.image, alpha = clipTransitionAlpha())
-                                        } else {
-                                            drawCropped(frame.image)
-                                        }
-                                    }
-                                },
+                    }
+                    if (gesturePair != null) {
+                        AutoMixGestureCover(art, autoMixFrames, gesturePair) {
+                            gesturePair.gestureOutgoing?.image ?: still()?.takeIf { CanvasStills.fresh }?.image
+                        }
+                    } else if (heroIncomingStill != null && pair != null) {
+                        AutoMixIncomingStill(
+                            heroIncomingStill, pair::reveal, pair.generation, polish = !stillMoving,
                         )
+                    } else AutoMixPlayerCover(
+                        art = art,
+                        frames = autoMixFrames.baseUnderCanvas(pair),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .drawWithContent {
+                                if (heroMode && pair?.liveOutgoing == true && !stillTakesOver()) return@drawWithContent
+                                if (staticCanvasMix) {
+                                    drawContent()
+                                    return@drawWithContent
+                                }
+                                val frame = still()
+                                if (frame == null) {
+                                    if (coverLoaded() || !canvasRendered) drawContent()
+                                } else if (
+                                    stillTakesOver() || !canvasRendered ||
+                                    (heroMode && canvasCover.floatValue < 1f)
+                                ) {
+                                    if (canvas?.source == CanvasSource.APPLE && stillTakesOver() && coverLoaded()) {
+                                        drawContent()
+                                        drawCropped(frame.image, alpha = clipTransitionAlpha())
+                                    } else {
+                                        drawCropped(frame.image)
+                                    }
+                                }
+                            },
+                    )
 
-                        // Where the clip plays when it can't have the banner:
-                        // inside the same clip as the still art, taking the
-                        // sleeve's corners, shadow and paused shrink for free.
-                        if (!heroMode) {
-                            WhileShown({ !collapsePastHalf || (gestureArtwork && !collapseDone && pair?.incomingClip != null) }) {
-                                CanvasPresentationHost(canvas.takeUnless { collapsePastHalf }, pair?.incomingClip.takeUnless { incomingFullWindow }) { clip, standby ->
-                                    val stillStart = remember(clip.url) { if (standby) null else stillAtMount() }
-                                    CanvasArtworkPlayer(
-                                        canvas = clip,
-                                        isPlaying = isPlaying,
-                                        pausedForTransition = lyricsOpen || queueOpen || queueDragging ||
-                                            collapseStarted || overlayOpen.value ||
-                                            (standby && pair?.started != true) || (!standby && freezeOutgoingCanvas),
-                                        presentationAlpha = {
-                                            if (gesturePair != null || stillTakesOver()) 0f
-                                            else if (standby) 1f
-                                            else if (staticCanvasMix) {
-                                                if (clip.url == retiringCanvas?.url) retiringCanvasAlpha() else 0f
-                                            }
-                                            else if (incomingFullWindow && pair != null) 1f - pair.standbyOpacity()
-                                            else if (clip.source == CanvasSource.APPLE && coverLoaded()) clipTransitionAlpha()
-                                            else 1f
-                                        },
-                                        startPositionMs = stillStart?.positionMs ?: 0L,
-                                        revealInstantly = standby || stillStart != null,
-                                        captureStill = if (standby) captureStandby(clip) else !staticCanvasMix && stillMoving,
-                                        onStillCaptured = { image, pos ->
-                                            if (standby) retainGestureStill(clip, true, image, pos)
-                                            else onStillCaptured(image, pos)
-                                        },
-                                        onResumed = { if (standby) pair?.gestureIncoming = null else onClipResumed() },
-                                        onRenderedChanged = {
-                                            if (standby) pair?.reportIncoming(it) else {
-                                                canvasSurfaceRendered = it
-                                                pair?.reportOutgoing(it)
-                                            }
-                                        },
-                                        nowPlaying = true,
-                                        organicReveal = if (standby) pair?.standbyReveal(!stillMoving) else null,
-                                        frameCapturePx = if (!standby && canvasOwnsAmbient && tintsOffClip && !tabletArtworkBackdrop) {
-                                            CANVAS_FRAME_CAPTURE_PX
-                                        } else 0,
-                                        onFrameCaptured = {
-                                            if (!standby && canvasOwnsAmbient && !tabletArtworkBackdrop && !lyricsOpen && !queueOpen) {
-                                                canvasFrame = it
-                                            }
-                                        },
-                                        refreshFrameEveryMs = if (
-                                            standby || !canvasOwnsAmbient || tabletArtworkBackdrop || lyricsOpen || queueOpen || queueDragging
-                                        ) null else meshRefreshMs,
-                                        modifier = Modifier.fillMaxSize(),
-                                    )
-                                }
-                                val incoming = autoMixFrames?.incoming
-                                if (gesturePair == null && incoming != null && pair?.liveOutgoing == true && !pair.liveIncoming) {
-                                    AutoMixIncomingStill(incoming, pair::reveal, pair.generation)
-                                }
+                    if (!heroMode) {
+                        WhileShown({ !collapsePastHalf || (gestureArtwork && !collapseDone && pair?.incomingClip != null) }) {
+                            CanvasPresentationHost(canvas.takeUnless { collapsePastHalf }, pair?.incomingClip.takeUnless { incomingFullWindow }) { clip, standby ->
+                                val stillStart = remember(clip.url) { if (standby) null else stillAtMount() }
+                                CanvasArtworkPlayer(
+                                    canvas = clip,
+                                    isPlaying = isPlaying,
+                                    pausedForTransition = lyricsOpen || queueOpen || queueDragging ||
+                                        collapseStarted || dockMoving || overlayOpen.value ||
+                                        (standby && pair?.started != true) || (!standby && freezeOutgoingCanvas),
+                                    presentationAlpha = {
+                                        if (gesturePair != null || stillTakesOver()) 0f
+                                        else if (standby) 1f
+                                        else if (staticCanvasMix) {
+                                            if (clip.url == retiringCanvas?.url) retiringCanvasAlpha() else 0f
+                                        }
+                                        else if (incomingFullWindow && pair != null) 1f - pair.standbyOpacity()
+                                        else if (clip.source == CanvasSource.APPLE && coverLoaded()) clipTransitionAlpha()
+                                        else 1f
+                                    },
+                                    startPositionMs = stillStart?.positionMs ?: 0L,
+                                    revealInstantly = standby || stillStart != null,
+                                    captureStill = if (standby) captureStandby(clip) else !staticCanvasMix && stillMoving,
+                                    onStillCaptured = { image, pos ->
+                                        if (standby) retainGestureStill(clip, true, image, pos)
+                                        else onStillCaptured(image, pos)
+                                    },
+                                    onResumed = { if (standby) pair?.gestureIncoming = null else onClipResumed() },
+                                    onRenderedChanged = {
+                                        if (standby) pair?.reportIncoming(it) else {
+                                            canvasSurfaceRendered = it
+                                            pair?.reportOutgoing(it)
+                                        }
+                                    },
+                                    nowPlaying = true,
+                                    organicReveal = if (standby) pair?.standbyReveal(!stillMoving) else null,
+                                    frameCapturePx = if (!standby && canvasOwnsAmbient && tintsOffClip && !tabletArtworkBackdrop) {
+                                        CANVAS_FRAME_CAPTURE_PX
+                                    } else 0,
+                                    onFrameCaptured = {
+                                        if (!standby && canvasOwnsAmbient && !tabletArtworkBackdrop && !lyricsOpen && !queueOpen) {
+                                            canvasFrame = it
+                                        }
+                                    },
+                                    refreshFrameEveryMs = if (
+                                        standby || !canvasOwnsAmbient || tabletArtworkBackdrop || lyricsOpen || queueOpen || queueDragging || dockMoving
+                                    ) null else meshRefreshMs,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                            val incoming = autoMixFrames?.incoming
+                            if (gesturePair == null && incoming != null && pair?.liveOutgoing == true && !pair.liveIncoming) {
+                                AutoMixIncomingStill(incoming, pair::reveal, pair.generation)
                             }
                         }
                     }
+                }
 
                     // Measured stats stay on the sleeve's bottom centre. They
                     // fade away with Spotify's lower control deck rather than
