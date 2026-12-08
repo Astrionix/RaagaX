@@ -343,15 +343,20 @@ object DownloadStore {
     }.getOrDefault(false)
 
     fun delete(context: Context, uri: Uri): Boolean = runCatching {
-        if (uri.scheme == "file") {
-            uri.path?.let { path ->
-                val file = File(path)
-                if (file.name == "playlist.m3u8" && file.parentFile?.parentFile?.name == "offline-hls") {
-                    file.parentFile?.deleteRecursively() == true
-                } else file.delete()
-            } == true
-        } else {
-            context.contentResolver.delete(uri, null, null) > 0
+        when {
+            uri.scheme == "file" -> {
+                uri.path?.let { path ->
+                    val file = File(path)
+                    if (file.name == "playlist.m3u8" && file.parentFile?.parentFile?.name == "offline-hls") {
+                        file.parentFile?.deleteRecursively() == true
+                    } else {
+                        file.delete()
+                    }
+                } == true
+            }
+            DocumentsContract.isDocumentUri(context, uri) &&
+                runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) }.getOrDefault(false) -> true
+            else -> context.contentResolver.delete(uri, null, null) > 0
         }
     }.onFailure { Log.w(TAG, "could not delete $uri: ${it.message}") }.getOrDefault(false)
 
@@ -368,10 +373,13 @@ object DownloadStore {
         private val context: Context,
         val uri: Uri,
         val name: String,
-        /** Set on the legacy path only: the `.part` file being written. */
+        /** Set on the legacy, private, and SAF-staged paths: the `.part` file being written. */
         private val part: File?,
-        /** Set on the legacy path only: what [part] is renamed to. */
+        /** Set on the legacy and private paths only: what [part] is renamed to. */
         private val target: File?,
+        /** Set when committing into a user-selected SAF directory tree. */
+        private val safTreeUri: Uri? = null,
+        private val mimeType: String = "application/octet-stream",
     ) {
         internal var releaseReservation: (() -> Unit)? = null
         private var reservationReleased = false
@@ -400,6 +408,28 @@ object DownloadStore {
         }
 
         private fun commitNow(song: Song? = null): Uri {
+            if (safTreeUri != null && part != null) {
+                val created = safCreateDocument(context, safTreeUri, mimeType, name)
+                try {
+                    val out = context.contentResolver.openOutputStream(created, "w")
+                        ?: error("Could not open destination for $name")
+                    out.use { sink ->
+                        part.inputStream().use { input -> input.copyTo(sink) }
+                    }
+                } catch (t: Throwable) {
+                    runCatching { DocumentsContract.deleteDocument(context.contentResolver, created) }
+                    throw t
+                } finally {
+                    part.delete()
+                }
+                LocalMediaRepository.selectedFolderDiskPath(safTreeUri.toString())?.let { folderPath ->
+                    val scannedFile = File(folderPath, name)
+                    if (scannedFile.exists()) {
+                        MediaScannerConnection.scanFile(context, arrayOf(scannedFile.absolutePath), null, null)
+                    }
+                }
+                return created
+            }
             if (part != null && target != null) {
                 if (!part.renameTo(target)) error("Could not finish writing $name")
                 // Nothing indexes a file that simply appeared; without this it
@@ -468,6 +498,21 @@ object DownloadStore {
             val part = File(folder, ".$name.part")
             part.delete()
             return Pending(context, Uri.fromFile(target), name, part = part, target = target)
+        }
+        customDownloadTreeUri()?.let { treeUri ->
+            val stageFolder = File(context.cacheDir, "download-stage")
+            if (!stageFolder.exists() && !stageFolder.mkdirs()) error("Could not create ${stageFolder.path}")
+            val part = File(stageFolder, ".$name.part")
+            part.delete()
+            return Pending(
+                context = context,
+                uri = Uri.fromFile(part),
+                name = name,
+                part = part,
+                target = null,
+                safTreeUri = treeUri,
+                mimeType = mimeType,
+            )
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
