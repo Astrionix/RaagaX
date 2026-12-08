@@ -216,6 +216,20 @@ fun ReplayCreditCard(
 }
 
 /**
+ * The official Raaga wordmark sized to its intrinsic aspect ratio so it never
+ * stretches or renders alongside a second duplicate "Raaga" label.
+ */
+@Composable
+internal fun ReplayWordmark(height: Dp, modifier: Modifier = Modifier) {
+    Image(
+        painter = painterResource(R.drawable.ic_logo),
+        contentDescription = null,
+        contentScale = ContentScale.Fit,
+        modifier = modifier.height(height),
+    )
+}
+
+/**
  * A line pressed into the card rather than printed on it.
  *
  * Monospaced and widely tracked because that is what a card embosser produces —
