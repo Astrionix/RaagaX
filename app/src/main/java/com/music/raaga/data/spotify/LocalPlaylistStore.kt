@@ -17,7 +17,8 @@ data class LocalPlaylist(
 }
 
 object LocalPlaylistStore {
-    private const val PREF_NAME = "bitchord_local_playlists"
+    private const val PREF_NAME = "raaga_local_playlists"
+    private const val LEGACY_PREF_NAME = "bitchord_local_playlists"
     private const val KEY_PLAYLISTS = "playlists_json"
 
     private lateinit var prefs: SharedPreferences
@@ -27,6 +28,13 @@ object LocalPlaylistStore {
 
     fun init(context: Context) {
         prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        if (!prefs.contains(KEY_PLAYLISTS)) {
+            val legacyRaw = context.getSharedPreferences(LEGACY_PREF_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_PLAYLISTS, null)
+            if (!legacyRaw.isNullOrBlank()) {
+                prefs.edit().putString(KEY_PLAYLISTS, legacyRaw).apply()
+            }
+        }
         load()
     }
 
