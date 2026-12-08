@@ -2046,11 +2046,10 @@ fun SettingsScreen(
         }
     }
 
-    if (searchQuery.isNotBlank() || activeCategory == SettingsCategory.STORAGE) {
+    if (shows(SettingsCategory.STORAGE)) {
         SearchableSettingsGroup(
             search,
-            header = if (searchQuery.isNotBlank()) stringResource(R.string.storage) else null,
-            topSpacing = 8.dp,
+            header = stringResource(R.string.storage),
         ) {
             val songCacheLimitTitle = stringResource(R.string.song_cache_limit)
             row(songCacheLimitTitle, "cache", "space") {
@@ -2109,11 +2108,10 @@ fun SettingsScreen(
         )
     }
 
-    if (searchQuery.isNotBlank() && activeCategory == null) {
+    if (searching) {
         SearchableSettingsGroup(
             search,
             header = stringResource(R.string.backup_and_restore),
-            topSpacing = 8.dp,
         ) {
             val smartBackupTitle = stringResource(R.string.backup_and_restore)
             row(smartBackupTitle, "backup", "restore", "smart backup", "drive", "automatic", "retention") {
@@ -2127,11 +2125,10 @@ fun SettingsScreen(
         }
     }
 
-    if (searchQuery.isNotBlank() || activeCategory == SettingsCategory.YOUR_DATA) {
+    if (shows(SettingsCategory.YOUR_DATA)) {
         SearchableSettingsGroup(
             search,
-            header = if (searchQuery.isNotBlank()) stringResource(R.string.your_data) else null,
-            topSpacing = 8.dp,
+            header = stringResource(R.string.your_data),
         ) {
             val smartBackupTitle = stringResource(R.string.backup_and_restore)
             row(smartBackupTitle, "backup", "restore", "smart backup", "drive") {
@@ -2197,7 +2194,7 @@ fun SettingsScreen(
     }
 
     // Wear OS watch app installer and manager
-    if (searchQuery.isNotBlank() && remember { com.music.raaga.wear.WatchInstaller.available(context) }) {
+    if (searching && watchAvailable) {
         SearchableSettingsGroup(search) {
             row(stringResource(R.string.wear_os_section), "watch", "wear os", "galaxy watch", "pixel watch", "install") {
                 WearOsSettingsRow(onClick = onWearOs)
@@ -2207,11 +2204,10 @@ fun SettingsScreen(
 
     // No footer: it only restated the stop-on-close row's own subtitle,
     // which sits four rows above it and says the same thing in fewer words.
-    if (searchQuery.isNotBlank() || activeCategory == SettingsCategory.MISCELLANEOUS) {
+    if (shows(SettingsCategory.MISCELLANEOUS)) {
         SearchableSettingsGroup(
             search,
-            header = if (searchQuery.isNotBlank()) stringResource(R.string.miscellaneous) else null,
-            topSpacing = 8.dp,
+            header = stringResource(R.string.miscellaneous),
         ) {
             val playNextOnSwipeTitle = stringResource(R.string.play_next_on_swipe)
             row(playNextOnSwipeTitle, "swipe", "queue") {
@@ -2316,11 +2312,10 @@ fun SettingsScreen(
         }
     }
 
-    if (searchQuery.isNotBlank() || activeCategory == SettingsCategory.LANGUAGE) {
+    if (shows(SettingsCategory.LANGUAGE)) {
         SearchableSettingsGroup(
             search,
-            header = if (searchQuery.isNotBlank()) stringResource(R.string.language) else null,
-            topSpacing = 8.dp,
+            header = stringResource(R.string.language),
         ) {
             val appLanguageTitle = stringResource(R.string.app_language)
             row(appLanguageTitle, "locale", "translate") {
@@ -2334,11 +2329,10 @@ fun SettingsScreen(
         }
     }
 
-    if (searchQuery.isNotBlank() || activeCategory == SettingsCategory.SOFTWARE_UPDATE) {
+    if (shows(SettingsCategory.SOFTWARE_UPDATE)) {
         SearchableSettingsGroup(
             search,
-            header = if (searchQuery.isNotBlank()) stringResource(R.string.software_update) else null,
-            topSpacing = 8.dp,
+            header = stringResource(R.string.software_update),
         ) {
             val checkForUpdatesTitle = stringResource(R.string.check_for_updates)
             row(checkForUpdatesTitle, "update", "ota", "version", "software", "download") {
@@ -2387,11 +2381,10 @@ fun SettingsScreen(
         }
     }
 
-    if (searchQuery.isNotBlank() || activeCategory == SettingsCategory.ADVANCED_OPTIONS) {
+    if (shows(SettingsCategory.ADVANCED_OPTIONS)) {
         SearchableSettingsGroup(
             search,
-            header = if (searchQuery.isNotBlank()) stringResource(R.string.advanced_options) else null,
-            topSpacing = 8.dp,
+            header = stringResource(R.string.advanced_options),
         ) {
             val smartAlignmentTitle = stringResource(R.string.smart_version_alignment)
             row(smartAlignmentTitle, "alignment", "sync", "waveform", "video", "audio", "skit", "intro") {
@@ -2505,18 +2498,41 @@ fun SettingsScreen(
                     onClick = { AppSettings.setRaagaConnectAutoDiscovery(!raagaConnectAutoDiscovery) },
                 )
             }
+            row("Website", "raaga.me", "url", "links") {
+                SettingsRow(
+                    icon = Icons.Rounded.Public,
+                    title = "Website",
+                    subtitle = "raaga.me",
+                    onClick = {
+                        try {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse("https://raaga.me")),
+                            )
+                        } catch (_: Exception) {}
+                    },
+                )
+            }
+            val resetTitle = stringResource(R.string.reset_to_defaults)
+            row(resetTitle, "reset", "defaults", "restore", "factory") {
+                SettingsRow(
+                    icon = Icons.Rounded.DeleteSweep,
+                    title = resetTitle,
+                    subtitle = stringResource(R.string.reset_to_defaults_subtitle),
+                    onClick = { showResetConfirmDialog = true },
+                )
+            }
         }
     }
 
     // Read after every group above has had its turn at the query, which is
     // what makes this an accurate "nothing here" rather than a guess.
-    if (searchQuery.isNotBlank() && !search.anyMatch) {
+    if (searching && !search.anyMatch) {
         MessageState(stringResource(R.string.settings_search_empty, searchQuery))
     }
 
     // The version line is the page's colophon, not a setting: it belongs to
     // the whole list, so it goes when the list is narrowed to a few rows.
-    if (searchQuery.isBlank() && activeCategory == null) {
+    if (activeCategory == null && !searching) {
         Text(
             text = buildAnnotatedString {
                 append("raaga $version  ")
@@ -2645,6 +2661,30 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { confirmingBitPerfectMode = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+    }
+
+    if (showResetConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showResetConfirmDialog = false },
+            title = { Text(stringResource(R.string.reset_to_defaults)) },
+            text = { Text(stringResource(R.string.reset_to_defaults_confirm)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showResetConfirmDialog = false
+                        com.music.raaga.data.settings.SettingsRepository.resetToDefaults()
+                        Toast.makeText(context, context.getString(R.string.reset_to_defaults_done), Toast.LENGTH_SHORT).show()
+                    },
+                ) {
+                    Text(stringResource(R.string.reset_to_defaults_action), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetConfirmDialog = false }) {
                     Text(stringResource(R.string.cancel))
                 }
             },
