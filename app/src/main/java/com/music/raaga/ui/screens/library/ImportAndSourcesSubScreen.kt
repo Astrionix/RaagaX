@@ -1,8 +1,14 @@
 package com.music.raaga.ui.screens.library
 
+import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
+import com.music.raaga.data.LibrarySongAggregator
+import com.music.raaga.data.playlist.PlaylistFileParser
+import com.music.raaga.ui.components.rememberAudioPermissionState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -43,7 +49,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
@@ -71,10 +79,14 @@ fun ImportAndSourcesSubScreen(
     onEditWebDav: () -> Unit = {},
     onEditSmb: () -> Unit = {},
     onImportSpotifyPlaylist: () -> Unit = {},
+    onOpenImportedPlaylist: (browseId: String, title: String) -> Unit = { _, _ -> },
+    onOpenSources: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
     bottomPadding: androidx.compose.ui.unit.Dp = 0.dp,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val webdavUrl by AppSettings.webdavUrl.collectAsStateWithLifecycle()
     val smbHost by AppSettings.smbHost.collectAsStateWithLifecycle()
     val smbShare by AppSettings.smbShare.collectAsStateWithLifecycle()
@@ -83,20 +95,59 @@ fun ImportAndSourcesSubScreen(
     val isWebDavConfigured = WebDavConfig.isConfigured(webdavUrl)
     val isSmbConfigured = SmbConfig.isConfigured(smbHost, smbShare)
 
+    val (hasAudioPermission, requestAudioPermission) = rememberAudioPermissionState()
+
     // Local music folder SAF directory picker
     val localFolderPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
     ) { uri: Uri? ->
         if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            }
             AppSettings.setLocalMusicFolderUri(uri.toString())
+            LibrarySongAggregator.syncOfflineSongs(context, forceRefresh = true)
+            if (!hasAudioPermission && !LocalMediaRepository.hasStoragePermission(context)) {
+                requestAudioPermission()
+            }
         }
     }
 
-    // Playlist file picker for M3U / PLS / XSPF
+    // Playlist file picker for M3U / M3U8 / PLS / XSPF
     val playlistFilePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
-        // Handle M3U/M3U8 file selection
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            PlaylistFileParser.importFromUri(context, uri).fold(
+                onSuccess = { playlist ->
+                    Toast.makeText(
+                        context,
+                        context.resources.getQuantityString(
+                            R.plurals.playlist_imported_count,
+                            playlist.songs.size,
+                            playlist.title,
+                            playlist.songs.size,
+                        ),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                    onOpenImportedPlaylist(playlist.browseId, playlist.title)
+                },
+                onFailure = { error ->
+                    Toast.makeText(
+                        context,
+                        context.getString(
+                            R.string.playlist_import_failed,
+                            error.message ?: context.getString(R.string.unknown_error),
+                        ),
+                        Toast.LENGTH_LONG,
+                    ).show()
+                },
+            )
+        }
     }
 
     LazyColumn(
