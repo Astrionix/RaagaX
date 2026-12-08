@@ -144,7 +144,7 @@
     <string name="spatial_audio_subtitle">Melebarkan trek stereo untuk pengalaman yang lebih imersif</string>
     <string name="spatial_audio_atmos_subtitle">Dijeda untuk lagu ini — Dolby Atmos sudah spasial</string>
     <string name="animated_cover_cellular">Putar sampul animasi lewat data seluler</string>
-    <string name="replay">Replay</string>
+    <string name="replay">Wrapped</string>
     <string name="replay_subtitle">Lagu, artis, album, dan genre teratas Anda</string>
     <string name="work_out_genres">Hitung genre</string>
     <string name="export_data">Ekspor data</string>
@@ -517,7 +517,7 @@
         <item quantity="other">%1$d menit</item>
     </plurals>
     <string name="biggest_day_note">Hari terbesar Anda adalah %1$s dengan %2$s waktu mendengarkan.</string>
-    <string name="close_replay">Tutup Replay</string>
+    <string name="close_replay">Tutup Wrapped</string>
     <string name="couldnt_draw_picture">Tidak dapat membuat gambar</string>
     <string name="default_replay_holder">Pendengar Raaga</string>
     <string name="different_albums">Album yang berbeda</string>
@@ -536,7 +536,7 @@
     <string name="minutes_listened">Menit yang didengarkan</string>
     <string name="minutes_short">%1$d mnt</string>
     <string name="not_enough_listening">Belum cukup riwayat mendengarkan</string>
-    <string name="not_enough_this_month">Putar beberapa lagu lagi bulan ini untuk membuka Replay Anda.</string>
+    <string name="not_enough_this_month">Putar beberapa lagu lagi bulan ini untuk membuka Wrapped Anda.</string>
     <string name="pinned">Disematkan</string>
     <string name="replay_across"> di seluruh </string>
     <string name="replay_album_end"> menyita perhatian Anda.</string>
@@ -545,7 +545,7 @@
     <string name="replay_artist_end"> terus Anda dengarkan.</string>
     <string name="replay_artist_focus">Satu artis</string>
     <string name="replay_artist_start">Sepanjang bulan ini, </string>
-    <string name="replay_empty_description">Dengarkan sedikit lebih banyak dan Raaga akan mengubah riwayat Anda menjadi Replay.</string>
+    <string name="replay_empty_description">Dengarkan sedikit lebih banyak dan Raaga akan mengubah riwayat Anda menjadi Wrapped.</string>
     <string name="replay_genre_end"> membentuk selera musik Anda.</string>
     <string name="replay_genre_focus">Genre Anda</string>
     <string name="replay_genre_start">Bersama-sama, </string>
@@ -553,7 +553,7 @@
     <string name="replay_habits_start">Anda menjelajahi </string>
     <string name="replay_hours_across">%1$s jam</string>
     <string name="replay_intro_end"> Anda sudah siap.</string>
-    <string name="replay_intro_start">Replay </string>
+    <string name="replay_intro_start">Wrapped </string>
     <string name="replay_minutes_end"> bersama musik.</string>
     <string name="replay_minutes_start">Anda menghabiskan </string>
     <string name="replay_minutes_value">%1$s</string>
@@ -565,8 +565,8 @@
     <string name="replay_songs_start">Secara keseluruhan, </string>
     <string name="replay_summary_start">Riwayat mendengarkan Anda memiliki </string>
     <string name="saved">Disimpan</string>
-    <string name="share_my_replay">Bagikan Replay saya</string>
-    <string name="share_your_replay">Bagikan Replay Anda</string>
+    <string name="share_my_replay">Bagikan Wrapped saya</string>
+    <string name="share_your_replay">Bagikan Wrapped Anda</string>
     <string name="tap_share_for_picture">Ketuk Bagikan untuk membuat gambar</string>
     <string name="top_album">Album teratas</string>
     <string name="top_artist">Artis teratas</string>
@@ -575,7 +575,7 @@
     <string name="when_you_listen_most">Saat Anda paling banyak mendengarkan</string>
     <string name="your_biggest_day">Hari terbesar Anda: %1$s</string>
     <string name="your_listening_experience">Pengalaman mendengarkan Anda</string>
-    <string name="your_replay">Replay Anda</string>
+    <string name="your_replay">Wrapped Anda</string>
     <plurals name="replay_artist_count">
         <item quantity="other">%1$s artis</item>
     </plurals>
@@ -651,7 +651,7 @@
     <string name="song_cache_large_subtitle">Menyimpan hingga %1$s audio yang diunduh di disk. Ini dapat memakan porsi ruang kosong yang cukup besar.</string>
     <string name="song_cache_limit_subtitle">Menyimpan audio yang diunduh di disk untuk pencarian posisi dan pemutaran ulang instan</string>
     <string name="replay_genres_enabled_subtitle">Meminta genre artis dari MusicBrainz. Hanya nama artis yang dikirim.</string>
-    <string name="replay_genres_disabled_subtitle">Grafik genre Replay tetap tersembunyi selama ini nonaktif</string>
+    <string name="replay_genres_disabled_subtitle">Grafik genre Wrapped tetap tersembunyi selama ini nonaktif</string>
     <string name="swipe_plays_next">Menggeser lagu memutarnya berikutnya</string>
     <string name="swipe_adds_to_queue">Saat dinonaktifkan, menggeser menambahkan lagu ke akhir antrean</string>
     <string name="import_backup_warning">Ini akan mengganti pengaturan dan riwayat mendengarkan perangkat ini dengan isi file tersebut. Ekspor data saat ini terlebih dahulu jika ingin menyimpannya.</string>
@@ -667,7 +667,7 @@
         <item quantity="other">%1$d bulan mendengarkan</item>
     </plurals>
     <string name="no_local_albums">Belum ada yang termasuk album atau playlist di sini. Unduh album atau playlist lengkap dan akan muncul di sini.</string>
-    <string name="play_your_replay">Putar Replay Anda</string>
+    <string name="play_your_replay">Putar Wrapped Anda</string>
     <string name="counted_on_device_with_raaga">Dihitung di perangkat ini dengan Raaga</string>
     <string name="this_month">Bulan ini</string>
     <string name="this_year">Tahun ini</string>
@@ -1295,7 +1295,7 @@
     <string name="automix_mini_art_transition_subtitle">Menampilkan transisi sampul di pemutar mini selama AutoMix.</string>
     <string name="show_best_part">Tombol Bagian Terbaik</string>
     <string name="show_best_part_subtitle">Tombol pada sampul yang melompat ke bagian lagu yang paling sering diputar ulang</string>
-    <string name="replay_year_open">Buka Replay %1$s kamu</string>
+    <string name="replay_year_open">Buka Wrapped %1$s kamu</string>
     <string name="replay_year_building">Menyusun tahunmu…</string>
     <string name="replay_year_opener_start">Tahun</string>
     <string name="replay_year_opener_end">kamu di Raaga</string>
@@ -1371,4 +1371,39 @@
     <string name="lastfm_continue_in_browser">Lanjutkan ke Last.fm</string>
     <string name="lastfm_open_again">Buka Last.fm lagi</string>
     <string name="lastfm_sign_in_expired">Proses masuk ini kedaluwarsa. Ketuk Lanjutkan ke Last.fm untuk mencoba lagi.</string>
+    <string name="wrapped_hero_title">Your %1$s Wrapped</string>
+    <string name="wrapped_hero_subtitle">Dive into your listening story.</string>
+    <string name="wrapped_hero_cta">Let\'s go</string>
+    <string name="wrapped_continue_title">Continue your Wrapped</string>
+    <string name="wrapped_swipe_up">Swipe up for more</string>
+    <string name="wrapped_next">Next</string>
+    <string name="wrapped_share_story">Share this story</string>
+    <string name="wrapped_add_to_library">Add to Your Library</string>
+    <string name="wrapped_added_to_library">Added to Your Library</string>
+    <string name="wrapped_top_20">TOP\n20</string>
+    <string name="wrapped_top_20_title">Your Top %1$d</string>
+    <string name="wrapped_see_top_20">Top %1$d</string>
+    <string name="wrapped_tap_to_play">Tap to change tracks</string>
+    <string name="wrapped_pack_headline">Your\nTop %1$d\nArtists</string>
+    <string name="wrapped_pack_label">TRADING CARD PACK</string>
+    <string name="wrapped_pack_open_hint">Tap or swipe to rip open</string>
+    <string name="wrapped_card_top_artist_tab">%1$s TOP ARTIST</string>
+    <string name="wrapped_card_tap_to_flip">Tap to flip</string>
+    <string name="wrapped_card_swipe_next">Swipe card for next</string>
+    <string name="wrapped_card_share_of_year">SHARE</string>
+    <string name="wrapped_card_tracks_played">TRACKS PLAYED</string>
+    <string name="wrapped_card_days_or_time">TIME LISTENED</string>
+    <string name="wrapped_card_plays_count">TOTAL PLAYS</string>
+    <string name="wrapped_card_top_song">TOP SONG</string>
+    <string name="wrapped_playlist_title">Your Top\nSongs</string>
+    <string name="wrapped_playlist_tagline">All your favourite songs in one playlist</string>
+    <string name="wrapped_playlist_name">Your Top Songs %1$s</string>
+    <string name="wrapped_year_in_music">Your Year in Music</string>
+    <string name="wrapped_start_over">Start over</string>
+    <string name="wrapped_brand_footer">RAAGA WRAPPED</string>
+    <string name="wrapped_ordinal_1">1ST</string>
+    <string name="wrapped_ordinal_2">2ND</string>
+    <string name="wrapped_ordinal_3">3RD</string>
+    <string name="wrapped_ordinal_4">4TH</string>
+    <string name="wrapped_ordinal_5">5TH</string>
 </resources>
