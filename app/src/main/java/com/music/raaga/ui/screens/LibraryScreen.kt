@@ -335,6 +335,14 @@ fun LibraryScreen(
                 modifier = Modifier.padding(top = contentPadding.calculateTopPadding()),
             )
 
+            LibraryCategory.LOCAL_MUSIC -> {
+                LaunchedEffect(Unit) {
+                    onOpenLocalMusic()
+                    goBack()
+                }
+                Box(Modifier.fillMaxSize())
+            }
+
 
 
             LibraryCategory.IMPORT_AND_SOURCES -> ImportAndSourcesSubScreen(
@@ -342,6 +350,19 @@ fun LibraryScreen(
                 onEditWebDav = { onEditWebDav?.invoke() },
                 onEditSmb = { onEditSmb?.invoke() },
                 onImportSpotifyPlaylist = onImportSpotifyPlaylist,
+                onOpenImportedPlaylist = { browseId, title ->
+                    onOpenImportedPlaylist?.invoke(browseId, title)
+                        ?: onShelfItemClick(
+                            ShelfItem(
+                                title = title,
+                                subtitle = "",
+                                thumbnailUrl = null,
+                                videoId = null,
+                                browseId = browseId,
+                            ),
+                        )
+                },
+                onOpenSources = { onOpenSources?.invoke() ?: onOpenSettings?.invoke() },
                 onOpenSettings = { onOpenSettings?.invoke() },
                 bottomPadding = contentPadding.calculateBottomPadding(),
                 modifier = Modifier.padding(top = contentPadding.calculateTopPadding()),
@@ -455,94 +476,6 @@ private fun ReplayBanner(card: ReplayHeroCard?, onClick: () -> Unit) {
             )
         }
     }
-}
-
-/**
- * The device's local audio collections and configured remote shares (WebDAV/SMB).
- */
-@Composable
-private fun OnDeviceShelf(
-    title: String,
-    downloadedPlaylists: List<SavedCollection>,
-    onItemClick: (ShelfItem) -> Unit,
-    onItemLongPress: (ShelfItem) -> Unit,
-    onShowAll: (HomeShelf) -> Unit,
-    onImportSpotifyPlaylist: () -> Unit = {},
-) {
-    val webdavConfigured by AppSettings.webdavUrl.collectAsStateWithLifecycle()
-    val smbHost by AppSettings.smbHost.collectAsStateWithLifecycle()
-    val smbShare by AppSettings.smbShare.collectAsStateWithLifecycle()
-    val remotes = listOf(
-        Triple(
-            stringResource(R.string.webdav),
-            if (webdavConfigured.isBlank()) {
-                stringResource(R.string.webdav_not_configured)
-            } else {
-                stringResource(R.string.webdav_subtitle)
-            },
-            com.music.raaga.data.webdav.WebDavConfig.BROWSE_ID,
-        ),
-        Triple(
-            stringResource(R.string.smb),
-            if (smbHost.isBlank() || smbShare.isBlank()) {
-                stringResource(R.string.smb_not_configured)
-            } else {
-                stringResource(R.string.smb_subtitle)
-            },
-            com.music.raaga.data.smb.SmbConfig.BROWSE_ID,
-        ),
-    )
-    val onDeviceShelf = HomeShelf(
-        title = title,
-        items = listOf(
-            ShelfItem(
-                title = stringResource(R.string.downloads),
-                subtitle = stringResource(R.string.downloaded_songs),
-                thumbnailUrl = null,
-                videoId = null,
-                browseId = "local:downloads",
-            ),
-            ShelfItem(
-                title = stringResource(R.string.local_music),
-                subtitle = stringResource(R.string.audio_files_on_device),
-                thumbnailUrl = null,
-                videoId = null,
-                browseId = "local:all",
-            ),
-        ) + remotes.map { (remTitle, subtitle, browseId) ->
-            ShelfItem(
-                title = remTitle,
-                subtitle = subtitle,
-                thumbnailUrl = null,
-                videoId = null,
-                browseId = browseId,
-            )
-        } + downloadedPlaylists.map { playlist ->
-            ShelfItem(
-                title = playlist.title,
-                subtitle = playlist.subtitle.ifBlank {
-                    stringResource(R.string.downloaded_playlist)
-                },
-                thumbnailUrl = playlist.thumbnailUrl,
-                videoId = null,
-                browseId = Downloads.pageIdFor(playlist.id),
-            )
-        },
-    )
-    LibraryGridShelf(
-        shelf = onDeviceShelf,
-        onItemClick = onItemClick,
-        onItemLongPress = onItemLongPress,
-        onShowAll = { onShowAll(onDeviceShelf) },
-        trailingCards = listOf {
-            NewShelfCard(
-                icon = RaagaIcons.Download,
-                label = stringResource(R.string.import_spotify_playlist),
-                subtitle = stringResource(R.string.import_spotify_subtitle),
-                onClick = onImportSpotifyPlaylist,
-            )
-        },
-    )
 }
 
 /**
