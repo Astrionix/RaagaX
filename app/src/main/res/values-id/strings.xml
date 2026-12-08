@@ -1289,4 +1289,80 @@
 
 
 
+    <string name="automix_art_transition">Transisi sampul</string>
+    <string name="automix_art_transition_subtitle">Memadukan sampul antarlagu dengan mulus selama AutoMix.</string>
+    <string name="automix_mini_art_transition">Transisi sampul di pemutar mini</string>
+    <string name="automix_mini_art_transition_subtitle">Menampilkan transisi sampul di pemutar mini selama AutoMix.</string>
+    <string name="show_best_part">Tombol Bagian Terbaik</string>
+    <string name="show_best_part_subtitle">Tombol pada sampul yang melompat ke bagian lagu yang paling sering diputar ulang</string>
+    <string name="replay_year_open">Buka Replay %1$s kamu</string>
+    <string name="replay_year_building">Menyusun tahunmu…</string>
+    <string name="replay_year_opener_start">Tahun</string>
+    <string name="replay_year_opener_end">kamu di Raaga</string>
+    <string name="replay_year_opener_detail">Mari lihat kembali apa yang kamu putar.</string>
+    <string name="replay_year_minutes_start">Tahun ini kamu mendengarkan selama</string>
+    <plurals name="replay_year_minutes_word">
+        <item quantity="other">menit</item>
+    </plurals>
+    <string name="replay_year_minutes_days_start">Itu sama dengan</string>
+    <string name="replay_year_minutes_days_value">%1$s hari</string>
+    <string name="replay_year_minutes_hours_value">%1$s jam</string>
+    <string name="replay_year_minutes_days_end">musik.</string>
+    <string name="replay_year_busiest_start">Hari tersibukmu adalah</string>
+    <string name="replay_year_busiest_minutes">%1$s menit musik dalam sehari</string>
+    <string name="replay_year_busiest_song">Kebanyakan %1$s</string>
+    <string name="replay_year_clock_start">Kamu paling bersemangat sekitar</string>
+    <string name="replay_year_night_owl">Burung Hantu</string>
+    <string name="replay_year_night_owl_detail">Sebagian besar pendengaranmu terjadi setelah pukul 22.00.</string>
+    <string name="replay_year_early_bird">Si Bangun Pagi</string>
+    <string name="replay_year_early_bird_detail">Harimu dimulai dengan musik sebelum pukul 10.00.</string>
+    <string name="replay_year_golden_hour">Jam Emas</string>
+    <string name="replay_year_golden_hour_detail">Musik keluar saat malam tiba.</string>
+    <string name="replay_year_daytime">Pengembara Siang</string>
+    <string name="replay_year_daytime_detail">Kamu membiarkan musik terus menyala sepanjang hari.</string>
+    <string name="replay_year_all_day">Sepanjang Waktu</string>
+    <string name="replay_year_all_day_detail">Pagi, siang, atau malam, selalu ada yang diputar.</string>
+    <string name="replay_year_genres_start">Suaramu tahun ini</string>
+    <string name="replay_year_artist_start">Artis teratasmu tahun ini adalah…</string>
+    <string name="replay_year_minutes_together">%1$s menit bersama</string>
+    <string name="replay_year_top_artists">Artis teratasmu</string>
+    <string name="replay_year_song_start">Dan lagu tahun inimu…</string>
+    <plurals name="replay_year_played_times">
+        <item quantity="other">Diputar %1$s kali</item>
+    </plurals>
+    <string name="replay_year_top_songs">Lagu teratasmu lainnya</string>
+    <string name="replay_year_albums">Album yang kamu tinggali</string>
+    <string name="replay_year_months">Tahunmu, bulan demi bulan</string>
+    <string name="replay_year_discovery_start">Tahun ini kamu menjelajahi</string>
+    <plurals name="replay_year_songs_word">
+        <item quantity="other">lagu</item>
+    </plurals>
+    <plurals name="replay_year_artists_word">
+        <item quantity="other">artis</item>
+    </plurals>
+    <plurals name="replay_year_albums_word">
+        <item quantity="other">album</item>
+    </plurals>
+    <string name="replay_year_summary_title">%1$s kamu</string>
+    <string name="replay_year_summary_artists">Artis teratas</string>
+    <string name="replay_year_summary_songs">Lagu teratas</string>
+    <string name="replay_year_summary_minutes">Menit didengarkan</string>
+    <string name="replay_year_mute">Bisukan cerita</string>
+    <string name="replay_year_unmute">Bunyikan cerita</string>
+    <string name="download_folder">Folder unduhan</string>
+    <string name="use_default_download_folder">Gunakan folder unduhan default</string>
+    <string name="use_default_download_folder_subtitle">Simpan unduhan di Music/Raaga</string>
+    <string name="allow_audio_access">Izinkan akses</string>
+    <string name="allow_audio_access_title">Izinkan akses audio</string>
+    <string name="allow_audio_access_subtitle">Berikan izin audio untuk menampilkan semua folder musik di perangkat Anda</string>
+    <string name="audio_access_granted">Akses audio diberikan</string>
+    <string name="playlist_import_failed">Tidak dapat mengimpor playlist: %1$s</string>
+    <plurals name="offline_songs_count">
+        <item quantity="one">%1$d lagu offline</item>
+        <item quantity="other">%1$d lagu offline</item>
+    </plurals>
+    <plurals name="playlist_imported_count">
+        <item quantity="one">%1$s diimpor (%2$d lagu)</item>
+        <item quantity="other">%1$s diimpor (%2$d lagu)</item>
+    </plurals>
 </resources>
