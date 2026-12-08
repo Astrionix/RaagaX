@@ -3896,17 +3896,46 @@ private fun RaagaApp(
                     }
                 }
 
+                val haptics = rememberHaptics()
+                var scrollJob by remember { mutableStateOf<Job?>(null) }
+                /** Scroll the current tab's list back to top when the active tab is tapped (excludes Search). */
+                val onActiveTabTap: () -> Unit = fun() {
+                    if (showSettings || showAccountScrobbling || showSources || showListenTogether ||
+                        showEqualizer || showReplay || showHistory || showDiscord ||
+                        showWearOs || showDriveBackup || showDriveDevices ||
+                        libraryShowAll != null || detail != null || selectedMoodGenre != null
+                    ) {
+                        return
+                    }
+                    if (selectedTab == TAB_LIBRARY && activeLibraryCategory != null) {
+                        activeLibraryCategory = null
+                        return
+                    }
+                    if (selectedTab == TAB_SEARCH) return
+                    haptics.play(Haptic.Select)
+                    scrollJob?.cancel()
+                    scrollJob = scope.launch {
+                        currentListState.scrollToTopEased()
+                    }
+                }
+
                 val isInsideSubScreen = (showSettings && activeSettingsCategory != null) ||
                     showAccountScrobbling || showSources || showListenTogether || showEqualizer || showHistory
 
                 val miniArtwork = rememberMiniAutoMixArtwork(player.song, player.queue, player.queueIndex)
                 if (isInsideSubScreen) {
+                    if (miniPlayerSong == null) {
+                        LaunchedEffect(isInsideSubScreen, miniPlayerSong) {
+                            floatingBarsHeight.intValue = 0
+                        }
+                    }
                     miniPlayerSong?.let { song ->
                         Column(
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .widthIn(max = FLOATING_BAR_MAX_WIDTH)
                                 .fillMaxWidth()
+                                .onSizeChanged { floatingBarsHeight.intValue = it.height }
                                 .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets(bottom = 12.dp)))
                                 .padding(horizontal = 16.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -3925,9 +3954,15 @@ private fun RaagaApp(
                                 onPrevious = {
                                     if (activeRemoteDevice != null) AndroidConnect.manager.sendPrevious() else controller?.seekToPrevious()
                                 },
-                                onExpand = { showNowPlaying = true },
+                                onExpand = if (reducePlayerMotion) {
+                                    { showNowPlaying = true }
+                                } else {
+                                    playerSheetMotion::open
+                                },
                                 controlsLocked = controlsLocked,
                                 onBlockedControl = showHostOnlyNotice,
+                                dock = activeDock,
+                                pull = playerSheetMotion.takeIf { !reducePlayerMotion },
                                 modifier = Modifier.fillMaxWidth(),
                                 autoMixArtwork = miniArtwork,
                             )
@@ -3937,7 +3972,8 @@ private fun RaagaApp(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .widthIn(max = FLOATING_BAR_MAX_WIDTH)
-                        .fillMaxWidth(),
+                        .fillMaxWidth()
+                        .onSizeChanged { floatingBarsHeight.intValue = it.height },
                 ) {
                     QueueActionNoticeHost(queueNotice)
                     // Liquid glass replaces the two stacked bars with the single
@@ -3962,10 +3998,17 @@ private fun RaagaApp(
                         onPrevious = {
                             if (activeRemoteDevice != null) AndroidConnect.manager.sendPrevious() else controller?.seekToPrevious()
                         },
-                        onExpand = { showNowPlaying = true },
+                        onExpand = if (reducePlayerMotion) {
+                            { showNowPlaying = true }
+                        } else {
+                            playerSheetMotion::open
+                        },
                         controlsLocked = controlsLocked,
                         onBlockedControl = showHostOnlyNotice,
+                        dock = activeDock,
+                        pull = playerSheetMotion.takeIf { !reducePlayerMotion },
                         modifier = Modifier.fillMaxWidth(),
+                        onActiveTabTap = onActiveTabTap,
                         autoMixArtwork = miniArtwork,
                     )
                 } else Column(
@@ -3978,7 +4021,8 @@ private fun RaagaApp(
                         // on a phone. Before fillMaxWidth, so the fill has
                         // already been bounded by the time it is applied.
                         .widthIn(max = FLOATING_BAR_MAX_WIDTH)
-                        .fillMaxWidth(),
+                        .fillMaxWidth()
+                        .onSizeChanged { floatingBarsHeight.intValue = it.height },
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     QueueActionNoticeHost(queueNotice)
@@ -3998,9 +4042,15 @@ private fun RaagaApp(
                             onPrevious = {
                                 if (activeRemoteDevice != null) AndroidConnect.manager.sendPrevious() else controller?.seekToPrevious()
                             },
-                            onExpand = { showNowPlaying = true },
+                            onExpand = if (reducePlayerMotion) {
+                                { showNowPlaying = true }
+                            } else {
+                                playerSheetMotion::open
+                            },
                             controlsLocked = controlsLocked,
                             onBlockedControl = showHostOnlyNotice,
+                            dock = activeDock,
+                            pull = playerSheetMotion.takeIf { !reducePlayerMotion },
                             modifier = Modifier.fillMaxWidth(),
                             autoMixArtwork = miniArtwork,
                         )
@@ -4011,6 +4061,7 @@ private fun RaagaApp(
                         selectedIndex = selectedTab,
                         hazeState = hazeState,
                         onTabSelected = onTabSelected,
+                        onActiveTabTap = onActiveTabTap,
                     )
                 }
             }
@@ -4021,31 +4072,78 @@ private fun RaagaApp(
 
         // ---- Now Playing ----
         if (playerRaised) {
-            val nowPlayingSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            val sheetDensity = LocalDensity.current
+            val confirmSheetValue: (SheetValue) -> Boolean = { value ->
+                if (value == SheetValue.Hidden && !reducePlayerMotion) {
+                    playerSheetMotion.close()
+                    false
+                } else {
+                    true
+                }
+            }
+            val nowPlayingSheetState = rememberSaveable(
+                saver = SheetState.Saver(
+                    skipPartiallyExpanded = true,
+                    confirmValueChange = confirmSheetValue,
+                    density = sheetDensity,
+                    skipHiddenState = false,
+                ),
+            ) {
+                SheetState(
+                    skipPartiallyExpanded = true,
+                    density = sheetDensity,
+                    initialValue = if (playerSheetMotion.holding) SheetValue.Expanded else SheetValue.Hidden,
+                    confirmValueChange = confirmSheetValue,
+                )
+            }
+            DisposableEffect(nowPlayingSheetState) {
+                playerSheetMotion.sheet = nowPlayingSheetState
+                playerDock.sheetOffset = playerSheetMotion::position
+                onDispose {
+                    playerDock.sheetOffset = null
+                    playerSheetMotion.onSheetGone()
+                }
+            }
             ModalBottomSheet(
                 onDismissRequest = { showNowPlaying = false },
                 sheetState = nowPlayingSheetState,
-                // The player fills the screen and paints its own background to
-                // the very top, so the sheet's default 28.dp top corners would
-                // only cut two notches out of the artwork behind the status bar.
-                shape = RectangleShape,
+                scrimColor = if (reducePlayerMotion) BottomSheetDefaults.ScrimColor else Color.Transparent,
+                shape = PlayerSheetShape,
                 containerColor = Color.Transparent,
                 dragHandle = null,
                 contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
-                // M3 caps a bottom sheet at [BottomSheetDefaults.SheetMaxWidth]
-                // (640.dp) and centres it once the window is wider than that —
-                // built for a sheet that's meant to look like a sheet next to
-                // visible content either side. This one is the whole player;
-                // capped at 640dp on a tablet it renders as a narrow card with
-                // the page it's supposed to be covering visible down both
-                // sides. Unspecified opts out of the cap entirely, so the
-                // sheet always spans the full window this app draws it for.
                 sheetMaxWidth = Dp.Unspecified,
+                properties = ModalBottomSheetProperties(shouldDismissOnBackPress = reducePlayerMotion),
             ) {
-                // Keeps a sheet still "settling" after a lyrics or queue
-                // scroll from taking the next touch meant for that list.
-                Box(Modifier.guardSheetFromContentTouches(nowPlayingSheetState)) {
-                    playerSong?.let { nowPlaying(it) }
+                BackHandler(enabled = !reducePlayerMotion) { playerSheetMotion.close() }
+                val sheetWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
+                DisposableEffect(sheetWindow, reducePlayerMotion) {
+                    if (!reducePlayerMotion) playerSheetMotion.attachWindow(sheetWindow)
+                    onDispose { }
+                }
+                Box(
+                    Modifier
+                        .offset { IntOffset(0, playerSheetMotion.contentOffsetPx()) }
+                        .drawBehind {
+                            val open = playerDock.openFraction()
+                            if (!reducePlayerMotion && open > 0f && !(open >= 1f && playerDock.attached)) {
+                                val top = playerSheetMotion.position().takeUnless { it.isNaN() } ?: 0f
+                                drawRect(
+                                    color = Color.Black.copy(alpha = PLAYER_SCRIM_ALPHA * open),
+                                    topLeft = Offset(0f, -top.toInt().toFloat()),
+                                    size = Size(size.width, size.height),
+                                )
+                            }
+                        }
+                        .guardSheetFromContentTouches(nowPlayingSheetState)
+                        .onSizeChanged {
+                            playerDock.sheetTravel = it.height.toFloat()
+                            playerSheetMotion.laidOut = true
+                        },
+                ) {
+                    CompositionLocalProvider(LocalPlayerDock provides activeDock) {
+                        playerSong?.let { nowPlaying(it) }
+                    }
                 }
             }
         }
@@ -4122,7 +4220,7 @@ private fun RaagaApp(
             // artist's picture — that page loads its own.
             val openPage: (String, String, String, BrowseType) -> Unit = { id, title, sub, type ->
                 songActions = null
-                showNowPlaying = false
+                dismissPlayer()
                 val art = song.thumbnailUrl.takeUnless { type == BrowseType.ARTIST }
                 viewModel.openDetail(id, title, sub, art, type)
             }
@@ -4319,7 +4417,7 @@ private fun RaagaApp(
                     },
                     onSearchContributor = { term ->
                         songActions = null
-                        showNowPlaying = false
+                        dismissPlayer()
                         viewModel.searchFor(term)
                     },
                     // Only the player's copy of a track is ever missing these
@@ -5661,6 +5759,15 @@ private const val SEEK_END_GUARD_MS = 1_000L
  * between that estimate and a particular page's real header.
  */
 private val DETAIL_TITLE_DROP = 320.dp
+
+private val PLAYER_PULL_FLING_VELOCITY = 400.dp
+
+private const val PLAYER_SCRIM_ALPHA = 0.32f
+
+private object PlayerSheetShape : Shape {
+    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline =
+        Outline.Rectangle(Rect(0f, -size.height, size.width, size.height))
+}
 
 private const val TAB_HOME = 0
 private const val TAB_EXPLORE = 1
