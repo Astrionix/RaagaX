@@ -1064,3 +1064,73 @@ fun Modifier.onMouseWheelVolume(
         }
     }
 }
+
+/**
+ * Observes storage/audio permission across permission dialogs and lifecycle resumes,
+ * syncing [LibrarySongAggregator] automatically when granted.
+ */
+@Composable
+fun rememberAudioPermissionState(
+    showGrantedToast: Boolean = false,
+    onPermissionChanged: (Boolean) -> Unit = {},
+): Pair<Boolean, () -> Unit> {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val latestOnChanged by rememberUpdatedState(onPermissionChanged)
+    var hasPermission by remember {
+        mutableStateOf(LocalMediaRepository.hasStoragePermission(context))
+    }
+
+    val launcher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        val current = LocalMediaRepository.hasStoragePermission(context)
+        hasPermission = current
+        if (granted) {
+            LibrarySongAggregator.syncOfflineSongs(context, forceRefresh = true)
+            if (showGrantedToast) {
+                Toast.makeText(
+                    context,
+                    context.getString(R.string.audio_access_granted),
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+        } else {
+            Toast.makeText(
+                context,
+                context.getString(R.string.storage_required_read),
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
+        latestOnChanged(current)
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val nowGranted = LocalMediaRepository.hasStoragePermission(context)
+                if (nowGranted != hasPermission) {
+                    hasPermission = nowGranted
+                    if (nowGranted) {
+                        LibrarySongAggregator.syncOfflineSongs(context, forceRefresh = true)
+                    }
+                    latestOnChanged(nowGranted)
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val requestPermission = remember(launcher) {
+        {
+            val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                Manifest.permission.READ_MEDIA_AUDIO
+            } else {
+                Manifest.permission.READ_EXTERNAL_STORAGE
+            }
+            launcher.launch(perm)
+        }
+    }
+    return hasPermission to requestPermission
+}
