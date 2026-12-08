@@ -144,7 +144,7 @@
     <string name="spatial_audio_subtitle">拓宽立体声音轨，带来更沉浸的体验</string>
     <string name="spatial_audio_atmos_subtitle">此曲目已暂停 — Dolby Atmos 本身就是空间音频</string>
     <string name="animated_cover_cellular">在移动数据下播放动态封面</string>
-    <string name="replay">Replay</string>
+    <string name="replay">Wrapped</string>
     <string name="replay_subtitle">你的热门歌曲、艺人、专辑和流派</string>
     <string name="work_out_genres">推算流派</string>
     <string name="export_data">导出数据</string>
@@ -517,7 +517,7 @@
         <item quantity="other">%1$d 分钟</item>
     </plurals>
     <string name="biggest_day_note">你收听最多的一天是 %1$s，共收听了 %2$s。</string>
-    <string name="close_replay">关闭 Replay</string>
+    <string name="close_replay">关闭 Wrapped</string>
     <string name="couldnt_draw_picture">无法生成图片</string>
     <string name="default_replay_holder">Raaga 听众</string>
     <string name="different_albums">不同专辑</string>
@@ -536,7 +536,7 @@
     <string name="minutes_listened">收听分钟数</string>
     <string name="minutes_short">%1$d 分钟</string>
     <string name="not_enough_listening">收听记录还不够多</string>
-    <string name="not_enough_this_month">本月再多播放几首歌曲即可解锁你的 Replay。</string>
+    <string name="not_enough_this_month">本月再多播放几首歌曲即可解锁你的 Wrapped。</string>
     <string name="pinned">已固定</string>
     <string name="replay_across">跨越</string>
     <string name="replay_album_end">占据了你的关注。</string>
@@ -545,7 +545,7 @@
     <string name="replay_artist_end">让你一听再听。</string>
     <string name="replay_artist_focus">同一位艺人</string>
     <string name="replay_artist_start">整月里，</string>
-    <string name="replay_empty_description">再多听一会儿，Raaga 就会把你的收听记录变成一份 Replay。</string>
+    <string name="replay_empty_description">再多听一会儿，Raaga 就会把你的收听记录变成一份 Wrapped。</string>
     <string name="replay_genre_end">塑造了你的听感。</string>
     <string name="replay_genre_focus">你的流派</string>
     <string name="replay_genre_start">总的来说，</string>
@@ -565,8 +565,8 @@
     <string name="replay_songs_start">总共，</string>
     <string name="replay_summary_start">你的收听呈现出 </string>
     <string name="saved">已保存</string>
-    <string name="share_my_replay">分享我的 Replay</string>
-    <string name="share_your_replay">分享你的 Replay</string>
+    <string name="share_my_replay">分享我的 Wrapped</string>
+    <string name="share_your_replay">分享你的 Wrapped</string>
     <string name="tap_share_for_picture">点按分享以生成图片</string>
     <string name="top_album">热门专辑</string>
     <string name="top_artist">热门艺人</string>
@@ -575,7 +575,7 @@
     <string name="when_you_listen_most">你最常收听的时段</string>
     <string name="your_biggest_day">你收听最多的一天：%1$s</string>
     <string name="your_listening_experience">你的收听体验</string>
-    <string name="your_replay">你的 Replay</string>
+    <string name="your_replay">你的 Wrapped</string>
     <plurals name="replay_artist_count">
         <item quantity="other">%1$s 位艺人</item>
     </plurals>
@@ -651,7 +651,7 @@
     <string name="song_cache_large_subtitle">最多在磁盘上保留 %1$s 的已下载音频，这可能会占用较多可用空间。</string>
     <string name="song_cache_limit_subtitle">将已下载的音频保留在磁盘上，以便即时跳转和重播</string>
     <string name="replay_genres_enabled_subtitle">向 MusicBrainz 请求艺人的流派信息，仅会发送艺人名称。</string>
-    <string name="replay_genres_disabled_subtitle">关闭此项时，Replay 的流派图表将保持隐藏</string>
+    <string name="replay_genres_disabled_subtitle">关闭此项时，Wrapped 的流派图表将保持隐藏</string>
     <string name="swipe_plays_next">滑动歌曲后将其设为下一首播放</string>
     <string name="swipe_adds_to_queue">关闭后，滑动会将歌曲添加到播放队列末尾</string>
     <string name="import_backup_warning">这将用文件中的内容替换此设备上的设置和收听记录。如果想保留当前数据，请先将其导出。</string>
@@ -667,7 +667,7 @@
         <item quantity="other">%1$d 个月的收听记录</item>
     </plurals>
     <string name="no_local_albums">这里还没有任何属于专辑或播放列表的内容。下载完整的专辑或播放列表后，它们会显示在这里。</string>
-    <string name="play_your_replay">播放你的 Replay</string>
+    <string name="play_your_replay">播放你的 Wrapped</string>
     <string name="counted_on_device_with_raaga">由 Raaga 在此设备上统计</string>
     <string name="this_month">本月</string>
     <string name="this_year">今年</string>
@@ -1371,4 +1371,39 @@
     <string name="lastfm_continue_in_browser">前往 Last.fm</string>
     <string name="lastfm_open_again">重新打开 Last.fm</string>
     <string name="lastfm_sign_in_expired">此次登录已过期。请点按“前往 Last.fm”重试。</string>
+    <string name="wrapped_hero_title">Your %1$s Wrapped</string>
+    <string name="wrapped_hero_subtitle">Dive into your listening story.</string>
+    <string name="wrapped_hero_cta">Let\'s go</string>
+    <string name="wrapped_continue_title">Continue your Wrapped</string>
+    <string name="wrapped_swipe_up">Swipe up for more</string>
+    <string name="wrapped_next">Next</string>
+    <string name="wrapped_share_story">Share this story</string>
+    <string name="wrapped_add_to_library">Add to Your Library</string>
+    <string name="wrapped_added_to_library">Added to Your Library</string>
+    <string name="wrapped_top_20">TOP\n20</string>
+    <string name="wrapped_top_20_title">Your Top %1$d</string>
+    <string name="wrapped_see_top_20">Top %1$d</string>
+    <string name="wrapped_tap_to_play">Tap to change tracks</string>
+    <string name="wrapped_pack_headline">Your\nTop %1$d\nArtists</string>
+    <string name="wrapped_pack_label">TRADING CARD PACK</string>
+    <string name="wrapped_pack_open_hint">Tap or swipe to rip open</string>
+    <string name="wrapped_card_top_artist_tab">%1$s TOP ARTIST</string>
+    <string name="wrapped_card_tap_to_flip">Tap to flip</string>
+    <string name="wrapped_card_swipe_next">Swipe card for next</string>
+    <string name="wrapped_card_share_of_year">SHARE</string>
+    <string name="wrapped_card_tracks_played">TRACKS PLAYED</string>
+    <string name="wrapped_card_days_or_time">TIME LISTENED</string>
+    <string name="wrapped_card_plays_count">TOTAL PLAYS</string>
+    <string name="wrapped_card_top_song">TOP SONG</string>
+    <string name="wrapped_playlist_title">Your Top\nSongs</string>
+    <string name="wrapped_playlist_tagline">All your favourite songs in one playlist</string>
+    <string name="wrapped_playlist_name">Your Top Songs %1$s</string>
+    <string name="wrapped_year_in_music">Your Year in Music</string>
+    <string name="wrapped_start_over">Start over</string>
+    <string name="wrapped_brand_footer">RAAGA WRAPPED</string>
+    <string name="wrapped_ordinal_1">1ST</string>
+    <string name="wrapped_ordinal_2">2ND</string>
+    <string name="wrapped_ordinal_3">3RD</string>
+    <string name="wrapped_ordinal_4">4TH</string>
+    <string name="wrapped_ordinal_5">5TH</string>
 </resources>
