@@ -650,7 +650,7 @@
     <string name="no_lyrics_sources_enabled">无。将不会获取歌词。</string>
     <string name="song_cache_large_subtitle">最多在磁盘上保留 %1$s 的已下载音频，这可能会占用较多可用空间。</string>
     <string name="song_cache_limit_subtitle">将已下载的音频保留在磁盘上，以便即时跳转和重播</string>
-    <string name="replay_genres_enabled_subtitle">向 Last.fm 请求艺人的流派信息，仅会发送艺人名称。</string>
+    <string name="replay_genres_enabled_subtitle">向 MusicBrainz 请求艺人的流派信息，仅会发送艺人名称。</string>
     <string name="replay_genres_disabled_subtitle">关闭此项时，Replay 的流派图表将保持隐藏</string>
     <string name="swipe_plays_next">滑动歌曲后将其设为下一首播放</string>
     <string name="swipe_adds_to_queue">关闭后，滑动会将歌曲添加到播放队列末尾</string>
@@ -1365,4 +1365,10 @@
         <item quantity="one">已导入 %1$s (%2$d 首)</item>
         <item quantity="other">已导入 %1$s (%2$d 首)</item>
     </plurals>
+    <string name="find_a_playlist">查找播放列表</string>
+    <string name="no_playlists_match">没有与“%1$s”匹配的播放列表</string>
+    <string name="lastfm_waiting_for_approval">请在 Last.fm 页面上授权 Raaga，然后返回此处。其余步骤会自动完成。</string>
+    <string name="lastfm_continue_in_browser">前往 Last.fm</string>
+    <string name="lastfm_open_again">重新打开 Last.fm</string>
+    <string name="lastfm_sign_in_expired">此次登录已过期。请点按“前往 Last.fm”重试。</string>
 </resources>
