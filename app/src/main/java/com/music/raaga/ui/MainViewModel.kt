@@ -1494,7 +1494,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val cleanId = browseId.removePrefix("local:playlist:").removePrefix("VL")
             val lp = com.music.raaga.data.spotify.LocalPlaylistStore.getPlaylist(cleanId)
             if (lp != null) {
-                com.music.raaga.data.spotify.LocalPlaylistStore.savePlaylist(lp.title, songs)
+                com.music.raaga.data.spotify.LocalPlaylistStore.savePlaylist(lp.title, songs, existingId = lp.id)
             }
         }
     }
@@ -2827,6 +2827,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val remote = remoteLibrary(browseId)
             val state = when {
                 remote != null -> remoteSongsState(remote)
+                com.music.raaga.data.spotify.LocalPlaylistStore.getPlaylist(browseId) != null -> {
+                    val lp = com.music.raaga.data.spotify.LocalPlaylistStore.getPlaylist(browseId)
+                    val songs = lp?.songs.orEmpty()
+                    if (songs.isEmpty()) UiState.Error(text(R.string.downloaded_playlist_empty))
+                    else UiState.Success(songs)
+                }
                 Downloads.recordIdOf(browseId) != null -> {
                     val songs = downloadedPlaylist(browseId)
                     if (songs.isEmpty()) UiState.Error(text(R.string.downloaded_playlist_empty))
@@ -2834,7 +2840,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 browseId == "local:downloads" -> {
                     val context = getApplication<Application>()
-                    val songs = Downloads.getDownloadedSongs(context)
+                    val songs = LocalMediaRepository.getDownloadedSongs(context)
                     if (songs.isEmpty()) UiState.Error("No downloaded tracks")
                     else UiState.Success(songs)
                 }
@@ -2938,13 +2944,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val remote = remoteLibrary(browseId)
             val state: UiState<List<Song>> = when {
                 remote != null -> remoteSongsState(remote)
+                com.music.raaga.data.spotify.LocalPlaylistStore.getPlaylist(browseId) != null -> {
+                    val lp = com.music.raaga.data.spotify.LocalPlaylistStore.getPlaylist(browseId)
+                    val songs = lp?.songs.orEmpty()
+                    if (songs.isEmpty()) UiState.Error(text(R.string.downloaded_playlist_empty))
+                    else UiState.Success(songs)
+                }
                 Downloads.recordIdOf(browseId) != null -> {
                     val songs = downloadedPlaylist(browseId)
                     if (songs.isEmpty()) UiState.Error(text(R.string.downloaded_playlist_empty))
                     else UiState.Success(songs)
                 }
                 browseId == "local:downloads" -> {
-                    val songs = Downloads.getDownloadedSongs(context)
+                    val songs = LocalMediaRepository.getDownloadedSongs(context)
                     if (songs.isEmpty()) UiState.Error("No downloaded tracks")
                     else UiState.Success(songs)
                 }
@@ -3088,13 +3100,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 remote != null -> runCatching {
                     remote.songs().ifEmpty { error(text(remote.emptyRes)) }
                 }
+                com.music.raaga.data.spotify.LocalPlaylistStore.getPlaylist(browseId) != null -> runCatching {
+                    com.music.raaga.data.spotify.LocalPlaylistStore.getPlaylist(browseId)?.songs
+                        ?.takeIf { it.isNotEmpty() }
+                        ?: error(text(R.string.downloaded_playlist_empty))
+                }
                 Downloads.recordIdOf(browseId) != null -> runCatching {
                     downloadedPlaylist(browseId).ifEmpty {
                         error(text(R.string.downloaded_playlist_empty))
                     }
                 }
                 browseId == "local:downloads" -> runCatching {
-                    Downloads.getDownloadedSongs(context)
+                    LocalMediaRepository.getDownloadedSongs(context)
                         .ifEmpty { error("No downloaded tracks") }
                 }
                 browseId == "local:all" -> runCatching {
