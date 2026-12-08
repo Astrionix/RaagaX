@@ -68,6 +68,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import com.music.raaga.R
 import com.music.raaga.data.LibrarySongAggregator
+import com.music.raaga.data.LocalMediaRepository
 import com.music.raaga.data.YtMusicRepository
 import com.music.raaga.data.model.HomeShelf
 import com.music.raaga.data.model.ShelfItem
@@ -111,6 +112,8 @@ fun LibraryHub(
     val pinnedPlaylistIds by AppSettings.pinnedPlaylists.collectAsStateWithLifecycle()
     val savedCategories by AppSettings.libraryCategories.collectAsStateWithLifecycle()
     val hiddenCategories by AppSettings.hiddenLibraryCategories.collectAsStateWithLifecycle()
+    val offlineSongs by LibrarySongAggregator.offlineSongs.collectAsStateWithLifecycle()
+    val localMusicFolderUri by AppSettings.localMusicFolderUri.collectAsStateWithLifecycle()
 
     // Recently Added Section (Dynamic Albums & Singles smart collection, 8-10 slots)
     val recentTracks by LibrarySongAggregator.recentlyAddedTracks.collectAsState()
@@ -337,10 +340,21 @@ fun LibraryHub(
                 // Normal Categories Rows
                 item(key = "categories_normal_list") {
                     Column(modifier = Modifier.fillMaxWidth()) {
-                        LibraryCategory.entries.filter { it.id !in hiddenCategories }.forEach { category ->
+                        val orderedCategories = remember(savedCategories, hiddenCategories) {
+                            val fromOrder = savedCategories.mapNotNull { LibraryCategory.fromId(it) }
+                            val remaining = LibraryCategory.entries.filter { it !in fromOrder }
+                            (fromOrder + remaining).filter { it.id !in hiddenCategories }
+                        }
+                        orderedCategories.forEach { category ->
+                            val badge = when (category) {
+                                LibraryCategory.DOWNLOADED -> offlineSongs.size.takeIf { it > 0 }?.toString()
+                                LibraryCategory.LOCAL_MUSIC -> LocalMediaRepository.selectedFolderLabel(localMusicFolderUri)
+                                else -> null
+                            }
                             LibraryCategoryRow(
                                 icon = category.icon,
                                 title = stringResource(category.titleRes),
+                                trailingBadge = badge,
                                 onClick = { onNavigateCategory(category) },
                             )
                         }
