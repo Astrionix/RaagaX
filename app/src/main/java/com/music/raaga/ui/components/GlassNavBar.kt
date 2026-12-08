@@ -64,6 +64,7 @@ import com.music.raaga.ui.components.floatingtabbar.FloatingTabBarDefaults
 import com.music.raaga.ui.components.floatingtabbar.FloatingTabBarScrollConnection
 import com.music.raaga.ui.haptics.Haptic
 import com.music.raaga.ui.haptics.rememberHaptics
+import com.music.raaga.ui.player.PlayerDock
 import com.music.raaga.ui.player.PlayerPlayPauseGlyph
 import com.music.raaga.ui.player.rememberPlayerPlayPauseMotion
 import com.music.raaga.ui.player.rememberPlayerSkipMotion
@@ -103,8 +104,14 @@ fun GlassNavBar(
     /** @see com.music.raaga.data.listentogether.ListenTogether.State.controlsLocked */
     controlsLocked: Boolean = false,
     onBlockedControl: () -> Unit = {},
+    /** Where the player's artwork lands when it closes into this bar. */
+    dock: PlayerDock? = null,
+    /** Dragging the bar's player up into the full player. */
+    pull: MiniPlayerPull? = null,
     animationsActive: Boolean = true,
     modifier: Modifier = Modifier,
+    /** Called when the user taps the currently active tab (scroll-to-top). */
+    onActiveTabTap: () -> Unit = {},
     autoMixArtwork: (@Composable (String?, Modifier) -> Unit)? = null,
 ) {
     // Held for the same reason [tabs] is. The glass factory below closes over
@@ -122,6 +129,7 @@ fun GlassNavBar(
     // Held through a state that is always current instead, which also keeps the
     // handler out of the key.
     val currentOnTabSelected by rememberUpdatedState(onTabSelected)
+    val currentOnActiveTabTap by rememberUpdatedState(onActiveTabTap)
 
     // Search is the odd one out in the iOS 26 layout: a circle of its own beside
     // the pill rather than a quarter of it. It is the last tab in Raaga's
@@ -156,6 +164,8 @@ fun GlassNavBar(
                     onExpand = onExpand,
                     controlsLocked = controlsLocked,
                     onBlockedControl = onBlockedControl,
+                    dock = dock,
+                    pull = pull,
                     modifier = accessoryModifier.then(glassSurface()),
                     autoMixArtwork = autoMixArtwork,
                 )
@@ -176,6 +186,8 @@ fun GlassNavBar(
                     onExpand = onExpand,
                     controlsLocked = controlsLocked,
                     onBlockedControl = onBlockedControl,
+                    dock = dock,
+                    pull = pull,
                     modifier = accessoryModifier.fillMaxWidth().then(glassSurface()),
                     autoMixArtwork = autoMixArtwork,
                 )
@@ -228,7 +240,11 @@ fun GlassNavBar(
             val isSelected = index == selectedIndex
             val tint = if (isSelected) selectedColor else unselectedColor
             val onClick = {
-                if (!isSelected) haptics.play(Haptic.Select)
+                if (isSelected) {
+                    currentOnActiveTabTap()
+                } else {
+                    haptics.play(Haptic.Select)
+                }
                 currentOnTabSelected(index)
             }
             val icon = @Composable {
