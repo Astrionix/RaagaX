@@ -166,7 +166,7 @@
     <string name="spatial_audio_subtitle">Mở rộng âm trường stereo cho cảm giác đắm chìm hơn</string>
     <string name="spatial_audio_atmos_subtitle">Tạm dừng ở bản nhạc này — Dolby Atmos vốn đã có âm thanh không gian</string>
     <string name="animated_cover_cellular">Phát ảnh bìa động qua dữ liệu di động</string>
-    <string name="replay">Replay</string>
+    <string name="replay">Wrapped</string>
     <string name="replay_subtitle">Bài hát, nghệ sĩ, album và thể loại hàng đầu của bạn</string>
     <string name="work_out_genres">Phân tích thể loại</string>
     <string name="export_data">Xuất dữ liệu</string>
@@ -544,7 +544,7 @@
         <item quantity="other">%1$d phút</item>
     </plurals>
     <string name="biggest_day_note">Ngày bạn nghe nhiều nhất là %1$s với %2$s thời gian nghe.</string>
-    <string name="close_replay">Đóng Replay</string>
+    <string name="close_replay">Đóng Wrapped</string>
     <string name="couldnt_draw_picture">Không thể tạo hình ảnh</string>
     <string name="default_replay_holder">Người nghe Raaga</string>
     <string name="different_albums">Album khác nhau</string>
@@ -563,7 +563,7 @@
     <string name="minutes_listened">Số phút đã nghe</string>
     <string name="minutes_short">%1$d phút</string>
     <string name="not_enough_listening">Chưa có đủ dữ liệu nghe nhạc</string>
-    <string name="not_enough_this_month">Hãy nghe thêm vài bài hát trong tháng này để mở khóa Replay của bạn.</string>
+    <string name="not_enough_this_month">Hãy nghe thêm vài bài hát trong tháng này để mở khóa Wrapped của bạn.</string>
     <string name="pinned">Đã ghim</string>
     <string name="replay_across"> trên </string>
     <string name="replay_album_end"> đã thu hút sự chú ý của bạn.</string>
@@ -572,7 +572,7 @@
     <string name="replay_artist_end"> liên tục quay trở lại.</string>
     <string name="replay_artist_focus">Một nghệ sĩ</string>
     <string name="replay_artist_start">Suốt cả tháng, </string>
-    <string name="replay_empty_description">Hãy nghe thêm một chút và Raaga sẽ biến lịch sử nghe của bạn thành bản tóm tắt Replay.</string>
+    <string name="replay_empty_description">Hãy nghe thêm một chút và Raaga sẽ biến lịch sử nghe của bạn thành bản tóm tắt Wrapped.</string>
     <string name="replay_genre_end"> đã định hình gu âm nhạc của bạn.</string>
     <string name="replay_genre_focus">Thể loại của bạn</string>
     <string name="replay_genre_start">Cùng nhau, </string>
@@ -592,8 +592,8 @@
     <string name="replay_songs_start">Tổng cộng, </string>
     <string name="replay_summary_start">Gu âm nhạc của bạn mang phong cách </string>
     <string name="saved">Đã lưu</string>
-    <string name="share_my_replay">Chia sẻ Replay của tôi</string>
-    <string name="share_your_replay">Chia sẻ Replay của bạn</string>
+    <string name="share_my_replay">Chia sẻ Wrapped của tôi</string>
+    <string name="share_your_replay">Chia sẻ Wrapped của bạn</string>
     <string name="tap_share_for_picture">Nhấn Chia sẻ để tạo hình ảnh</string>
     <string name="top_album">Album hàng đầu</string>
     <string name="top_artist">Nghệ sĩ hàng đầu</string>
@@ -602,7 +602,7 @@
     <string name="when_you_listen_most">Thời điểm bạn nghe nhiều nhất</string>
     <string name="your_biggest_day">Ngày nghe nhiều nhất: %1$s</string>
     <string name="your_listening_experience">Trải nghiệm nghe nhạc của bạn</string>
-    <string name="your_replay">Raaga Replay của bạn</string>
+    <string name="your_replay">Raaga Wrapped của bạn</string>
     <plurals name="replay_artist_count">
         <item quantity="other">%1$s nghệ sĩ</item>
     </plurals>
@@ -686,7 +686,7 @@
     <string name="song_cache_large_subtitle">Lưu tối đa %1$s âm thanh đã tải trên ổ đĩa. Tùy chọn này có thể chiếm dung lượng đáng kể trong bộ nhớ trống của bạn.</string>
     <string name="song_cache_limit_subtitle">Lưu trữ âm thanh đã tải trên đĩa để tua nhanh và phát lại tức thì</string>
     <string name="replay_genres_enabled_subtitle">Hỏi MusicBrainz về thể loại của nghệ sĩ. Chỉ tên nghệ sĩ được gửi đi.</string>
-    <string name="replay_genres_disabled_subtitle">Biểu đồ thể loại Replay sẽ ẩn khi tắt tùy chọn này</string>
+    <string name="replay_genres_disabled_subtitle">Biểu đồ thể loại Wrapped sẽ ẩn khi tắt tùy chọn này</string>
     <string name="swipe_plays_next">Vuốt bài hát để phát tiếp theo</string>
     <string name="swipe_adds_to_queue">Khi tắt, vuốt sẽ thêm bài hát vào cuối hàng đợi</string>
     <string name="import_backup_warning">Thao tác này sẽ thay thế cài đặt và lịch sử nghe trên thiết bị bằng nội dung của tệp sao lưu. Hãy xuất dữ liệu hiện tại trước nếu bạn muốn giữ lại.</string>
@@ -702,7 +702,7 @@
         <item quantity="other">%1$d tháng nghe nhạc</item>
     </plurals>
     <string name="no_local_albums">Chưa có mục nào ở đây thuộc về một album hoặc danh sách phát. Tải xuống toàn bộ album hoặc danh sách phát và nội dung sẽ xuất hiện ở đây.</string>
-    <string name="play_your_replay">Phát Replay của bạn</string>
+    <string name="play_your_replay">Phát Wrapped của bạn</string>
     <string name="counted_on_device_with_raaga">Được thống kê trên thiết bị này bằng Raaga</string>
     <string name="this_month">Tháng này</string>
     <string name="this_year">Năm nay</string>
@@ -1235,7 +1235,7 @@
     <string name="automix_mini_art_transition_subtitle">Hiển thị hiệu ứng chuyển ảnh bìa trên trình phát mini khi dùng AutoMix.</string>
     <string name="show_best_part">Nút Đoạn hay nhất</string>
     <string name="show_best_part_subtitle">Nút trên ảnh bìa để nhảy tới đoạn được nghe lại nhiều nhất của bài hát</string>
-    <string name="replay_year_open">Mở Replay %1$s của bạn</string>
+    <string name="replay_year_open">Mở Wrapped %1$s của bạn</string>
     <string name="replay_year_building">Đang tổng hợp năm của bạn…</string>
     <string name="replay_year_opener_start">Năm</string>
     <string name="replay_year_opener_end">của bạn trên Raaga</string>
@@ -1311,4 +1311,39 @@
     <string name="lastfm_continue_in_browser">Tiếp tục đến Last.fm</string>
     <string name="lastfm_open_again">Mở lại Last.fm</string>
     <string name="lastfm_sign_in_expired">Phiên đăng nhập đã hết hạn. Nhấn Tiếp tục đến Last.fm để thử lại.</string>
+    <string name="wrapped_hero_title">Your %1$s Wrapped</string>
+    <string name="wrapped_hero_subtitle">Dive into your listening story.</string>
+    <string name="wrapped_hero_cta">Let\'s go</string>
+    <string name="wrapped_continue_title">Continue your Wrapped</string>
+    <string name="wrapped_swipe_up">Swipe up for more</string>
+    <string name="wrapped_next">Next</string>
+    <string name="wrapped_share_story">Share this story</string>
+    <string name="wrapped_add_to_library">Add to Your Library</string>
+    <string name="wrapped_added_to_library">Added to Your Library</string>
+    <string name="wrapped_top_20">TOP\n20</string>
+    <string name="wrapped_top_20_title">Your Top %1$d</string>
+    <string name="wrapped_see_top_20">Top %1$d</string>
+    <string name="wrapped_tap_to_play">Tap to change tracks</string>
+    <string name="wrapped_pack_headline">Your\nTop %1$d\nArtists</string>
+    <string name="wrapped_pack_label">TRADING CARD PACK</string>
+    <string name="wrapped_pack_open_hint">Tap or swipe to rip open</string>
+    <string name="wrapped_card_top_artist_tab">%1$s TOP ARTIST</string>
+    <string name="wrapped_card_tap_to_flip">Tap to flip</string>
+    <string name="wrapped_card_swipe_next">Swipe card for next</string>
+    <string name="wrapped_card_share_of_year">SHARE</string>
+    <string name="wrapped_card_tracks_played">TRACKS PLAYED</string>
+    <string name="wrapped_card_days_or_time">TIME LISTENED</string>
+    <string name="wrapped_card_plays_count">TOTAL PLAYS</string>
+    <string name="wrapped_card_top_song">TOP SONG</string>
+    <string name="wrapped_playlist_title">Your Top\nSongs</string>
+    <string name="wrapped_playlist_tagline">All your favourite songs in one playlist</string>
+    <string name="wrapped_playlist_name">Your Top Songs %1$s</string>
+    <string name="wrapped_year_in_music">Your Year in Music</string>
+    <string name="wrapped_start_over">Start over</string>
+    <string name="wrapped_brand_footer">RAAGA WRAPPED</string>
+    <string name="wrapped_ordinal_1">1ST</string>
+    <string name="wrapped_ordinal_2">2ND</string>
+    <string name="wrapped_ordinal_3">3RD</string>
+    <string name="wrapped_ordinal_4">4TH</string>
+    <string name="wrapped_ordinal_5">5TH</string>
 </resources>
