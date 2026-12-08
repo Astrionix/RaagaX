@@ -316,6 +316,8 @@ private fun GlassNowPlaying(
     onExpand: () -> Unit,
     controlsLocked: Boolean,
     onBlockedControl: () -> Unit,
+    dock: PlayerDock?,
+    pull: MiniPlayerPull?,
     modifier: Modifier = Modifier,
     autoMixArtwork: (@Composable (String?, Modifier) -> Unit)? = null,
 ) {
@@ -356,8 +358,14 @@ private fun GlassNowPlaying(
         // couple of dp above the pill's centre line. Expanded the Box wraps its
         // content, so centring is a no-op there.
         contentAlignment = Alignment.Center,
+        // The gestures and the tap belong to the whole glass surface, not the
+        // row centred in it. Inline, that row is shorter than the pill it sits
+        // in, and a pull started in the strip above or below it went nowhere —
+        // on a bar only 48dp tall to begin with.
         modifier = Modifier
-            .miniPlayerTrackSwipe(
+            // Outside the press scale, which it lifts along with everything else.
+            .miniPlayerGestures(
+                pull = pull,
                 onNext = {
                     haptics.play(Haptic.SkipNext)
                     onNext()
@@ -394,6 +402,9 @@ private fun GlassNowPlaying(
             Box(
                 modifier = Modifier
                     .size(width = ACCESSORY_ART_SIZE, height = ACCESSORY_ART_SIZE)
+                    // Whichever of the two densities is on screen is the one
+                    // the player flies to: only one is composed at rest.
+                    .playerDockArt(dock, ACCESSORY_ART_CORNER)
                     .clip(RoundedCornerShape(ACCESSORY_ART_CORNER))
                     .background(MaterialTheme.colorScheme.surfaceVariant),
             ) {
@@ -401,17 +412,18 @@ private fun GlassNowPlaying(
             }
             Spacer(Modifier.width(if (isInline) 8.dp else 9.dp))
             Column(Modifier.weight(1f)) {
+                val secondary = contentColor.copy(alpha = 0.7f)
                 ExplicitSongTitle(
                     song = song,
                     style = titleStyle,
                     color = contentColor,
+                    badgeColor = secondary,
+                    fadeOverflow = true,
                 )
-                Text(
+                FadingLine(
                     text = song.artist,
                     style = artistStyle,
-                    color = contentColor.copy(alpha = 0.7f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    color = secondary,
                 )
             }
             if (isLoading) {
