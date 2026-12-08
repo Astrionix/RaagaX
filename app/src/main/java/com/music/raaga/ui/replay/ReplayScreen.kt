@@ -279,7 +279,7 @@ private fun Heading(state: ReplayState, onPeriodChange: (ReplayPeriod) -> Unit, 
     val context = LocalContext.current
     val textColor = if (dark) Color.White else Color.Black
     Column(Modifier.padding(horizontal = PAGE_GUTTER + 10.dp)) {
-        Spacer(Modifier.height(48.dp))
+        Spacer(Modifier.height(12.dp))
         Text(
             text = stringResource(R.string.replay),
             style = MaterialTheme.typography.displayLarge,
@@ -337,80 +337,42 @@ private fun PeriodPicker(
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
-                .clip(RoundedCornerShape(13.dp))
-                .background(textColor.copy(alpha = 0.08f))
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(textColor.copy(alpha = 0.10f))
                 .padding(3.dp),
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            val weekBg by animateColorAsState(
-                if (isWeek) textColor.copy(alpha = 0.92f) else Color.Transparent,
-                tween(160),
-                label = "periodWeekChip"
+            PeriodTab(
+                label = stringResource(R.string.replay_week_tab),
+                active = isWeek,
+                dark = dark,
+                modifier = Modifier.weight(1f),
+                onClick = { onSelect(ReplayPeriod.THIS_WEEK) },
             )
-            Text(
-                text = "Week",
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.W700,
-                color = if (isWeek) if (dark) Color.Black else Color.White else textColor.copy(alpha = 0.75f),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(weekBg)
-                    .clickable { onSelect(ReplayPeriod.THIS_WEEK) }
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
+            PeriodTab(
+                label = currentYear.toString(),
+                active = isYear,
+                dark = dark,
+                modifier = Modifier.weight(1f),
+                onClick = { onSelect(ReplayPeriod.THIS_YEAR) },
             )
-
-            val yearBg by animateColorAsState(
-                if (isYear) textColor.copy(alpha = 0.92f) else Color.Transparent,
-                tween(160),
-                label = "periodYearChip"
+            PeriodTab(
+                label = stringResource(R.string.this_month),
+                active = isMonthly,
+                dark = dark,
+                modifier = Modifier.weight(1f),
+                onClick = {
+                    val target = availableMonths.lastOrNull() ?: YearMonth.now()
+                    onSelect(ReplayPeriod.MONTH(target))
+                },
             )
-            Text(
-                text = currentYear.toString(),
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.W700,
-                color = if (isYear) if (dark) Color.Black else Color.White else textColor.copy(alpha = 0.75f),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(yearBg)
-                    .clickable { onSelect(ReplayPeriod.THIS_YEAR) }
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-            )
-
-            val monthlyBg by animateColorAsState(
-                if (isMonthly) textColor.copy(alpha = 0.92f) else Color.Transparent,
-                tween(160),
-                label = "periodMonthlyChip"
-            )
-            Text(
-                text = stringResource(R.string.this_month),
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.W700,
-                color = if (isMonthly) if (dark) Color.Black else Color.White else textColor.copy(alpha = 0.75f),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(monthlyBg)
-                    .clickable {
-                        val target = availableMonths.lastOrNull() ?: YearMonth.now()
-                        onSelect(ReplayPeriod.MONTH(target))
-                    }
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-            )
-
-            val allTimeBg by animateColorAsState(
-                if (isAllTime) textColor.copy(alpha = 0.92f) else Color.Transparent,
-                tween(160),
-                label = "periodAllTimeChip"
-            )
-            Text(
-                text = context.getString(R.string.all_time),
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.W700,
-                color = if (isAllTime) if (dark) Color.Black else Color.White else textColor.copy(alpha = 0.75f),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(allTimeBg)
-                    .clickable { onSelect(ReplayPeriod.ALL_TIME) }
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
+            PeriodTab(
+                label = stringResource(R.string.all_time),
+                active = isAllTime,
+                dark = dark,
+                modifier = Modifier.weight(1f),
+                onClick = { onSelect(ReplayPeriod.ALL_TIME) },
             )
         }
 
@@ -486,6 +448,36 @@ private fun PeriodPicker(
             }
         }
     }
+}
+
+@Composable
+private fun PeriodTab(
+    label: String,
+    active: Boolean,
+    dark: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val textColor = if (dark) Color.White else Color.Black
+    val background by animateColorAsState(
+        targetValue = if (active) textColor.copy(alpha = 0.92f) else Color.Transparent,
+        animationSpec = tween(160),
+        label = "periodTab",
+    )
+    Text(
+        text = label,
+        style = MaterialTheme.typography.labelMedium,
+        fontWeight = FontWeight.W700,
+        color = if (active) if (dark) Color.Black else Color.White else textColor.copy(alpha = 0.75f),
+        textAlign = TextAlign.Center,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(background)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 8.dp),
+    )
 }
 
 // ── The cards ───────────────────────────────────────────────────────────────
