@@ -642,8 +642,14 @@ object DownloadStore {
      */
     private fun freeSpacePath(context: Context): String =
         if (AppSettings.exportDownloads.value) {
+            val customPath = AppSettings.downloadFolderUri.value
+                .takeIf { it.isNotBlank() }
+                ?.let { LocalMediaRepository.selectedFolderDiskPath(it) }
+                ?.let(::File)
+                ?.takeIf { it.exists() }
+                ?.path
             @Suppress("DEPRECATION")
-            Environment.getExternalStorageDirectory().path
+            customPath ?: Environment.getExternalStorageDirectory().path
         } else {
             context.filesDir.path
         }
@@ -672,6 +678,22 @@ object DownloadStore {
                 return
             }
 
+            customDownloadTreeUri()?.let { treeUri ->
+                safFind(context, treeUri, fileName)?.let { oldUri ->
+                    delete(context, oldUri)
+                }
+                val docUri = safCreateDocument(context, treeUri, mimeType, fileName)
+                context.contentResolver.openOutputStream(docUri, "w")?.use { it.write(bytes) }
+                LocalMediaRepository.selectedFolderDiskPath(treeUri.toString())?.let { folderPath ->
+                    val destFile = File(folderPath, fileName)
+                    if (destFile.exists()) {
+                        MediaScannerConnection.scanFile(context, arrayOf(destFile.absolutePath), arrayOf(mimeType), null)
+                    }
+                }
+                return
+            }
+
+            @Suppress("DEPRECATION")
             val musicFolder = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), FOLDER)
             if (!musicFolder.exists()) musicFolder.mkdirs()
             val destFile = File(musicFolder, fileName)
