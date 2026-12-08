@@ -461,20 +461,47 @@ object LocalMediaRepository {
     /** Human-readable path for the folder setting without exposing provider internals. */
     fun selectedFolderLabel(treeUri: String): String? = selectedFolder(treeUri)?.label
 
+    /** Resolves an on-disk folder path for stat/display when the tree URI maps to local storage. */
+    fun selectedFolderDiskPath(treeUri: String): String? = selectedFolder(treeUri)?.rawAbsolutePath
+
     internal fun isInSelectedFolder(path: String?, treeUri: String): Boolean {
         if (treeUri.isBlank()) return true
-        val folder = selectedFolder(treeUri) ?: return false
-        val candidate = path?.normalizedPath() ?: return false
-        return candidate == folder.absolutePath || candidate.startsWith("${folder.absolutePath}/")
+        return isInFolder(path, selectedFolder(treeUri))
     }
 
-    private data class SelectedFolder(val absolutePath: String, val label: String)
+    private fun isInFolder(path: String?, folder: SelectedFolder?, relativePath: String? = null): Boolean {
+        if (folder == null) return false
+        val candidate = path?.normalizedPath()
+        if (candidate != null && (candidate == folder.absolutePath || candidate.startsWith("${folder.absolutePath}/"))) {
+            return true
+        }
+        val relNorm = relativePath?.normalizedPath()
+        val folderRel = folder.relativePath.normalizedPath()
+        if (!relNorm.isNullOrBlank() && folderRel.isNotBlank()) {
+            return relNorm == folderRel || relNorm.startsWith("$folderRel/")
+        }
+        return false
+    }
+
+    private data class SelectedFolder(
+        val absolutePath: String,
+        val rawAbsolutePath: String,
+        val relativePath: String,
+        val label: String,
+    )
 
     private fun selectedFolder(treeUri: String): SelectedFolder? = runCatching {
-        val documentId = DocumentsContract.getTreeDocumentId(Uri.parse(treeUri))
+        if (treeUri.isBlank()) return@runCatching null
+        val documentId = extractTreeDocumentId(treeUri) ?: return@runCatching null
         if (documentId.startsWith("raw:")) {
-            val path = documentId.removePrefix("raw:").normalizedPath()
-            return@runCatching SelectedFolder(path, path.substringAfterLast('/'))
+            val raw = documentId.removePrefix("raw:")
+            val path = raw.normalizedPath()
+            return@runCatching SelectedFolder(
+                absolutePath = path,
+                rawAbsolutePath = raw,
+                relativePath = "",
+                label = raw.trimEnd('/').substringAfterLast('/'),
+            )
         }
         val volume = documentId.substringBefore(':')
         val relative = documentId.substringAfter(':', "").trim('/')
@@ -483,14 +510,32 @@ object LocalMediaRepository {
         } else {
             "/storage/$volume"
         }
+        val rawAbsolute = listOf(volumeRoot, relative).filter { it.isNotBlank() }.joinToString("/")
         SelectedFolder(
-            absolutePath = listOf(volumeRoot, relative).filter { it.isNotBlank() }.joinToString("/").normalizedPath(),
+            absolutePath = rawAbsolute.normalizedPath(),
+            rawAbsolutePath = rawAbsolute,
+            relativePath = relative,
             label = relative.ifBlank { volume },
         )
     }.getOrNull()
 
+    private fun extractTreeDocumentId(treeUri: String): String? {
+        runCatching { DocumentsContract.getTreeDocumentId(Uri.parse(treeUri)) }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?.let { return it }
+        val encoded = treeUri.substringAfter("/tree/", "")
+            .substringBefore('/')
+            .substringBefore('?')
+            .takeIf { it.isNotBlank() }
+            ?: return null
+        return runCatching { java.net.URLDecoder.decode(encoded, "UTF-8") }.getOrNull()
+    }
+
     private fun String.normalizedPath(): String =
-        replace('\\', '/').trimEnd('/').lowercase(Locale.ROOT)
+        replace('\\', '/').trim('/').let { trimmed ->
+            if (startsWith('/')) "/$trimmed" else trimmed
+        }.lowercase(Locale.ROOT)
 
     /**
      * MediaStore's `IS_MUSIC` flag is advisory and often includes notification
