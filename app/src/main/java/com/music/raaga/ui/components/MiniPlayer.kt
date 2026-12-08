@@ -526,7 +526,12 @@ internal fun MiniPlayerArtwork(song: Song, autoMixArtwork: (@Composable (String?
 }
 
 /**
- * Next button glyph with Apple Music-style skip motion.
+ * The full player's skip-forward glyph, at the mini player's scale.
+ *
+ * Sized against the play glyph beside it the way the full player sizes it
+ * against its own play button — about half as wide again and two thirds as
+ * tall — and squashed by the same 0.85, so the two players' next buttons
+ * read as one glyph at two sizes. Shared with the glass bar's docked player.
  */
 @Composable
 internal fun MiniPlayerNextGlyph(tint: Color, motion: PlayerSkipMotion) {
@@ -535,7 +540,9 @@ internal fun MiniPlayerNextGlyph(tint: Color, motion: PlayerSkipMotion) {
         contentDescription = stringResource(R.string.widget_next),
         tint = tint,
         modifier = Modifier
-            .size(GLYPH_SIZE)
+            .size(NEXT_GLYPH_SIZE)
             .graphicsLayer { scaleY = 0.85f },
     )
 }
+
+private val NEXT_GLYPH_SIZE = 25.dp
