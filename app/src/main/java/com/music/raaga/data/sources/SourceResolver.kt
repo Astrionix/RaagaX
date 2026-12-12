@@ -11,7 +11,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Turns a queued track into an openable stream, using whichever source can
@@ -294,6 +296,60 @@ object SourceResolver {
             "warmed: '${target.title}' from ${source.displayName} at ${stream.format.summary}",
         )
         return stream
+    }
+
+    /**
+     * The sources Direct Source Stream plays from: enabled, inside the connection's ceiling,
+     * and ranked above YouTube — in rank order.
+     */
+    fun directSources(): List<MusicSource> {
+        val active = SourceRegistry.activeForPlayback()
+        val youtube = active.firstOrNull { it.kind == SourceKind.YOUTUBE } ?: return emptyList()
+        return rankedAbove(youtube.configId, active)
+    }
+
+    /**
+     * The higher-ranked copy of a YouTube-queued track, for Direct Source Stream — or null when
+     * none of [directSources] has it.
+     */
+    suspend fun directStream(
+        target: TrackMatcher.Target,
+        rejects: suspend (SourceStream) -> Boolean = { false },
+    ): DirectAnswer {
+        if (target.title.isBlank() || target.isVideo) return DirectAnswer(null, errored = false)
+        val sources = directSources()
+        if (sources.isEmpty()) return DirectAnswer(null, errored = false)
+        val failures = SourceFailures()
+        val request = requestForNow()
+        var everyoneAnswered = false
+        val found = coroutineScope {
+            val running = sources.map { source ->
+                async(failures) {
+                    matchAndStream(
+                        source,
+                        target,
+                        request,
+                        strictLength = target.durationSec != null,
+                        requireSharedArtist = target.artist.isNotBlank(),
+                    )?.takeUnless { rejects(it) }?.let { source to it }
+                }
+            }
+            try {
+                withTimeoutOrNull(DIRECT_BUDGET_MS) {
+                    running.firstNotNullOfOrNull { it.await() }.also { everyoneAnswered = it == null }
+                } ?: running.firstNotNullOfOrNull { if (it.isCompleted && !it.isCancelled) it.await() else null }
+            } finally {
+                running.forEach { it.cancel() }
+            }
+        }
+        val errored = failures.any || (found == null && !everyoneAnswered)
+        val (source, stream) = found ?: return DirectAnswer(null, errored = errored)
+        TrackLog.d(
+            TAG,
+            "direct: '${target.title}' from ${source.displayName} at ${stream.format.summary}" +
+                if (stream.belowRequest) " (below request)" else "",
+        )
+        return DirectAnswer(stream, errored = failures.any)
     }
 
     /**
@@ -768,7 +824,7 @@ object SourceResolver {
         waitForAll: Boolean = false,
         strictLength: Boolean = false,
         requireSharedArtist: Boolean = false,
-        accept: (MusicSource, SourceStream) -> Boolean = { _, _ -> true },
+        accept: suspend (MusicSource, SourceStream) -> Boolean = { _, _ -> true },
     ): Pair<MusicSource, SourceStream>? = coroutineScope {
         val running: MutableList<Deferred<Pair<MusicSource, SourceStream?>>> = sources
             .map { source ->
@@ -904,6 +960,7 @@ object SourceResolver {
             if (matches.isEmpty()) continue
             return streamBest(source, matches, target, request)
         }
+        TrackLog.d(TAG, "${source.displayName} has no match for '${target.title}' by '${target.artist}'")
         return null
     }
 
@@ -1099,8 +1156,23 @@ object SourceResolver {
         throw e
     } catch (e: Exception) {
         TrackLog.w(TAG, "${source.displayName} failed: ${e.javaClass.simpleName}: ${e.message}")
+        currentCoroutineContext()[SourceFailures]?.any = true
         null
     }
+
+    /**
+     * Marks a search that a source failed rather than answered cleanly empty, so Direct Source
+     * Stream does not treat a transient outage as a miss.
+     */
+    class SourceFailures : kotlin.coroutines.AbstractCoroutineContextElement(SourceFailures) {
+        companion object Key : kotlin.coroutines.CoroutineContext.Key<SourceFailures>
+
+        @kotlin.concurrent.Volatile
+        var any = false
+    }
+
+    /** [directStream]'s answer: the stream, or null with whether any source errored on the way. */
+    data class DirectAnswer(val stream: SourceStream?, val errored: Boolean)
 
     /**
      * How many answers per query are worth weighing.
@@ -1133,6 +1205,9 @@ object SourceResolver {
      * rounding a runtime differently and nothing else.
      */
     private const val UPGRADE_DRIFT_SEC = 2
+
+    /** How long a direct lookup waits on higher-ranked sources; inside the service's 15s wait. */
+    private const val DIRECT_BUDGET_MS = 12_000L
 
     /**
      * How close two runtimes have to be to be the same cut of a song.
