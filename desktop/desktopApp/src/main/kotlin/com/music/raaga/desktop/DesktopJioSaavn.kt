@@ -139,7 +139,10 @@ internal object DesktopJioSaavn {
     suspend fun matches(song: Song): List<Song> {
         if (song.title.isBlank() || song.isVideo) return emptyList()
         for (query in DesktopTrackMatcher.queries(song)) {
-            val candidates = search(query, 25).getOrDefault(emptyList())
+            val outcome = search(query, 25)
+            val err = outcome.exceptionOrNull()
+            if (err != null && err !is kotlinx.coroutines.CancellationException) noteSourceFailure()
+            val candidates = outcome.getOrDefault(emptyList())
                 .mapNotNull { (it as? SearchResult.Track)?.song }
             DesktopTrackMatcher.ranked(candidates, song).ifEmpty { null }?.let { return it }
         }
@@ -223,4 +226,14 @@ internal object DesktopMusicSources {
     fun hasYouTubeOriginal(song: Song): Boolean = DesktopSourceRegistry.hasYouTubeOriginal(song)
 
     fun mayServeFromAddon(song: Song): Boolean = DesktopSourceRegistry.mayServeFromAddon(song)
+
+    fun directActive(): Boolean = DesktopSourceRegistry.directActive()
+
+    fun warmMatches(song: Song, quality: String?) = DesktopSourceRegistry.warmMatches(song, quality)
+
+    suspend fun searchAddons(query: String): List<Song> = DesktopSourceRegistry.searchAddons(query)
+
+    fun hasAddonSearch(): Boolean = DesktopSourceRegistry.hasAddonSearch()
+
+    fun setDirectSourceStream(enabled: Boolean) = DesktopSourceRegistry.setDirectSourceStream(enabled)
 }
