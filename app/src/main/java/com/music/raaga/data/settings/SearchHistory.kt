@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import com.music.raaga.data.model.SearchHistoryEntity
 
@@ -34,6 +35,10 @@ object SearchHistory {
     /** Most recent first. */
     val recent: StateFlow<List<SearchHistoryEntity>> = _recent.asStateFlow()
 
+    private val addonSerializer = ListSerializer(String.serializer())
+    private val _recentAddon = MutableStateFlow<List<String>>(emptyList())
+    val recentAddon: StateFlow<List<String>> = _recentAddon.asStateFlow()
+
     fun init(context: Context) {
         prefs = context.getSharedPreferences("raaga_settings", Context.MODE_PRIVATE)
         reload()
@@ -50,6 +55,9 @@ object SearchHistory {
         if (!this::prefs.isInitialized) return
         _recent.value = runCatching {
             json.decodeFromString(serializer, prefs.getString(KEY_HISTORY, null) ?: "[]")
+        }.getOrDefault(emptyList())
+        _recentAddon.value = runCatching {
+            json.decodeFromString(addonSerializer, prefs.getString(KEY_ADDON_HISTORY, null) ?: "[]")
         }.getOrDefault(emptyList())
     }
 
@@ -68,10 +76,26 @@ object SearchHistory {
 
     fun clear() = save(emptyList())
 
+    fun recordAddonQuery(query: String) {
+        val q = query.trim()
+        if (q.isEmpty()) return
+        saveAddon((listOf(q) + _recentAddon.value.filterNot { it.equals(q, ignoreCase = true) }).take(MAX_ENTRIES))
+    }
+
+    fun removeAddonQuery(query: String) = saveAddon(_recentAddon.value.filterNot { it == query })
+
+    fun clearAddonQueries() = saveAddon(emptyList())
+
     private fun save(value: List<SearchHistoryEntity>) {
         _recent.value = value
         prefs.edit().putString(KEY_HISTORY, json.encodeToString(serializer, value)).apply()
     }
 
+    private fun saveAddon(value: List<String>) {
+        _recentAddon.value = value
+        prefs.edit().putString(KEY_ADDON_HISTORY, json.encodeToString(addonSerializer, value)).apply()
+    }
+
     private const val KEY_HISTORY = "search_history"
+    private const val KEY_ADDON_HISTORY = "addon_search_queries"
 }
