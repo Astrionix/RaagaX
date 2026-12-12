@@ -368,6 +368,9 @@ internal object DesktopSourceRegistry {
         if (higher.isEmpty() || youtube == null) {
             return@runCatching DesktopLiveResolution(resolve(song, quality, excludedSourceId).getOrThrow())
         }
+        if (directActive() && !song.isVideo) {
+            return@runCatching resolveDirect(song, quality, higher, youtube)
+        }
 
         // Both legs are parented to the registry's own scope rather than the caller's.
         DesktopTrackLog.log(
@@ -412,8 +415,136 @@ internal object DesktopSourceRegistry {
         if (pending != null) {
             DesktopTrackLog.log("'${song.title}' started on YouTube while the other sources keep looking")
         }
-        DesktopLiveResolution(youtubeStream, pending)
+        // Whichever of [higher] answers first here is the fastest, not the best — JioSaavn's lossy
+        // 320 routinely beats a lossless Tidal/Qobuz call that still has a license to negotiate. As
+        // in the race above, winning is not the same as being the best copy: chase a better one
+        // behind it instead of settling for the first.
+        val chased = pending?.let { raw ->
+            scope.async { raw.await()?.let { betterThan(it, higher, song, quality)?.await() ?: it } }
+        }
+        DesktopLiveResolution(youtubeStream, chased)
     }
+
+    /**
+     * Whether Direct Source Stream is on, not inside a Listen Together party, and has at least one
+     * source above YouTube to play from.
+     */
+    fun directActive(): Boolean =
+        _directSourceStream.value &&
+            !DesktopListenTogether.state.value.inParty &&
+            directSources(null).isNotEmpty()
+
+    /** The sources Direct Source Stream plays from: enabled, inside the ceiling, ranked above YouTube. */
+    private fun directSources(quality: String?): List<SourceAdapter> =
+        playbackAdapters(quality).takeWhile { it.config.kind != DesktopSourceKind.YOUTUBE }
+
+    /**
+     * Direct Source Stream's resolve: the sources above YouTube first and alone, YouTube only when
+     * none answers within [DIRECT_LOOKUP_TIMEOUT_MS].
+     */
+    private suspend fun resolveDirect(
+        song: Song,
+        quality: String?,
+        higher: List<SourceAdapter>,
+        youtube: SourceAdapter,
+    ): DesktopLiveResolution {
+        val above = directSources(quality).map { it.config.id }.toSet()
+        val direct = higher.filter { it.config.id in above }.ifEmpty { higher }
+        val missedAt = synchronized(directMisses) { directMisses[song.videoId] }
+        if (missedAt != null && System.currentTimeMillis() - missedAt < DIRECT_MISS_KEPT_MS) {
+            DesktopTrackLog.log("direct: no source had '${song.title}' recently; playing it from YouTube")
+            return DesktopLiveResolution(
+                youtube.resolve(song, quality).getOrNull() ?: error("No enabled music source could play this track"),
+            )
+        }
+        DesktopTrackLog.log(
+            "direct: asking ${direct.joinToString { it.descriptor.name }} for '${song.title}' before YouTube",
+        )
+        val failures = DesktopSourceFailures()
+        val running = direct.map { source ->
+            scope.async(failures) { openBest(source, song, quality)?.takeUnless { cutShort(it, song) } }
+        }
+        val lookup = scope.async(failures) {
+            try {
+                running.firstNotNullOfOrNull { it.await() }.also { found ->
+                    if (found == null && !failures.any) {
+                        synchronized(directMisses) { directMisses[song.videoId] = System.currentTimeMillis() }
+                    }
+                }
+            } finally {
+                running.forEach { it.cancel() }
+            }
+        }
+        val found = withTimeoutOrNull(DIRECT_LOOKUP_TIMEOUT_MS) { lookup.await() }
+        if (found != null) {
+            DesktopTrackLog.log("direct: '${song.title}' from ${sourceNameFor(found)} at ${found.format.summary.ifBlank { "an unstated format" }}")
+            return DesktopLiveResolution(found)
+        }
+        val still = lookup.takeIf { it.isActive }
+        val partial = if (still != null) {
+            running.firstNotNullOfOrNull { if (it.isCompleted && !it.isCancelled) it.await() else null }
+        } else {
+            null
+        }
+        if (partial != null) {
+            DesktopTrackLog.log(
+                "direct: '${song.title}' from ${sourceNameFor(partial)} for now; a higher-ranked source is still looking",
+            )
+            return DesktopLiveResolution(partial, scope.async { still?.await()?.takeIf { it.url != partial.url } })
+        }
+        DesktopTrackLog.log(
+            if (still != null) {
+                "no source answered for '${song.title}' within ${DIRECT_LOOKUP_TIMEOUT_MS / 1000}s; starting it on YouTube and still looking"
+            } else {
+                "no source served '${song.title}' directly; playing it from YouTube"
+            },
+        )
+        val stream = youtube.resolve(song, quality).getOrNull()
+            ?: still?.await()
+            ?: error("No enabled music source could play this track")
+        return DesktopLiveResolution(stream, still)
+    }
+
+    private val directMisses = object : LinkedHashMap<String, Long>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?) = size > DIRECT_MISSES_KEPT
+    }
+
+    private suspend fun cutShort(stream: DesktopStream, song: Song): Boolean {
+        val expectedSec = song.durationText.durationSeconds().toInt().takeIf { it > 0 } ?: return false
+        if (stream.transport != null || !stream.url.startsWith("http") ||
+            stream.url.substringBefore('?').let { it.endsWith(".mpd") || it.endsWith(".m3u8") }
+        ) {
+            return false
+        }
+        val bytes = com.music.raaga.data.sources.StreamLengthProbe.bytesOf(stream.url, stream.headers) ?: return false
+        if (!com.music.raaga.data.sources.StreamLengthProbe.tooShort(bytes, stream.format.isLossless, stream.format.kbps, expectedSec)) {
+            return false
+        }
+        DesktopTrackLog.log("'${song.title}': ${bytes / 1024}kB can't hold ${expectedSec}s — a preview; looking further")
+        return true
+    }
+
+    suspend fun searchAddons(query: String): List<Song> = coroutineScope {
+        val sources = playbackAdapters(null).filter { it is AddonAdapter || it is LosslessAdapter }
+        val perSource = sources.map { source ->
+            async {
+                withTimeoutOrNull(ADDON_SEARCH_TIMEOUT_MS) {
+                    runCatching {
+                        when (source) {
+                            is AddonAdapter -> DesktopAddonSource.search(source.config, query, ADDON_SEARCH_LIMIT)
+                                .getOrDefault(emptyList()).mapNotNull { (it as? SearchResult.Track)?.song }
+                            else -> DesktopLossless.search(source.config.kind, query, ADDON_SEARCH_LIMIT)
+                        }
+                    }.getOrDefault(emptyList())
+                } ?: emptyList()
+            }
+        }.map { it.await() }
+        buildList {
+            for (i in 0 until (perSource.maxOfOrNull { it.size } ?: 0)) perSource.forEach { rows -> rows.getOrNull(i)?.let(::add) }
+        }
+    }
+
+    fun hasAddonSearch(): Boolean = playbackAdapters(null).any { it is AddonAdapter || it is LosslessAdapter }
 
     /**
      * A patient second look for a copy that beats the one now playing, or null when nothing could.
@@ -424,7 +555,7 @@ internal object DesktopSourceRegistry {
         song: Song,
         quality: String?,
     ): Deferred<DesktopStream?>? {
-        if (playing.format.isLossless) return null
+        if (playing.format.isLossless || playing.format.isDolbyAtmos) return null
         val winnerRank = configs().firstOrNull { it.id == playing.sourceId }?.kind?.rank
             ?: DesktopSourceKind.YOUTUBE.rank
         val better = candidates.filter { it.config.kind.rank < winnerRank }
@@ -435,14 +566,39 @@ internal object DesktopSourceRegistry {
         )
         // The registry's own scope, like both legs of the race above: this outlives the call that
         // started it by design.
-        return scope.async { withTimeoutOrNull(UPGRADE_TIMEOUT_MS) { firstSubstitute(better, song, quality) } }
+        return scope.async {
+            withTimeoutOrNull(UPGRADE_TIMEOUT_MS) {
+                firstSubstitute(better, song, quality) { worthSwapping(it.format, playing.format) }
+            }
+        }
     }
+
+    @Volatile
+    private var warmed: Pair<String, Map<String, Deferred<List<Song>>>>? = null
+
+    fun warmMatches(song: Song, quality: String?) {
+        if (song.isVideo || song.title.isBlank() || directActive()) return
+        val sources = playbackAdapters(quality).filter { it.config.kind != DesktopSourceKind.YOUTUBE }
+        if (sources.any { it.owns(song) }) return
+        warmed?.second?.values?.forEach { it.cancel() }
+        warmed = song.videoId to sources.associate { source ->
+            source.config.id to scope.async { runCatching { source.matches(song) }.getOrDefault(emptyList()) }
+        }
+        DesktopTrackLog.log("searching ahead for '${song.title}' on ${sources.joinToString { it.descriptor.name }}")
+    }
+
+    private suspend fun matchesFor(source: SourceAdapter, song: Song): List<Song> =
+        warmed?.takeIf { it.first == song.videoId }?.second?.get(source.config.id)
+            ?.takeUnless { it.isCancelled }
+            ?.await()
+            ?: source.matches(song)
 
     /** The first usable stream from any of [sources], each asked in parallel. */
     private suspend fun firstSubstitute(
         sources: List<SourceAdapter>,
         song: Song,
         quality: String?,
+        accept: suspend (DesktopStream) -> Boolean = { true },
     ): DesktopStream? = coroutineScope {
         val running = sources
             .map { source ->
@@ -455,7 +611,7 @@ internal object DesktopSourceRegistry {
                     running.forEach { candidate -> candidate.onAwait { candidate } }
                 }
                 running -= done
-                done.await()?.let { return@coroutineScope it }
+                done.await()?.let { if (accept(it)) return@coroutineScope it }
             }
             null
         } finally {
@@ -485,6 +641,7 @@ internal object DesktopSourceRegistry {
         // This is an explicit second look. Empty catalogue answers and failed/expired stream URLs
         // from the first pass must not make the retry a cache hit.
         DesktopAddonSource.clearCompletedTrackCalls()
+        if (warmed?.first == song.videoId) warmed = null
         val playingRank = configs().firstOrNull { it.id == playing?.sourceId }?.kind?.rank
             ?: DesktopSourceKind.YOUTUBE.rank
         val better = playbackAdapters(quality).filter {
@@ -495,7 +652,9 @@ internal object DesktopSourceRegistry {
             "asking ${better.joinToString { it.descriptor.name }} again for a better copy of " +
                 "'${song.title}'",
         )
-        return withTimeoutOrNull(UPGRADE_TIMEOUT_MS) { firstSubstitute(better, song, quality) }
+        return withTimeoutOrNull(UPGRADE_TIMEOUT_MS) {
+            firstSubstitute(better, song, quality) { worthSwapping(it.format, playing?.format) }
+        }
     }
 
     /** Whether a stream a source handed back can actually be played here. */
@@ -510,7 +669,7 @@ internal object DesktopSourceRegistry {
         song: Song,
         quality: String?,
     ): DesktopStream? {
-        val matches = source.matches(song)
+        val matches = matchesFor(source, song)
         if (matches.isEmpty()) {
             // A leg cancelled by a sibling winning the race has not missed anything.
             if (currentCoroutineContext().isActive) {
@@ -521,7 +680,9 @@ internal object DesktopSourceRegistry {
         val wantsLossless = ceiling(quality) == DesktopAudioQuality.LOSSLESS
         var settleFor: DesktopStream? = null
         for (match in preferred(matches, song, wantsLossless).take(STREAM_ATTEMPTS)) {
-            val stream = source.resolve(match, quality).getOrNull() ?: continue
+            val stream = source.resolve(match, quality)
+                .onFailure { if (it !is kotlinx.coroutines.CancellationException) noteSourceFailure() }
+                .getOrNull() ?: continue
             if (!playableHere(source, stream)) continue
             val served = stream.format
             if (!wantsLossless || served.isLossless || served.isDolbyAtmos) {
@@ -595,6 +756,11 @@ internal object DesktopSourceRegistry {
 
     /** How long the live path waits on the sources before starting on whatever YouTube has. */
     private const val SUBSTITUTE_TIMEOUT_MS = 20_000L
+    private const val DIRECT_LOOKUP_TIMEOUT_MS = 15_000L
+    private const val DIRECT_MISS_KEPT_MS = 30 * 60_000L
+    private const val DIRECT_MISSES_KEPT = 256
+    private const val ADDON_SEARCH_TIMEOUT_MS = 12_000L
+    private const val ADDON_SEARCH_LIMIT = 20
 
     /**
      * The patient second look's budget. Longer than the race's, because nobody is waiting on the
