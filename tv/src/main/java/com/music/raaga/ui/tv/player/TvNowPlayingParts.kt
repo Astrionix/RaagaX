@@ -1,6 +1,7 @@
 package com.music.raaga.ui.tv.player
 
 import android.view.KeyEvent
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
@@ -35,7 +36,10 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.Waves
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -70,7 +74,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -85,12 +91,14 @@ import com.music.raaga.data.canvas.CanvasRepository
 import com.music.raaga.data.lyrics.LyricLine
 import com.music.raaga.data.model.Song
 import com.music.raaga.data.settings.AppSettings
+import com.music.raaga.playback.Karaoke
 import com.music.raaga.playback.PlaybackPosition
 import androidx.compose.ui.res.painterResource
 import com.music.raaga.R
 import com.music.raaga.ui.icons.RaagaIcons
 import com.music.raaga.ui.player.ArtworkMeshBackdrop
 import com.music.raaga.ui.player.CanvasArtworkPlayer
+import com.music.raaga.ui.player.LyricsVersions
 import com.music.raaga.ui.player.SyncedLyricsPanel
 import com.music.raaga.ui.player.rememberArtworkMesh
 import com.music.raaga.ui.tv.components.TvActivityIndicator
@@ -166,6 +174,8 @@ internal fun TvNowPlayingStage(
     controlsVisible: Boolean,
     onSeek: (Long) -> Unit,
     modifier: Modifier = Modifier,
+    /** A translation or romanization under each line — see [com.music.raaga.ui.player.rememberLyricsVersions]. */
+    subLines: List<LyricLine>? = null,
 ) {
     // While the transport is up the lyrics fade out above it rather than run under it.
     val underControls by animateFloatAsState(if (controlsVisible) 1f else 0f, tween(320), label = "lyricsFade")
@@ -289,6 +299,7 @@ internal fun TvNowPlayingStage(
                         looking = lyricsLoading,
                         isPlaying = isPlaying,
                         onSeekToLine = onSeek,
+                        subLines = subLines,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -325,6 +336,8 @@ internal fun TvTransport(
     isLiked: Boolean,
     lyricsAvailable: Boolean,
     lyricsOn: Boolean,
+    /** Romanize and translate, as on the phone's lyrics page. */
+    lyricVersions: LyricsVersions,
     upNextOpen: Boolean,
     scrubberFocus: FocusRequester,
     onScrub: (Long) -> Unit,
@@ -337,6 +350,14 @@ internal fun TvTransport(
     upNext: @Composable () -> Unit,
 ) {
     val showStats by AppSettings.showNerdStats.collectAsState()
+    val reverbOn by AppSettings.reverbEnabled.collectAsState()
+    val karaokeOn by Karaoke.enabled.collectAsState()
+    val karaokeMono by Karaoke.unavailable.collectAsState()
+    val context = LocalContext.current
+    val monoMessage = stringResource(R.string.karaoke_mono)
+    LaunchedEffect(karaokeMono) {
+        if (karaokeMono) Toast.makeText(context, monoMessage, Toast.LENGTH_SHORT).show()
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -374,11 +395,49 @@ internal fun TvTransport(
                     enabled = lyricsAvailable,
                     onClick = onToggleLyrics,
                 )
+                // The phone's lyric buttons, beside the lyrics they are for and
+                // only while those are up: romanize, translate, then karaoke.
+                if (lyricsOn) {
+                    TvTransportButton(
+                        icon = Icons.Rounded.Language,
+                        contentDescription = stringResource(
+                            if (lyricVersions.showingRomanization) R.string.show_original_lyrics
+                            else R.string.romanize_lyrics,
+                        ),
+                        active = lyricVersions.showingRomanization || lyricVersions.romanizing,
+                        enabled = !lyricVersions.romanizationPointless,
+                        onClick = lyricVersions.toggleRomanization,
+                    )
+                    TvTransportButton(
+                        icon = Icons.Rounded.Translate,
+                        contentDescription = stringResource(
+                            if (lyricVersions.showingTranslation) R.string.show_original_lyrics
+                            else R.string.translate_lyrics,
+                        ),
+                        active = lyricVersions.showingTranslation || lyricVersions.translating,
+                        enabled = !lyricVersions.translationPointless,
+                        onClick = lyricVersions.toggleTranslation,
+                    )
+                    TvTransportButton(
+                        icon = RaagaIcons.KaraokeMic,
+                        contentDescription = stringResource(
+                            if (karaokeOn) R.string.restore_vocals else R.string.sing_along,
+                        ),
+                        active = karaokeOn && !karaokeMono,
+                        onClick = { Karaoke.setEnabled(!karaokeOn) },
+                    )
+                }
                 TvTransportButton(
                     icon = RaagaIcons.Queue,
                     contentDescription = "Up Next",
                     active = upNextOpen,
                     onClick = onToggleUpNext,
+                )
+                TvTransportButton(
+                    icon = Icons.Rounded.Waves,
+                    contentDescription = if (reverbOn) "Reverb On" else "Reverb Off",
+                    active = reverbOn,
+                    onClick = { AppSettings.setReverbEnabled(!reverbOn) },
                 )
                 TvTransportButton(
                     icon = Icons.Rounded.MoreHoriz,
