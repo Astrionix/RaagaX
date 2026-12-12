@@ -41,6 +41,7 @@ import androidx.compose.foundation.gestures.awaitVerticalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.verticalDrag
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -149,6 +150,7 @@ import com.music.raaga.ui.theme.rememberArtworkTopBandLuminance
 import com.music.raaga.ui.theme.topBandScrimAlpha
 import com.music.raaga.ui.LyricsProviderState
 import com.music.raaga.ui.components.optimizedHazeEffect
+import com.music.raaga.ui.components.titleBadges
 import com.music.raaga.ui.haptics.Haptic
 import com.music.raaga.ui.haptics.rememberHaptics
 import com.music.raaga.ui.icons.RaagaIcons
@@ -3307,11 +3309,7 @@ fun NowPlayingScreen(
                                     ),
                                     color = Color.White,
                                     enabled = scrolling,
-                                    leading = if (song.isExplicit == true) {
-                                        { ExplicitBadge(color = artistColor) }
-                                    } else {
-                                        null
-                                    },
+                                    leading = titleBadges(song, artistColor),
                                     onOverflowChange = { titleOverflowing = it },
                                     // Only the tracks YouTube hands us a browse id for
                                     // lead anywhere; the rest stay plain text.
@@ -3447,14 +3445,17 @@ fun NowPlayingScreen(
                                 .align(Alignment.BottomEnd)
                                 .graphicsLayer { alpha = translateFade },
                         ) {
-                            TranslationToggleButton(
-                                state = lyricsTranslation.translationState,
-                                showingTranslation = lyricsTranslation.showingTranslation,
-                                // Not tappable on the way out: a disc at 20%
-                                // opacity is on its way to gone, not a target.
-                                enabled = translateShown && !lyrics.isNullOrEmpty(),
-                                onClick = lyricsTranslation.toggleTranslation,
-                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TranslationToggleButton(
+                                    state = lyricsTranslation.translationState,
+                                    showingTranslation = lyricsTranslation.showingTranslation,
+                                    // Not tappable on the way out: a disc at 20%
+                                    // opacity is on its way to gone, not a target.
+                                    enabled = translateShown && !lyrics.isNullOrEmpty(),
+                                    onClick = lyricsTranslation.toggleTranslation,
+                                )
+                                KaraokeToggleButton(enabled = translateShown && !lyrics.isNullOrEmpty())
+                            }
                         }
                     }
                     // The bar arrives and leaves without a transition of its own:
