@@ -157,6 +157,11 @@ internal class DesktopAudioDecoder : DesktopSampleSource {
         av_dict_set(options, "reconnect_on_network_error", "1", 0)
         av_dict_set(options, "reconnect_delay_max", "5", 0)
         av_dict_set(options, "rw_timeout", "15000000", 0)
+        // A local manifest points out at https:// segments, so FFmpeg refuses the second fetch
+        // unless both schemes stay open.
+        if (transport != null && !url.contains("://")) {
+            av_dict_set(options, "protocol_whitelist", "file,http,https,tcp,tls,crypto,data", 0)
+        }
 
         val opened = if (windowed) windowedContext(url, headers) else AVFormatContext(null)
         // The code matters.
