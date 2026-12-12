@@ -106,27 +106,42 @@ jobs:
           app/build/outputs/apk/**/*.apk
           tv/build/outputs/apk/**/*.apk
 
+    - name: Prepare release asset list
+      id: release_assets
+      if: startsWith(github.ref, 'refs/tags/v')
+      run: |
+        TAG_VER="${GITHUB_REF_NAME#v}"
+        ASSETS="app/build/outputs/apk/prod/release/*arm64-v8a*.apk
+        app/build/outputs/apk/prod/release/*universal*.apk
+        app/build/outputs/apk/dev/debug/*arm64-v8a*.apk
+        app/build/outputs/apk/dev/debug/*universal*.apk"
+        if grep -q "versionName = \"${TAG_VER}\"" tv/build.gradle.kts; then
+          ASSETS="${ASSETS}
+        tv/build/outputs/apk/prod/release/*universal*.apk"
+        else
+          echo "Skipping TV APK for ${GITHUB_REF_NAME} because tv/build.gradle.kts is not at ${TAG_VER}."
+        fi
+        ASSETS=$(printf '%s\n' "$ASSETS" | sed 's/^[[:space:]]*//')
+        {
+          echo "files<<EOF"
+          echo "$ASSETS"
+          echo "EOF"
+        } >> "$GITHUB_OUTPUT"
+
     - name: Create GitHub Release
       if: startsWith(github.ref, 'refs/tags/v')
       uses: softprops/action-gh-release@v2
       with:
-        files: |
-          app/build/outputs/apk/prod/release/*arm64-v8a*.apk
-          app/build/outputs/apk/prod/release/*universal*.apk
-          app/build/outputs/apk/dev/debug/*arm64-v8a*.apk
-          app/build/outputs/apk/dev/debug/*universal*.apk
-          tv/build/outputs/apk/prod/release/*universal*.apk
+        files: ${{ steps.release_assets.outputs.files }}
         name: "Raaga ${{ github.ref_name }}"
         body: |
-          ### Raaga ${{ github.ref_name }} — Audio Pipeline, Recovery & UI Polish
+          ### Raaga ${{ github.ref_name }} — Neural Karaoke, Reverb DSP, Lossless Sources & Spotify Sync
 
           #### What's New & Improved:
-          - **Automatic Startup OTA Update Prompt**: Restored cold-start release checks so Android & TV users automatically see the update prompt and top-bar upgrade icon whenever a new build ships, while refusing mismatched flavor/device APKs.
-          - **Honest Live Audio Pipeline & USB DAC Hardening**: Real-time `NerdStats` and `AudioOutputStatus` DSP telemetry, accurate bit-exactness checks across USB/Bluetooth/Android mixer paths, hardened native USB transport/volume handling, and smoother AutoMix & Crossfade transitions.
-          - **Resilient Background Downloads**: Added WorkManager download recovery (`DownloadRecoveryWorker`), queue drain supervision, storage/orphan reclaim cleanup, and improved offline DASH/HLS reliability.
-          - **Security, Accounts & Scrobbling**: Safe account transition cleanup, clearing pending Last.fm / ListenBrainz retry queues on sign-out, encrypted Listen Together secrets/pseudonyms, redacted logs, and tightened backup/cleartext policies.
-          - **Mobile UI & Layout Refinements**: Equal-height single-line artist stat pills, soft horizontal edge fade on long scrolling Now Playing titles, crisp `Playback` settings alignment, clean `Import & Sources` / `Sources` text layout, and full MiniPlayer clearance across Library screens.
-          - **CI & Android TV Build Fix**: Synced shared Media3 Transformer/Effect and Google Auth dependencies for TV release builds alongside Android 14+ foreground service metadata.
+          - **Neural Karaoke & Vocal Isolation**: Real-time ONNX (`UVR_MDXNET_9482`) stem separation with live vocal and instrumental level sliders.
+          - **Studio Reverb DSP**: Customisable Room Size, Damping, Wet/Dry, and Stereo Width effects across Android playback.
+          - **Lossless Tidal/Qobuz & Direct Source Stream**: Upgraded verification, session expiry reminders, addon quality picker, and hardened stream probing.
+          - **Two-Way Spotify Sync & Personalization**: Account library/playlist/likes sync, cover cropper, Add Songs search/selection, smart song ordering, AI song filter, Lyrics Picks, and Customize Home layout.
 
           ---
 
