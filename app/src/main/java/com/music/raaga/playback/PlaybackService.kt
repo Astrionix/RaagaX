@@ -2897,6 +2897,46 @@ class PlaybackService : MediaLibraryService() {
         // press before that steps to the previous one.
         .setMaxSeekToPreviousPositionMs(BACK_RESTARTS_AFTER_MS)
         .build()
+        .also { built ->
+            karaokeOf[built] = karaoke
+            built.addListener(object : Player.Listener {
+                override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                    bindKaraoke(karaoke, mediaItem)
+                }
+            })
+        }
+
+    /**
+     * Points [karaoke] at the neural vocal of [item] — the stems separate it on
+     * their own thread, from the same bytes this player reads — or at nothing,
+     * leaving the stage on its spectral path.
+     */
+    private fun bindKaraoke(karaoke: KaraokeProcessor, item: MediaItem?) {
+        val uri = item?.localConfiguration?.uri
+        if (uri == null || !(Karaoke.enabled.value || Karaoke.warm.value)) {
+            karaoke.bind(null)
+            return
+        }
+        val local = com.music.raaga.playback.smart.LocalAudioSource.isLocal(uri)
+        val key = if (local) uri.toString() else AudioCache.cacheKeyOf(uri)
+        karaoke.bind(
+            com.music.raaga.playback.karaoke.KaraokeStems.forTrack(key, item.mediaId) {
+                openKaraokeStream(uri, local)
+            },
+        )
+    }
+
+    /** A forward decode of the rendition the player itself is playing; null until it is on disk. */
+    private fun openKaraokeStream(uri: Uri, local: Boolean): com.music.raaga.playback.karaoke.PcmStream? {
+        val source = if (local) {
+            com.music.raaga.playback.smart.LocalAudioSource.open(contentResolver, uri)
+        } else {
+            val key = AudioCache.cacheKeyOf(uri)
+            AudioCache.renditionsOf(uri).firstOrNull { it.key == key }
+                ?.let { AudioCache.renditionDataSource(uri, it) }
+        } ?: return null
+        return com.music.raaga.playback.smart.KaraokePcmStream.open(source)
+    }
 
     /**
      * Moves the session onto the player the crossfade has just started the
@@ -2920,6 +2960,9 @@ class PlaybackService : MediaLibraryService() {
         val heldFilter = activeFilter
         activeFilter = spareFilter
         spareFilter = heldFilter
+        val heldDsp = activeDspChain
+        activeDspChain = spareDspChain
+        spareDspChain = heldDsp
         incoming.addListener(playbackListener)
         incoming.addAnalyticsListener(formatListener)
 
@@ -3078,6 +3121,8 @@ class PlaybackService : MediaLibraryService() {
         reason: Int,
         alreadyAudible: Boolean = false,
     ) {
+        // Karaoke is for one song: the next starts with it off.
+        Karaoke.trackChanged(mediaItem?.mediaId)
         val exoPlayer = player ?: return
         currentAudioInputFormat = null
 
@@ -4830,6 +4875,37 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
+    /**
+     * Direct Source Stream's resolve: higher-ranked sources first and alone, YouTube only when none
+     * answers in time. Nothing races; a YouTube fallback is handed off to [QualityUpgrade].
+     */
+    private suspend fun resolveDirect(videoId: String, target: TrackMatcher.Target): Resolved {
+        val direct = runCatching { DirectSourceGate.lookup(videoId, target) }
+            .onFailure { if (it is CancellationException) throw it }
+            .getOrNull()
+        if (direct != null) return Resolved.Module(direct)
+        val running = DirectSourceGate.stillLooking(videoId)
+        TrackLog.d(
+            "Raaga",
+            if (running != null) {
+                "no source answered for '${target.title}' within " +
+                    "${DirectSourceGate.LOOKUP_TIMEOUT_MS / 1000}s; starting it on YouTube and still looking"
+            } else {
+                "no source served '${target.title}' directly; playing it from YouTube"
+            },
+            about = videoId,
+        )
+        val url = try {
+            StreamResolver.resolve(videoId)
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            // YouTube failed too: wait on an in-flight source lookup if one is still active.
+            return Resolved.Module(running?.await() ?: throw e)
+        }
+        DirectSourceGate.startedOnYouTube(videoId, target)
+        return Resolved.YouTube(url)
+    }
+
     /** What [resolveWithModulePriority] settled on. */
     private sealed interface Resolved {
         data class Module(val stream: SourceStream) : Resolved
@@ -4892,6 +4968,7 @@ class PlaybackService : MediaLibraryService() {
         if (StreamChoice.substitutesRefused(videoId) || ListenTogether.state.value.inParty) {
             return Resolved.YouTube(StreamResolver.resolve(videoId))
         }
+        if (DirectSourceGate.isActive()) return resolveDirect(videoId, target)
         NerdStats.onLosslessRaceStart(videoId)
         // Both legs are parented to the service's scope rather than to the
         // caller, so neither inherits whose track this is — see
@@ -5410,11 +5487,65 @@ class PlaybackService : MediaLibraryService() {
         MediaWidget.refresh(this)
     }
 
+    private var lastSeekAt = 0L
+    private var lastWindowReason: String? = null
+
+    private fun watchDirectWindow() {
+        scope.launch {
+            while (isActive) {
+                driveDirectWindow()
+                delay(DIRECT_WINDOW_STEP_MS)
+            }
+        }
+    }
+
+    /**
+     * Opens the next track in [DirectSourceGate] once the playing track is within its window,
+     * after any seek has settled.
+     */
+    private fun driveDirectWindow() {
+        val exoPlayer = player ?: return
+        DirectSourceGate.onPlaying(
+            buildSet {
+                exoPlayer.currentMediaItem?.mediaId?.let(::add)
+                if (crossfade?.isTransitioning() == true) spare?.currentMediaItem?.mediaId?.let(::add)
+            },
+        )
+        fun why(reason: String) {
+            if (reason != lastWindowReason) TrackLog.d("Raaga", "direct window: $reason")
+            lastWindowReason = reason
+        }
+        if (!DirectSourceGate.isActive()) return why("inactive")
+        if (!exoPlayer.isPlaying) return why("not playing")
+        val current = exoPlayer.currentMediaItem ?: return why("no current item")
+        val nextIndex = exoPlayer.nextMediaItemIndex
+        if (nextIndex == C.INDEX_UNSET) return why("no next item")
+        val next = exoPlayer.getMediaItemAt(nextIndex)
+        val duration = exoPlayer.duration
+        if (duration == C.TIME_UNSET || duration <= 0L) return why("no duration")
+        val boundary = crossfade?.plannedTransitionFor(current.mediaId) ?: duration
+        val speed = exoPlayer.playbackParameters.speed.coerceAtLeast(0.25f)
+        val remaining = ((boundary - exoPlayer.currentPosition) / speed).toLong()
+        if (remaining > DirectSourceGate.WINDOW_MS) return why("waiting for the window")
+        if (remaining > DIRECT_URGENT_MS && SystemClock.elapsedRealtime() - lastSeekAt < DIRECT_SEEK_SETTLE_MS) {
+            return why("settling after seek")
+        }
+        if (!DirectSourceGate.openNext(next.mediaId)) return why("already open for ${next.mediaId}")
+        TrackLog.d("Raaga", "direct window open: ${next.mediaId} with ${remaining}ms to the transition", about = next.mediaId)
+        val song = next.toSong()
+        AudioCache.prefetchQueue(listOf(AudioCache.Upcoming(song.videoId, TrackMatcher.targetOf(song))))
+    }
+
     /**
      * Hands the cache the queue ahead of the one playing: [AudioCache.QUEUE_DEPTH]
      * tracks is more than it does anything with, but it decides that, not this.
      */
     private fun prefetchAround(player: ExoPlayer) {
+        if (DirectSourceGate.isActive()) {
+            driveDirectWindow()
+            if (preferredPrefetchRequest != null) cancelPrefetch()
+            return
+        }
         val nextIndex = player.nextMediaItemIndex
         val upcomingSongs = if (nextIndex != C.INDEX_UNSET) {
             val end = (nextIndex + AudioCache.QUEUE_DEPTH - 1).coerceAtMost(player.mediaItemCount - 1)
@@ -5701,7 +5832,9 @@ class PlaybackService : MediaLibraryService() {
     private fun silenceSkippingRenderers(
         spatial: SpatialAudioProcessor,
         equalizer: EqualizerProcessor,
+        reverb: ReverbProcessor,
         transition: TransitionFilterProcessor,
+        karaoke: KaraokeProcessor,
     ) = object : FfmpegFallbackRenderersFactory(this) {
         init {
             // Do not force PCM_FLOAT onto an OEM speaker mixer merely because
@@ -5782,7 +5915,7 @@ class PlaybackService : MediaLibraryService() {
             // them for the same reason: it belongs to the listener and
             // the whole session, while the transition filter belongs to
             // one handoff and has to have the last word on it.
-            val dspChain = DspChain(spatial, equalizer, transition)
+            val dspChain = DspChain(spatial, equalizer, transition, reverb = reverb, karaoke = karaoke)
             if (activeDspChain == null) {
                 activeDspChain = dspChain
             } else {
@@ -5799,7 +5932,8 @@ class PlaybackService : MediaLibraryService() {
                 // audible one writes telemetry, so the idle player's reset
                 // cannot publish "not exact" over the playing track's verdict.
                 isAudible = { transition === activeFilter },
-            )
+                requiresPcm = ::effectsNeedPcm,
+            ).also { sinkOf[transition] = it }
             return BitPerfectRoutingSink(
                 precision,
                 BitPerfectAudioSink(BitPerfectOutput.forContext(context), idleScheduler = AndroidIdleReleaseScheduler()),
@@ -6038,16 +6172,22 @@ class PlaybackService : MediaLibraryService() {
         configuredFloatOutput = enableFloat
         activeFilter = transitionFilterA
         spareFilter = transitionFilterB
+        activeDspChain = null
+        spareDspChain = null
         val newActive = buildPlayer(
             spatialAudioProcessorA,
             equalizerProcessorA,
+            reverbProcessorA,
             transitionFilterA,
+            karaokeProcessorA,
             ownsSession = true,
         )
         val newSpare = buildPlayer(
             spatialAudioProcessorB,
             equalizerProcessorB,
+            reverbProcessorB,
             transitionFilterB,
+            karaokeProcessorB,
             ownsSession = false,
         )
         player = newActive
@@ -6059,6 +6199,7 @@ class PlaybackService : MediaLibraryService() {
         newActive.repeatMode = repeatMode
         newActive.shuffleModeEnabled = shuffleMode
         applyEqualizer()
+        applyReverb()
         applySpatialAudioEnabled()
         if (items.isNotEmpty()) {
             newActive.setMediaItems(items, index.coerceIn(items.indices), position)
@@ -6134,6 +6275,10 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun observeSettings() {
+        scope.launch {
+            // A lookup that lands after its song was queued, or the filter turned back on.
+            combine(AiSongs.hide, AiSongs.flagged) { _, flagged -> flagged }.collect(::dropAiAutoplay)
+        }
         scope.launch {
             AppSettings.autoMixArtwork.collect {
                 if (autoMixArtworkGeneration?.let { !allowsAnyAutoMixArtwork(it) } == true) {
@@ -6265,6 +6410,62 @@ class PlaybackService : MediaLibraryService() {
                 AppSettings.equalizerBands,
             ) { }.collect { applyEqualizer() }
         }
+        scope.launch {
+            combine(AppSettings.reverbEnabled, AppSettings.reverb) { _, _ -> }
+                .collect { applyReverb() }
+        }
+        scope.launch {
+            Karaoke.enabled.collect { enabled ->
+                karaokeProcessorA.setEnabled(enabled)
+                karaokeProcessorB.setEnabled(enabled)
+            }
+        }
+        scope.launch {
+            Karaoke.level.collect { level ->
+                karaokeProcessorA.setLevel(level)
+                karaokeProcessorB.setLevel(level)
+            }
+        }
+        scope.launch {
+            // Switching on, or the lyrics coming up, binds whatever is playing now;
+            // after that each player rebinds as its track changes.
+            combine(Karaoke.enabled, Karaoke.warm) { enabled, warm -> enabled || warm }
+                .distinctUntilChanged()
+                .collect {
+                    for ((built, karaoke) in karaokeOf.entries.toList()) {
+                        bindKaraoke(karaoke, built.currentMediaItem)
+                    }
+                }
+        }
+        scope.launch {
+            combine(AppSettings.reverbEnabled, AppSettings.equalizerEnabled, Karaoke.enabled) { _, _, _ -> }
+                .collect { decodeIfBitstream() }
+        }
+    }
+
+    /** Aims both reverb tanks (active + spare) at the current setting. */
+    private fun applyReverb() {
+        val enabled = AppSettings.reverbEnabled.value
+        val settings = AppSettings.reverb.value
+        reverbProcessorA.setTarget(enabled, settings)
+        reverbProcessorB.setTarget(enabled, settings)
+    }
+
+    /** Read on the playback thread by [PrecisionAudioSink]: StateFlow values only. */
+    private fun effectsNeedPcm(): Boolean =
+        AppSettings.reverbEnabled.value || AppSettings.equalizerEnabled.value || Karaoke.enabled.value
+
+    /**
+     * An effect was just turned on over a track the audible player is passing through as a
+     * bitstream. Re-selects audio so the renderer decodes PCM and [DspChain] can run.
+     */
+    private fun decodeIfBitstream() {
+        val exo = player ?: return
+        if (!effectsNeedPcm() || sinkOf[activeFilter]?.isBitstream != true) return
+        TrackLog.i("AUDIO_OUT", "an effect needs PCM: re-selecting audio to decode the bitstream", about = exo.currentMediaItem?.mediaId)
+        val params = exo.trackSelectionParameters
+        exo.trackSelectionParameters = params.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true).build()
+        exo.trackSelectionParameters = params
     }
 
     /**
