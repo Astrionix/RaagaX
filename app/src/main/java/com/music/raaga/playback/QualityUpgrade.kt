@@ -286,6 +286,11 @@ object QualityUpgrade {
         // overruled — see [askByHand].
         if (mediaId !in handAsked && uri.getQueryParameter(MARKER) != null) return false
         if (mediaId in asked || mediaId in refused || pending.containsKey(mediaId)) return false
+        if (mediaId !in handAsked && DirectSourceGate.isActive() &&
+            !(StreamChoice.of(mediaId) != null && !StreamChoice.isSubstitute(mediaId))
+        ) {
+            return false
+        }
         // Same widening as [settledForLess]: a track playing off the cache is
         // worth a second look whenever anything outranks YouTube, not only
         // when lossless was asked for.
