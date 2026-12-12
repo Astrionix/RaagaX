@@ -1324,4 +1324,33 @@ class PrecisionAudioSinkTest {
         assertEquals(PcmEncoding.PCM_16BIT, sink.targetOutputEncoding)
         assertEquals(C.ENCODING_PCM_16BIT, fakeDelegate.configuredConfig?.format?.pcmEncoding)
     }
+
+    @Test
+    fun `dolby atmos 12ch pcm uses precision dsp path and bitstream declines when effects active`() {
+        val fakeDelegate = FakeAudioSink()
+        var needPcm = false
+        val sink = PrecisionAudioSink(
+            delegate = fakeDelegate,
+            dspChain = DspChain(),
+            enableFloatOutput = true,
+            requiresPcm = { needPcm },
+        )
+        val atmosPcm = Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_RAW)
+            .setPcmEncoding(C.ENCODING_PCM_16BIT)
+            .setChannelCount(12)
+            .setSampleRate(48000)
+            .build()
+        sink.configure(AudioSink.AudioSinkConfig.Builder(atmosPcm).build())
+        assertTrue("12-channel decoded Atmos should enter Precision DSP", sink.isPrecisionActive)
+
+        val eac3Joc = Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_E_AC3_JOC)
+            .setChannelCount(6)
+            .setSampleRate(48000)
+            .build()
+        assertEquals(AudioSink.SINK_FORMAT_SUPPORTED_DIRECTLY, sink.getFormatSupport(eac3Joc))
+        needPcm = true
+        assertEquals(AudioSink.SINK_FORMAT_UNSUPPORTED, sink.getFormatSupport(eac3Joc))
+    }
 }
