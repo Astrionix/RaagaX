@@ -463,6 +463,7 @@ internal fun BestPartPill(
     }
     // Remembered per track: having been heard is what puts the button away.
     var heard by remember(song.videoId) { mutableStateOf(false) }
+    var settled by remember(song.videoId) { mutableStateOf(false) }
     val at = start
     // Read through derivedStateOf, so the pill recomposes as the playhead
     // crosses the best part, not on every tick of it.
@@ -480,12 +481,18 @@ internal fun BestPartPill(
     // Not while Automix is mixing into the next track: what is ahead then is
     // the next song, not this one's best part.
     val mixing by AppSettings.smartMixInProgress.collectAsStateWithLifecycle()
+    val offered = at != null && ahead && !heard && !mixing
+    LaunchedEffect(at, offered) {
+        if (at == null) return@LaunchedEffect
+        if (offered) delay(BEST_PART_INTRO_MS)
+        settled = true
+    }
 
     val haptics = rememberHaptics()
     val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
     val autoMixHold = rememberAutoMixFrostHold()
     AnimatedVisibility(
-        visible = at != null && ahead && !heard && !mixing,
+        visible = offered && !settled,
         // A fade either way. The room it takes opens and closes around the
         // fade, so the stats over it glide instead of jumping.
         enter = expandVertically(tween(BEST_PART_FADE_MS)) +
@@ -507,6 +514,7 @@ internal fun BestPartPill(
                     val target = at ?: return@clickable
                     haptics.play(Haptic.Tap)
                     heard = true
+                    settled = true
                     onSeek(target)
                 }
                 .semantics { contentDescription = description },
@@ -550,6 +558,7 @@ private const val AHEAD_SLACK_MS = 400L
 private const val HEARD_WINDOW_MS = 20_000L
 
 private const val BEST_PART_FADE_MS = 280
+private const val BEST_PART_INTRO_MS = 3_000L
 
 /** Thinner than the menu's slab, so the glass reads as glass over the artwork. */
 private const val GLASS_SLAB_ALPHA = 0.38f
