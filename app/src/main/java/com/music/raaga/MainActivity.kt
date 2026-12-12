@@ -160,6 +160,15 @@ import com.music.raaga.data.model.Song
 import com.music.raaga.data.model.UiState
 import com.music.raaga.data.model.EntityType
 import com.music.raaga.data.model.SearchHistoryEntity
+import com.music.raaga.data.model.isUnresolvedSpotify
+import com.music.raaga.data.spotify.SPOTIFY_PAGE_PREFIX
+import com.music.raaga.data.spotify.SpotifyAccount
+import com.music.raaga.data.spotify.SpotifyLibrary
+import com.music.raaga.data.spotify.libraryPlaylists
+import com.music.raaga.data.spotify.releaseShareUrl
+import com.music.raaga.ui.addsongs.AddSongsDialog
+import com.music.raaga.ui.asUserPlaylist
+import com.music.raaga.ui.pageId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.music.raaga.data.model.durationMillis
@@ -295,6 +304,8 @@ import com.music.raaga.ui.screens.LibraryGridPage
 import com.music.raaga.ui.screens.LibraryScreen
 import com.music.raaga.ui.screens.MoodGenrePlaylistsScreen
 import com.music.raaga.ui.screens.SearchScreen
+import com.music.raaga.ui.screens.SegmentedControl
+import com.music.raaga.ui.SearchSource
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -352,6 +363,7 @@ class MainActivity : AppCompatActivity() {
         JamInviteLink.consume(intent)
         // Likewise for a link tapped or shared from another app — see [MusicLink].
         MusicLink.consume(intent)
+        com.music.raaga.data.sources.LosslessRenewLink.consume(this, intent)
         if (RecognitionNotificationActions.consume(intent)) {
             RecognitionNotifications.cancel(this)
         }
@@ -466,6 +478,7 @@ class MainActivity : AppCompatActivity() {
         PlayerDeepLink.consume(intent)
         JamInviteLink.consume(intent)
         MusicLink.consume(intent)
+        com.music.raaga.data.sources.LosslessRenewLink.consume(this, intent)
         if (RecognitionNotificationActions.consume(intent)) {
             RecognitionNotifications.cancel(this)
         }
@@ -655,9 +668,11 @@ private fun RaagaApp(
      * question has to be answered by whoever opened the menu.
      */
     var menuFromPlayer by remember { mutableStateOf(false) }
+    var menuFromHistory by remember { mutableStateOf(false) }
     /** Holding a row anywhere but the player — the menu without the player's rows. */
     val openSongMenu: (Song) -> Unit = { song ->
         menuFromPlayer = false
+        menuFromHistory = false
         songActions = song
     }
     // Whether the player's album/artist lookup (below, for the current track)
@@ -672,6 +687,7 @@ private fun RaagaApp(
     // creating the playlist is the whole errand.
     var creatingPlaylist by remember { mutableStateOf(false) }
     var importingSpotifyPlaylist by remember { mutableStateOf(false) }
+    var addingSongsTo by remember { mutableStateOf<String?>(null) }
     // Which album or playlist the collection menu is open on, or null when it
     // is shut. One slot for every surface that can open it — the shelves on
     // three tabs, the search rows, the artist page's carousels, the release
@@ -798,6 +814,9 @@ private fun RaagaApp(
     val lyricsProviderStates by viewModel.lyricsProviderStates.collectAsStateWithLifecycle()
     val searchHistory by viewModel.searchHistory.collectAsStateWithLifecycle()
     val searchSuggestions by viewModel.suggestions.collectAsStateWithLifecycle()
+    val searchSource by viewModel.searchSource.collectAsStateWithLifecycle()
+    val addonResults by viewModel.addonResults.collectAsStateWithLifecycle()
+    val addonHistory by viewModel.addonSearchHistory.collectAsStateWithLifecycle()
     val searchLoadingMore by viewModel.searchLoadingMore.collectAsStateWithLifecycle()
     val searchScrollReset by viewModel.searchScrollReset.collectAsStateWithLifecycle()
     val detailStack by viewModel.detailStack.collectAsStateWithLifecycle()
@@ -829,6 +848,15 @@ private fun RaagaApp(
     val qualityUpgradesInFlight by NerdStats.racingLossless.collectAsStateWithLifecycle()
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
     val playlistsLoading by viewModel.playlistsLoading.collectAsStateWithLifecycle()
+    val spotifyToken by AppSettings.spotifySpdcToken.collectAsStateWithLifecycle()
+    val spotifyConnected = spotifyToken.isNotBlank()
+    val spotifyProfile by SpotifyAccount.profile.collectAsStateWithLifecycle()
+    val spotifyLikes = spotifyConnected && spotifyProfile != null &&
+        AppSettings.spotifyLikeSync.collectAsStateWithLifecycle().value
+    val spotifyPlaylists by SpotifyAccount.playlists.collectAsStateWithLifecycle()
+    val pickerPlaylists = remember(playlists, spotifyPlaylists, spotifyProfile) {
+        playlists + spotifyPlaylists.filter(SpotifyAccount::owns).map { it.asUserPlaylist() }
+    }
 
     // Settings has no tab of its own — it sits on top of whatever tab was
     // selected. A pushed album/artist page (from the player, search, etc.)
@@ -1012,6 +1040,9 @@ private fun RaagaApp(
                 it.localUri,
             )
         }
+    }
+    LaunchedEffect(player.song?.videoId, spotifyLikes) {
+        if (spotifyLikes) player.song?.takeIf { it.localUri == null }?.let { SpotifyAccount.checkLiked(it) }
     }
 
     val homeListState = rememberLazyListState()
@@ -1288,83 +1319,89 @@ private fun RaagaApp(
         }
     }
 
-    val playFrom: (List<Song>, Int, QueueSource) -> Unit = { songs, index, source ->
-        playRequestGeneration++
-        activeRadioSeed = null
-        val remoteDevice = AndroidConnect.manager.activeRemoteDevice.value
-        if (remoteDevice != null) {
-            val selectedSong = songs.getOrNull(index)
-            if (selectedSong != null) {
-                scope.launch {
-                    val connectTrack = ConnectTrack(
-                        videoId = selectedSong.videoId,
-                        title = selectedSong.title,
-                        artist = selectedSong.artist,
-                        thumbnailUrl = selectedSong.thumbnailUrl,
-                        durationText = selectedSong.durationText,
-                        albumName = selectedSong.albumName,
-                    )
-                    val connectQueue = songs.map { s ->
-                        ConnectTrack(
-                            videoId = s.videoId,
-                            title = s.title,
-                            artist = s.artist,
-                            thumbnailUrl = s.thumbnailUrl,
-                            durationText = s.durationText,
-                            albumName = s.albumName,
-                        )
+    val playFrom: (List<Song>, Int, QueueSource) -> Unit = { allSongs, allIndex, source ->
+        if (allSongs.getOrNull(allIndex)?.isUnresolvedSpotify != true) {
+            val songs = allSongs.filterNot { it.isUnresolvedSpotify }
+            val index = songs.indexOf(allSongs.getOrNull(allIndex)).coerceAtLeast(0)
+            if (songs.isNotEmpty()) {
+                playRequestGeneration++
+                activeRadioSeed = null
+                val remoteDevice = AndroidConnect.manager.activeRemoteDevice.value
+                if (remoteDevice != null) {
+                    val selectedSong = songs.getOrNull(index)
+                    if (selectedSong != null) {
+                        scope.launch {
+                            val connectTrack = ConnectTrack(
+                                videoId = selectedSong.videoId,
+                                title = selectedSong.title,
+                                artist = selectedSong.artist,
+                                thumbnailUrl = selectedSong.thumbnailUrl,
+                                durationText = selectedSong.durationText,
+                                albumName = selectedSong.albumName,
+                            )
+                            val connectQueue = songs.map { s ->
+                                ConnectTrack(
+                                    videoId = s.videoId,
+                                    title = s.title,
+                                    artist = s.artist,
+                                    thumbnailUrl = s.thumbnailUrl,
+                                    durationText = s.durationText,
+                                    albumName = s.albumName,
+                                )
+                            }
+                            controller?.pause()
+                            AndroidConnect.manager.transferTo(
+                                target = remoteDevice,
+                                currentTrack = connectTrack,
+                                positionMs = 0L,
+                                isPlaying = true,
+                                queue = connectQueue,
+                            )
+                        }
                     }
-                    controller?.pause()
-                    AndroidConnect.manager.transferTo(
-                        target = remoteDevice,
-                        currentTrack = connectTrack,
-                        positionMs = 0L,
-                        isPlaying = true,
-                        queue = connectQueue,
-                    )
-                }
-            }
-        } else {
-            scope.launch {
-                if (refusedByHost()) return@launch
-                val c = controller ?: return@launch
-                val currentTimeline = player.queue.takeIf { it.size == c.mediaItemCount }
-                    ?: (0 until c.mediaItemCount).map { c.getMediaItemAt(it).toSong() }
-                val currentIndex = c.currentMediaItemIndex
-
-                if (ListenTogether.state.value.inParty) {
-                    val selectedSong = songs.getOrNull(index) ?: return@launch
-                    val party = ListenTogether.state.value
-                    val partyQueue = party.queue.items
-                    val partyIndex = partyQueue.indexOfFirst { it.videoId == party.playback.track?.videoId }
-                    val upcomingPartyTracks = if (partyIndex >= 0) {
-                        partyQueue.drop(partyIndex + 1)
-                    } else {
-                        emptyList()
-                    }
-                    val followingContextSongs = if (songs.size > 1 && index in songs.indices) {
-                        songs.subList(index + 1, songs.size).take(QueueCoordinator.MAX_PARTY_UPCOMING_QUEUE)
-                    } else {
-                        emptyList()
-                    }
-                    val timeline = QueueCoordinator.buildPartyPlaybackQueue(
-                        tappedSong = selectedSong,
-                        source = source,
-                        upcomingPartyTracks = upcomingPartyTracks,
-                        followingContextSongs = followingContextSongs,
-                    )
-                    c.playSongs(timeline, 0)
                 } else {
-                    val result = QueueCoordinator.buildContextQueue(
-                        currentTimeline = currentTimeline,
-                        currentIndex = currentIndex,
-                        newContextSongs = songs,
-                        selectedIndex = index,
-                        contextSource = source,
-                    )
-                    c.playSongs(result.timeline, result.startIndex)
+                    scope.launch {
+                        if (refusedByHost()) return@launch
+                        val c = controller ?: return@launch
+                        val currentTimeline = player.queue.takeIf { it.size == c.mediaItemCount }
+                            ?: (0 until c.mediaItemCount).map { c.getMediaItemAt(it).toSong() }
+                        val currentIndex = c.currentMediaItemIndex
+
+                        if (ListenTogether.state.value.inParty) {
+                            val selectedSong = songs.getOrNull(index) ?: return@launch
+                            val party = ListenTogether.state.value
+                            val partyQueue = party.queue.items
+                            val partyIndex = partyQueue.indexOfFirst { it.videoId == party.playback.track?.videoId }
+                            val upcomingPartyTracks = if (partyIndex >= 0) {
+                                partyQueue.drop(partyIndex + 1)
+                            } else {
+                                emptyList()
+                            }
+                            val followingContextSongs = if (songs.size > 1 && index in songs.indices) {
+                                songs.subList(index + 1, songs.size).take(QueueCoordinator.MAX_PARTY_UPCOMING_QUEUE)
+                            } else {
+                                emptyList()
+                            }
+                            val timeline = QueueCoordinator.buildPartyPlaybackQueue(
+                                tappedSong = selectedSong,
+                                source = source,
+                                upcomingPartyTracks = upcomingPartyTracks,
+                                followingContextSongs = followingContextSongs,
+                            )
+                            c.playSongs(timeline, 0)
+                        } else {
+                            val result = QueueCoordinator.buildContextQueue(
+                                currentTimeline = currentTimeline,
+                                currentIndex = currentIndex,
+                                newContextSongs = songs,
+                                selectedIndex = index,
+                                contextSource = source,
+                            )
+                            c.playSongs(result.timeline, result.startIndex)
+                        }
+                        // Start playback in the mini-player; the user opens the full view by tapping it.
+                    }
                 }
-                // Start playback in the mini-player; the user opens the full view by tapping it.
             }
         }
     }
@@ -2514,6 +2551,7 @@ private fun RaagaApp(
             // ids have been resolved.
             onOpenMenu = {
                 menuFromPlayer = true
+                menuFromHistory = false
                 songActions = song
             },
             onOpenAlbum = { id ->
@@ -2841,7 +2879,11 @@ private fun RaagaApp(
                             onSongClick = { songs, index ->
                                 playFrom(songs, index, QueueSource(historyLabel, PlaybackSourceType.HISTORY))
                             },
-                            onSongLongPress = { songActions = it },
+                            onSongLongPress = { song ->
+                                menuFromPlayer = false
+                                menuFromHistory = true
+                                songActions = song
+                            },
                             onSongSwipe = onSongSwipe,
                             onRetry = viewModel::loadHistory,
                             contentPadding = listPadding,
@@ -2930,6 +2972,9 @@ private fun RaagaApp(
                             onOpenLastfmLogin = { showLastfmLogin = true },
                             onOpenDiscord = { showDiscord = true },
                             contentPadding = listPadding,
+                            spotifyConnected = spotifyToken,
+                            spotifyProfile = spotifyProfile,
+                            onOpenSpotify = { showSpotifyCanvasAuth = true },
                         )
                     } else if (key == "sources") {
                         SourcesScreen(
@@ -3086,6 +3131,9 @@ private fun RaagaApp(
                         }
                         val isEditablePlaylist = page.type == BrowseType.PLAYLIST &&
                             (viewModel.editablePlaylist(page.browseId) != null || page.browseId.startsWith("local:"))
+                        val canAddSongs = isEditablePlaylist &&
+                            page.browseId != SPOTIFY_PAGE_PREFIX + SpotifyLibrary.LIKED_ID &&
+                            !page.browseId.startsWith("local:")
                         DetailScreen(
                             page = page,
                             currentSong = player.song,
