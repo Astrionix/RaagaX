@@ -14,6 +14,7 @@ import com.music.raaga.data.model.PlaylistPrivacy
 import com.music.raaga.data.model.SearchFilter
 import com.music.raaga.data.model.SearchResult
 import com.music.raaga.data.model.Song
+import com.music.raaga.data.spotify.SPOTIFY_PAGE_PREFIX
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -183,7 +184,7 @@ data class DesktopCollection(
 
 internal fun browseTypeOf(browseId: String): BrowseType = when {
     browseId.startsWith("MPREb_") || browseId.startsWith("OLAK5uy_") -> BrowseType.ALBUM
-    browseId.startsWith("VL") -> BrowseType.PLAYLIST
+    browseId.startsWith("VL") || browseId.startsWith("PL") || browseId.startsWith(SPOTIFY_PAGE_PREFIX) -> BrowseType.PLAYLIST
     browseId.startsWith("UC") -> BrowseType.ARTIST
     else -> BrowseType.OTHER
 }
