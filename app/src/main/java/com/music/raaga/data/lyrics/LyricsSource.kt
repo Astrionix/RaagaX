@@ -14,21 +14,16 @@ enum class LyricsSource(
     val detail: String,
     /** Whether it can return per-word timings, or only whole lines. */
     val wordSynced: Boolean,
+    val hidden: Boolean = false,
 ) {
-    // Declaration order is the default priority — [AppSettings.lyricsSourceOrder]
-    // and [AppSettings.lyricsSources] both fall back to [LyricsSource.entries]
-    // verbatim, so this list *is* the out-of-the-box experience. Stored by
-    // name rather than position, so this can be rearranged without disturbing
-    // an order somebody has already chosen for themselves.
-    //
-    // The three Apple hosts lead, because they carry the same catalogue and
-    // that catalogue is the one with the voices in it. [BINI_LYRICS] goes
-    // first of the three: it is the only one that will answer to a recording
-    // rather than to a name, and it is where the ISRC the others use comes
-    // from. [LYRICS_PLUS] has the finest timing of the lot and the least
-    // reliable hosting — behind them rather than in front, so a track does not
-    // wait on a mirror that is down to be told what three other hosts already
-    // had.
+    // [LRC_RED] is ahead of all of them: it is where [BINI_LYRICS] gets its
+    // documents now, so asking it directly is the same Apple timing without
+    // the middleman, and it is the one a dead mirror can't take down with it.
+    LRC_RED(
+        label = "lrc.red",
+        detail = "Apple timings by recording, syllable by syllable",
+        wordSynced = true,
+    ),
     BINI_LYRICS(
         label = "BiniLyrics",
         detail = "The same Apple timings, matched on the recording itself",
@@ -68,6 +63,7 @@ enum class LyricsSource(
         label = "SimpMusic",
         detail = "Matched on the video, so never the wrong edit",
         wordSynced = true,
+        hidden = true,
     ),
     UNISON(
         label = "Unison",
@@ -88,6 +84,7 @@ enum class LyricsSource(
         label = "Megalobiz",
         detail = "Community-made, whole-line LRC",
         wordSynced = false,
+        hidden = true,
     ),
     KUGOU(
         label = "KuGou",
@@ -111,7 +108,7 @@ enum class LyricsSource(
     );
 
     companion object {
-        val offered: List<LyricsSource> = entries
+        val offered: List<LyricsSource> = entries.filterNot { it.hidden }
 
         fun ordered(saved: List<LyricsSource>): List<LyricsSource> {
             val result = saved.filter { it in offered }.distinct().toMutableList()
