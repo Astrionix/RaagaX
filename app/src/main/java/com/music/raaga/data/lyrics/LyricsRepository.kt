@@ -1,12 +1,14 @@
 package com.music.raaga.data.lyrics
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Where the player gets its lyrics.
@@ -99,8 +101,9 @@ object LyricsRepository {
         /** Lets callers turn a cancelled race loser back into "not fetched". */
         onSourceCancelled: ((LyricsSource) -> Unit)? = null,
     ): Result? = coroutineScope {
-        val sequence = order.filter { it in sources } +
-            LyricsSource.entries.filter { it in sources && it !in order }
+        val sequence = (order + LyricsSource.offered)
+            .distinct()
+            .filter { it in sources && !it.hidden }
 
         // Every source but [SimpMusicLyrics] is asked for a name, and
         // YouTube's is not the name anyone catalogued. Cleaned once, here,
@@ -118,6 +121,7 @@ object LyricsRepository {
             null
         }
         val recording = known ?: hit?.isrc?.takeIf { it.isNotBlank() }
+        val documents = SharedDocuments(this)
 
         // Genius is a plain text web scraper. To preserve bandwidth and avoid rate-limiting,
         // it starts lazily and is only contacted if all higher-priority synced sources miss.
@@ -135,6 +139,7 @@ object LyricsRepository {
                         album,
                         recording,
                         hit,
+                        documents::get,
                     )?.let { result(source, it) }
                     onSourceResult?.invoke(source, found)
                     found
@@ -149,24 +154,42 @@ object LyricsRepository {
         }
 
         try {
-            var lineSynced: Result? = null
-            for ((source, job) in racing) {
-                // If we already found a line-synced or better result, skip Genius completely
-                if (lineSynced != null && source == LyricsSource.GENIUS) continue
-
-                val found = runCatching { job.await() }.getOrNull() ?: continue
-                if (found.lines.any { it.isWordSynced }) return@coroutineScope found
-                if (!prioritizeSyllableSync && found.lines.any { it.timeMs > 0 }) {
-                    return@coroutineScope found
-                }
-                if (lineSynced == null) lineSynced = found
-            }
-            lineSynced
+            pick(racing.map { (source, job) -> source to suspend { job.await() } }, prioritizeSyllableSync)
         } finally {
             // Whoever lost the race is no longer worth waiting on, and
             // coroutineScope will not return while they are still running.
             racing.forEach { it.second.cancel() }
+            documents.cancel()
         }
+    }
+
+    /**
+     * The first word-synced result in [racing] order; failing that, the first
+     * line-synced one; failing that, the first plain one. Without
+     * [prioritizeSyllableSync], the first timed result wins outright.
+     *
+     * Plain and line-synced are kept apart: a plain result that happened to
+     * arrive first must not shadow a line-synced one further down the order.
+     */
+    internal suspend fun pick(
+        racing: List<Pair<LyricsSource, suspend () -> Result?>>,
+        prioritizeSyllableSync: Boolean,
+    ): Result? {
+        var lineSynced: Result? = null
+        var plain: Result? = null
+        for ((source, await) in racing) {
+            if ((lineSynced ?: plain) != null && source == LyricsSource.GENIUS) continue
+
+            val found = runCatching { await() }.getOrNull() ?: continue
+            if (found.lines.any { it.isWordSynced }) return found
+            if (found.lines.any { it.timeMs > 0 }) {
+                if (!prioritizeSyllableSync) return found
+                if (lineSynced == null) lineSynced = found
+            } else if (plain == null) {
+                plain = found
+            }
+        }
+        return lineSynced ?: plain
     }
 
     private suspend fun fetch(
@@ -179,14 +202,17 @@ object LyricsRepository {
         isrc: String?,
         /** What [identify] already found, where it ran; saves a second search. */
         hit: BiniLyrics.Hit?,
+        /** Fetches a document once per lookup, however many sources want it. */
+        get: suspend (String) -> String?,
     ): List<LyricLine>? {
         val found = when (source) {
+            LyricsSource.LRC_RED -> LrcRed.lyrics(title, artist, durationMs, isrc, get)
             LyricsSource.BETTER_LYRICS -> BetterLyrics.lyrics(title, artist, durationMs, album)
             LyricsSource.BETTER_LYRICS_PORTATO -> BetterLyrics.portato(title, artist, durationMs, album)
             LyricsSource.LYRICS_PLUS -> LyricsPlus.lyrics(title, artist, durationMs, album, isrc)
             LyricsSource.BINI_LYRICS ->
-                (hit?.let { BiniLyrics.lyricsFor(it) }
-                    ?: BiniLyrics.lyrics(title, artist, durationMs, album, isrc))
+                (hit?.let { BiniLyrics.lyricsFor(it, get) }
+                    ?: BiniLyrics.lyrics(title, artist, durationMs, album, isrc, get))
                     ?.also { remember(videoId, it.isrc) }
                     ?.lines
             LyricsSource.UNISON -> Unison.lyrics(title, artist, durationMs, album)
@@ -270,5 +296,18 @@ object LyricsRepository {
     private fun remember(videoId: String, isrc: String?) {
         if (isrc.isNullOrBlank() || videoId.isEmpty()) return
         isrcs.put(videoId, isrc)
+    }
+
+    /**
+     * Documents fetched during one lookup, by URL, so two sources after the
+     * same file make one request between them.
+     */
+    private class SharedDocuments(private val scope: CoroutineScope) {
+        private val inFlight = ConcurrentHashMap<String, Deferred<String?>>()
+
+        suspend fun get(url: String): String? =
+            inFlight.computeIfAbsent(url) { scope.async(Dispatchers.IO) { lyricsGet(url) } }.await()
+
+        fun cancel() = inFlight.values.forEach { it.cancel() }
     }
 }
