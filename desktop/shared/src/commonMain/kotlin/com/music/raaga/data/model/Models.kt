@@ -402,6 +402,8 @@ data class ShelfItem(
     val thumbnailUrl: String?,
     val videoId: String?,
     val browseId: String?,
+    /** The release's own artist (its menu's "Go to artist"), where a card names one. */
+    val artistId: String? = null,
 )
 
 /** The signed-in Google account, as YouTube Music reports it. */
@@ -448,6 +450,10 @@ data class HomeShelf(
     val subtitle: String = "",
     val moreBrowseId: String? = null,
     val moreParams: String? = null,
+    /** Draw the service's badge on each playlist card (mixed-source or Spotify rows on Home). */
+    val sourceBadges: Boolean = false,
+    /** Customize Home's stable key when it differs from [title]. */
+    val sectionKey: String? = null,
 )
 
 /**
