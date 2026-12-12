@@ -3,6 +3,15 @@ package com.music.raaga.ui.screens
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import coil3.compose.AsyncImage
+import com.music.raaga.auth.clearSpotifyWebSession
+import com.music.raaga.data.spotify.SpotifyProfile
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -15,6 +24,7 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.SwitchAccount
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -46,6 +56,9 @@ fun AccountAndScrobblingScreen(
     onOpenDiscord: () -> Unit,
     contentPadding: PaddingValues,
     modifier: Modifier = Modifier,
+    spotifyConnected: String = "",
+    spotifyProfile: SpotifyProfile? = null,
+    onOpenSpotify: () -> Unit = {},
 ) {
     val lastfmEnabled by AppSettings.lastfmEnabled.collectAsStateWithLifecycle()
     val lastfmUsername by AppSettings.lastfmUsername.collectAsStateWithLifecycle()
@@ -109,6 +122,57 @@ fun AccountAndScrobblingScreen(
 
             SettingsGroup {
                 DestructiveRow(label = stringResource(R.string.sign_out), onClick = onSignOut)
+            }
+        }
+
+        SettingsGroup(
+            header = stringResource(R.string.spotify),
+            footer = stringResource(R.string.spotify_connect_subtitle),
+        ) {
+            SettingsRow(
+                iconPainter = painterResource(R.drawable.ic_spotify_logo),
+                iconContent = spotifyProfile?.imageUrl?.takeIf { spotifyConnected.isNotBlank() }?.let { photo ->
+                    {
+                        AsyncImage(
+                            model = photo,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape),
+                        )
+                    }
+                },
+                title = stringResource(R.string.spotify),
+                subtitle = spotifyProfile?.displayName?.takeIf { spotifyConnected.isNotBlank() } ?: stringResource(
+                    if (spotifyConnected.isNotBlank()) R.string.connected else R.string.tap_to_connect,
+                ),
+                onClick = onOpenSpotify,
+            )
+            if (spotifyConnected.isNotBlank()) {
+                RowDivider()
+                val likeSync by AppSettings.spotifyLikeSync.collectAsStateWithLifecycle()
+                SettingsRow(
+                    icon = Icons.Rounded.Favorite,
+                    title = stringResource(R.string.spotify_like_sync),
+                    subtitle = stringResource(R.string.spotify_like_sync_summary),
+                    trailing = {
+                        Switch(
+                            checked = likeSync,
+                            onCheckedChange = AppSettings::setSpotifyLikeSync,
+                            colors = settingsSwitchColors(),
+                        )
+                    },
+                    onClick = { AppSettings.setSpotifyLikeSync(!likeSync) },
+                )
+                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline)
+                DestructiveRow(
+                    label = stringResource(R.string.spotify_disconnect),
+                    onClick = {
+                        clearSpotifyWebSession()
+                        AppSettings.setSpotifySpdcToken("")
+                    },
+                )
             }
         }
 
