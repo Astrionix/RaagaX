@@ -535,6 +535,39 @@ object InnertubeParser {
     }
 
     /**
+     * The history page's "Remove from history" token for each of its rows, by track.
+     */
+    fun historyRemovalTokens(root: JsonElement): Map<String, List<String>> {
+        val out = LinkedHashMap<String, MutableList<String>>()
+        fun walk(node: JsonElement) {
+            when (node) {
+                is JsonObject -> {
+                    (node["musicResponsiveListItemRenderer"] as? JsonObject)?.let { row ->
+                        val videoId = row.o("playlistItemData").s("videoId")
+                            ?: row.o("overlay").o("musicItemThumbnailOverlayRenderer").o("content")
+                                .o("musicPlayButtonRenderer").o("playNavigationEndpoint")
+                                .o("watchEndpoint").s("videoId")
+                        val feedback = row.o("menu").o("menuRenderer").a("items").orEmpty().mapNotNull { item ->
+                            val service = item.o("menuServiceItemRenderer") ?: return@mapNotNull null
+                            val token = service.o("serviceEndpoint").o("feedbackEndpoint").s("feedbackToken")
+                                ?: return@mapNotNull null
+                            service.o("icon").s("iconType") to token
+                        }
+                        val token = feedback.firstOrNull { it.first == "REMOVE_FROM_HISTORY" }?.second
+                            ?: feedback.singleOrNull()?.second
+                        if (videoId != null && token != null) out.getOrPut(videoId) { mutableListOf() } += token
+                    }
+                    node.values.forEach(::walk)
+                }
+                is JsonArray -> node.forEach(::walk)
+                else -> Unit
+            }
+        }
+        walk(root)
+        return out
+    }
+
+    /**
      * The show a podcast page lists episodes for, off its own header — or null
      * on a page that lists no episodes.
      *
@@ -1537,6 +1570,10 @@ object InnertubeParser {
             thumbnailUrl = thumbnails.best(),
             videoId = videoId,
             browseId = resolvedBrowseId,
+            artistId = renderer.o("menu").o("menuRenderer").a("items")?.firstNotNullOfOrNull {
+                it.o("menuNavigationItemRenderer").o("navigationEndpoint").o("browseEndpoint").s("browseId")
+                    ?.takeIf { id -> id.startsWith("UC") }
+            },
         )
     }
 
