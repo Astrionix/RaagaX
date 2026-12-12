@@ -179,6 +179,9 @@ fun TvApp(
     }
 
     val signedIn by viewModel.signedIn.collectAsState()
+    val spotifyConnected = com.music.raaga.data.settings.AppSettings.spotifySpdcToken.collectAsState().value.isNotBlank()
+    val spotifyPhoto = com.music.raaga.data.spotify.SpotifyAccount.profile.collectAsState().value?.imageUrl
+        ?.takeIf { spotifyConnected }
     LaunchedEffect(signedIn) {
         if (!signedIn) {
             TvSettings.wipeAllPins()
@@ -310,6 +313,9 @@ private fun TvMainShell(
     val returnFocus = remember { mutableListOf<FocusRequester?>() }
 
     val signedIn by viewModel.signedIn.collectAsState()
+    val spotifyConnected = com.music.raaga.data.settings.AppSettings.spotifySpdcToken.collectAsState().value.isNotBlank()
+    val spotifyPhoto = com.music.raaga.data.spotify.SpotifyAccount.profile.collectAsState().value?.imageUrl
+        ?.takeIf { spotifyConnected }
     val activeProfileId by viewModel.activeProfileId.collectAsState()
     LaunchedEffect(signedIn, activeProfileId) {
         if (!signedIn) {
@@ -541,6 +547,9 @@ private fun TvTopBar(
     val activeProfileId by viewModel.activeProfileId.collectAsState()
     val account by viewModel.account.collectAsState()
     val signedIn by viewModel.signedIn.collectAsState()
+    val spotifyConnected = com.music.raaga.data.settings.AppSettings.spotifySpdcToken.collectAsState().value.isNotBlank()
+    val spotifyPhoto = com.music.raaga.data.spotify.SpotifyAccount.profile.collectAsState().value?.imageUrl
+        ?.takeIf { spotifyConnected }
 
     val avatarUrl = remember(googleAccounts, activeAccountId, activeProfileId, account) {
         googleAccounts.firstOrNull { it.accountId == activeAccountId }
@@ -569,7 +578,7 @@ private fun TvTopBar(
                 .aspectRatio(730f / 484f),
         )
         TvAvatarButton(
-            imageUrl = if (signedIn) avatarUrl else null,
+            imageUrl = if (signedIn) avatarUrl ?: spotifyPhoto else spotifyPhoto,
             onClick = onOpenAccount,
             modifier = Modifier.align(Alignment.CenterEnd).then(downToContent),
         )
