@@ -63,6 +63,8 @@ import com.music.raaga.data.model.UiState
 import com.music.raaga.data.settings.AppSettings
 import com.music.raaga.data.settings.LibrarySort
 import com.music.raaga.data.spotify.LocalPlaylistStore
+import com.music.raaga.data.spotify.SPOTIFY_PAGE_PREFIX
+import com.music.raaga.data.spotify.SpotifyAccount
 import com.music.raaga.download.DownloadStore
 import com.music.raaga.download.Downloads
 import com.music.raaga.download.SavedCollection
@@ -208,7 +210,8 @@ fun LibraryScreen(
 
     val context = LocalContext.current
     val localPlaylists by LocalPlaylistStore.playlists.collectAsStateWithLifecycle()
-    val mergedPlaylists = remember(extracted.playlists, localPlaylists) {
+    val spotifyPlaylists by SpotifyAccount.playlists.collectAsStateWithLifecycle()
+    val mergedPlaylists = remember(extracted.playlists, localPlaylists, spotifyPlaylists) {
         val localItems = localPlaylists.map { lp ->
             ShelfItem(
                 title = lp.title,
@@ -218,7 +221,16 @@ fun LibraryScreen(
                 browseId = lp.browseId,
             )
         }
-        (localItems + extracted.playlists).distinctBy { it.browseId ?: it.title }
+        val spotifyItems = spotifyPlaylists.map { sp ->
+            ShelfItem(
+                title = sp.name,
+                subtitle = sp.owner.orEmpty(),
+                thumbnailUrl = sp.imageUrl,
+                videoId = null,
+                browseId = SPOTIFY_PAGE_PREFIX + sp.id,
+            )
+        }
+        (localItems + extracted.playlists + spotifyItems).distinctBy { it.browseId ?: it.title }
     }
     LaunchedEffect(extracted.songs, extracted.playlists, extracted.albums) {
         if (extracted.songs.isNotEmpty() || extracted.playlists.isNotEmpty() || extracted.albums.isNotEmpty()) {
@@ -237,7 +249,7 @@ fun LibraryScreen(
     ) { category ->
         when (category) {
             null -> LibraryHub(
-                playlists = extracted.playlists,
+                playlists = mergedPlaylists,
                 recentlyAddedItems = extracted.recentlyAdded,
                 downloadedPlaylists = downloadedPlaylists,
                 onNavigateCategory = navigateTo,
