@@ -60,8 +60,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,6 +83,7 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Storage
 import com.music.raaga.ui.icons.RaagaIcons
 import coil3.compose.AsyncImage
+import com.music.raaga.data.arrangedForHome
 import com.music.raaga.data.model.CARD_ART_PX
 import com.music.raaga.data.model.HEADER_ART_PX
 import com.music.raaga.data.model.HomeShelf
@@ -88,6 +91,9 @@ import com.music.raaga.data.model.ROW_ART_PX
 import com.music.raaga.data.model.ShelfItem
 import com.music.raaga.data.model.Song
 import com.music.raaga.data.model.UiState
+import com.music.raaga.data.spotify.SpotifyAccount
+import com.music.raaga.data.spotify.SpotifyHomeFeed
+import com.music.raaga.data.spotify.withRaagaSections
 import java.util.Locale
 import com.music.raaga.data.model.artworkAt
 import com.music.raaga.data.settings.LibraryViewType
@@ -100,8 +106,10 @@ import com.music.raaga.ui.components.PullToRefresh
 import com.music.raaga.ui.components.SHELF_CARD_WIDTH
 import com.music.raaga.ui.components.SearchPlayingBars
 import com.music.raaga.ui.components.SignInBanner
+import com.music.raaga.ui.components.SourceBadge
 import com.music.raaga.ui.components.feedMoreSkeleton
 import com.music.raaga.ui.components.feedSkeleton
+import com.music.raaga.ui.components.playlistSourceLogo
 import com.music.raaga.ui.components.recentlyPlayedSkeleton
 import com.music.raaga.ui.components.heroCardWidth
 import com.music.raaga.ui.components.thumbnailBorder
@@ -138,6 +146,8 @@ fun HomeScreen(
     title: String?,
     signedIn: Boolean = true,
     onSignIn: (() -> Unit)? = null,
+    /** The sign-in card's heading in place of "Sign in to YouTube Music": an expired login says so. */
+    signInTitle: String? = null,
     /**
      * Holding a card rather than tapping it. Every card on the feed answers,
      * whichever kind it is: the caller reads the item the same way it does for
@@ -157,8 +167,39 @@ fun HomeScreen(
     leadHero: Boolean = true,
     currentSong: Song? = null,
     isPlaying: Boolean = false,
+    /** Home's dials (the desktop's Speed Dial), drawn above the feed; null for none. */
+    dials: (@Composable () -> Unit)? = null,
+    /** Home's own feed, not Explore's: its sections follow Customize Home, with the Customize pill at its end. */
+    customizable: Boolean = false,
+    /** The library's playlists (YouTube's and this computer's), for Home's Your playlists row; Spotify's are added here. */
+    libraryPlaylists: List<ShelfItem> = emptyList(),
+    /** Opens the Spotify sign-in, for an inactive Spotify row tapped in Customize Home. */
+    onSpotifySignIn: () -> Unit = {},
 ) {
     val recentsViewType by AppUi.host.homeRecentsViewType.collectAsStateWithLifecycle()
+    val sectionOrder by AppUi.host.homeSectionOrder.collectAsStateWithLifecycle()
+    val hiddenSections by AppUi.host.homeHiddenSections.collectAsStateWithLifecycle()
+    var customizing by remember { mutableStateOf(false) }
+    // Raaga's own rows join the feed: the account's playlists, Spotify's charts, and Spotify's Home when signed in.
+    val spotifyPlaylists by SpotifyAccount.playlists.collectAsStateWithLifecycle()
+    val spotifyConnected by SpotifyAccount.connected.collectAsStateWithLifecycle()
+    val spotifyCharts by SpotifyHomeFeed.charts.collectAsStateWithLifecycle()
+    val spotifyHome by SpotifyHomeFeed.sections.collectAsStateWithLifecycle()
+    if (customizable) LaunchedEffect(spotifyConnected) { SpotifyHomeFeed.refresh(spotifyConnected) }
+    val yourPlaylistsTitle = stringResource(Res.string.home_your_playlists)
+    val chartsTitle = stringResource(Res.string.home_spotify_charts)
+    val fullFeed = (state as? UiState.Success)?.data?.let { shelves ->
+        if (customizable) {
+            shelves.withRaagaSections(libraryPlaylists, spotifyPlaylists, spotifyCharts, spotifyHome, yourPlaylistsTitle, chartsTitle)
+        } else {
+            shelves
+        }
+    }
+    val feed = if (customizable && fullFeed != null) {
+        UiState.Success(fullFeed.arrangedForHome(sectionOrder, hiddenSections))
+    } else {
+        state
+    }
 
     PullToRefresh(
         refreshing = refreshing,
@@ -185,10 +226,11 @@ fun HomeScreen(
             }
             if (!signedIn && onSignIn != null) {
                 item {
-                    SignInBanner(onSignIn = onSignIn, modifier = Modifier.padding(bottom = 8.dp))
+                    SignInBanner(onSignIn = onSignIn, modifier = Modifier.padding(bottom = 8.dp), title = signInTitle)
                 }
             }
-            when (state) {
+            if (dials != null) item(key = "home_dials") { dials() }
+            when (feed) {
                 is UiState.Loading -> {
                     if (recentlyPlayedLoading) {
                         recentlyPlayedSkeleton(listLayout = recentsViewType == LibraryViewType.LIST)
@@ -201,7 +243,7 @@ fun HomeScreen(
                     }
                 }
                 is UiState.Error -> item {
-                    MessageState(state.message, actionLabel = stringResource(Res.string.retry), onAction = onRetry)
+                    MessageState(feed.message, actionLabel = stringResource(Res.string.retry), onAction = onRetry)
                 }
                 is UiState.Success -> {
                     if (recentlyPlayedLoading) {
@@ -211,7 +253,7 @@ fun HomeScreen(
                     // Recently Played lands, every real shelf must retain its
                     // compact-card layout instead of briefly becoming a hero.
                     itemsIndexedShelves(
-                        shelves = state.data,
+                        shelves = feed.data,
                         onItemClick = onItemClick,
                         onItemLongPress = onItemLongPress,
                         currentSong = currentSong,
@@ -229,9 +271,20 @@ fun HomeScreen(
                         },
                     )
                     if (loadingMore) feedMoreSkeleton()
+                    if (customizable) {
+                        item(key = "home_customize") { HomeCustomizePill(onClick = { customizing = true }) }
+                    }
                 }
             }
         }
+    }
+    if (customizing) {
+        HomeCustomizeSheet(
+            shelves = fullFeed.orEmpty(),
+            spotifyConnected = spotifyConnected,
+            onSpotifySignIn = onSpotifySignIn,
+            onDismiss = { customizing = false },
+        )
     }
 
     if (onLoadMore != null && state is UiState.Success) {
@@ -271,7 +324,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
     shelves.forEachIndexed { index, shelf ->
         item(key = shelf.title + index) {
             val openItem: (ShelfItem) -> Unit = { item -> onItemClick(item, shelf.title) }
-            if (index == 0 && shelf.title.equals(RECENTS_TITLE, ignoreCase = true)) {
+            if (shelf.title.equals(RECENTS_TITLE, ignoreCase = true)) {
                 RecentShelf(
                     shelf = shelf,
                     onItemClick = openItem,
@@ -785,6 +838,7 @@ private fun HeroShelf(
                         modifier = Modifier.width(cardWidth),
                         isCurrent = item.matchesCurrentlyPlaying(currentSong),
                         isPlaying = item.matchesCurrentlyPlaying(currentSong) && isPlaying,
+                        source = if (shelf.sourceBadges) playlistSourceLogo(item.browseId) else null,
                     )
                 }
             }
@@ -850,6 +904,7 @@ private fun HeroCard(
     modifier: Modifier = Modifier,
     isCurrent: Boolean = false,
     isPlaying: Boolean = false,
+    source: DrawableResource? = null,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
@@ -925,13 +980,20 @@ private fun HeroCard(
                 )
                 .padding(start = 16.dp, end = 56.dp, top = 34.dp, bottom = 14.dp),
         ) {
-            Text(
-                text = item.title,
-                style = MaterialTheme.typography.titleLarge,
-                color = if (isCurrent) PlayingAccent else Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = item.title,
+                    style = MaterialTheme.typography.titleLarge,
+                    color = if (isCurrent) PlayingAccent else Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                source?.let {
+                    Spacer(Modifier.width(6.dp))
+                    SourceBadge(it, tint = Color.White.copy(alpha = 0.85f))
+                }
+            }
             if (item.subtitle.isNotBlank()) {
                 val displaySubtitle = localizeCardSubtitle(item.subtitle)
                 Text(
@@ -977,6 +1039,7 @@ internal fun Shelf(
                     onLongPress = onItemLongPress?.let { { it(item) } },
                     isCurrent = item.matchesCurrentlyPlaying(currentSong),
                     isPlaying = item.matchesCurrentlyPlaying(currentSong) && isPlaying,
+                    source = if (shelf.sourceBadges) playlistSourceLogo(item.browseId) else null,
                 )
             }
         }
@@ -1121,6 +1184,7 @@ internal fun ShelfCard(
     isPinned: Boolean = false,
     isCurrent: Boolean = false,
     isPlaying: Boolean = false,
+    source: DrawableResource? = null,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
@@ -1268,6 +1332,10 @@ internal fun ShelfCard(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
             )
+            source?.let {
+                Spacer(Modifier.width(6.dp))
+                SourceBadge(it)
+            }
         }
         val displaySubtitle = localizeCardSubtitle(item.subtitle)
         Text(
