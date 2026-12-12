@@ -49,6 +49,7 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.HighQuality
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Radio
@@ -160,6 +161,8 @@ fun SongActionsSheet(
     onSearchContributor: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
     onRemoveFromPlaylist: (() -> Unit)? = null,
+    /** Takes this track off the account's history — offered on the history page only. */
+    onRemoveFromHistory: (() -> Unit)? = null,
     showSleepTimer: Boolean = false,
     /**
      * Sends the playing track back to YouTube's own upload, and keeps it there.
@@ -207,6 +210,8 @@ fun SongActionsSheet(
     isLooping: Boolean = false,
     onToggleLoop: (() -> Unit)? = null,
     onBlockArtist: ((String, String?) -> Unit)? = null,
+    spotifyConnected: Boolean = false,
+    spotifyLikes: Boolean = false,
 ) {
     var pickingSleepTimer by remember { mutableStateOf(false) }
     var showingSongInfo by remember(song.videoId) { mutableStateOf(false) }
@@ -479,27 +484,31 @@ fun SongActionsSheet(
 
         } else {
             // ---- List Item Menu (Outside player) ----
-            if (signedIn && !isOffline) {
+            if ((signedIn || spotifyConnected) && !isOffline) {
                 val useStarFavorite by AppSettings.useStarFavorite.collectAsStateWithLifecycle()
-                val favoriteIcon = if (liked) {
-                    if (useStarFavorite) RaagaIcons.StarFilled else Icons.Rounded.Favorite
-                } else {
-                    if (useStarFavorite) RaagaIcons.Star else Icons.Rounded.FavoriteBorder
+                if (signedIn || spotifyLikes) {
+                    val favoriteIcon = if (liked) {
+                        if (useStarFavorite) RaagaIcons.StarFilled else Icons.Rounded.Favorite
+                    } else {
+                        if (useStarFavorite) RaagaIcons.Star else Icons.Rounded.FavoriteBorder
+                    }
+                    ActionRow(
+                        icon = favoriteIcon,
+                        label = if (liked) stringResource(R.string.remove_from_liked) else stringResource(R.string.like),
+                        tint = if (liked) palette.accent else null,
+                        accent = palette.accent,
+                        onClick = onToggleLike,
+                    )
                 }
-                ActionRow(
-                    icon = favoriteIcon,
-                    label = if (liked) stringResource(R.string.remove_from_liked) else stringResource(R.string.like),
-                    tint = if (liked) palette.accent else null,
-                    accent = palette.accent,
-                    onClick = onToggleLike,
-                )
-                ActionRow(
-                    icon = if (disliked) Icons.Rounded.ThumbDown else Icons.Rounded.ThumbDownOffAlt,
-                    label = if (disliked) stringResource(R.string.undo_dislike) else stringResource(R.string.dislike),
-                    tint = if (disliked) palette.accent else null,
-                    accent = palette.accent,
-                    onClick = onToggleDislike,
-                )
+                if (signedIn) {
+                    ActionRow(
+                        icon = if (disliked) Icons.Rounded.ThumbDown else Icons.Rounded.ThumbDownOffAlt,
+                        label = if (disliked) stringResource(R.string.undo_dislike) else stringResource(R.string.dislike),
+                        tint = if (disliked) palette.accent else null,
+                        accent = palette.accent,
+                        onClick = onToggleDislike,
+                    )
+                }
                 ActionRow(
                     icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
                     label = stringResource(R.string.add_to_playlist),
@@ -514,12 +523,20 @@ fun SongActionsSheet(
                         onClick = it,
                     )
                 }
+                onRemoveFromHistory?.takeIf { signedIn }?.let {
+                    ActionRow(
+                        icon = Icons.Rounded.History,
+                        label = stringResource(R.string.remove_from_history),
+                        accent = palette.accent,
+                        onClick = it,
+                    )
+                }
                 HorizontalDivider(
                     modifier = Modifier.padding(vertical = 6.dp),
                     thickness = 0.5.dp,
                     color = palette.divider,
                 )
-            } else {
+            } else if (!isOffline) {
                 ActionRow(
                     icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
                     label = stringResource(R.string.add_to_playlist),
@@ -1163,6 +1180,10 @@ internal fun SheetTrackHeader(
                 .background(MaterialTheme.colorScheme.surfaceVariant),
         )
         Spacer(Modifier.width(14.dp))
+        // The title's "AI" badge, once this song has been looked up.
+        androidx.compose.runtime.LaunchedEffect(song.videoId) {
+            com.music.raaga.data.aifilter.AiSongs.request(listOf(song.videoId))
+        }
         Column(Modifier.weight(1f)) {
             ExplicitSongTitle(
                 song = song,
