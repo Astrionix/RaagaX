@@ -17,3 +17,12 @@ enum class LibraryViewType {
     LIST,
     GRID,
 }
+
+/** How the songs inside one album or playlist page are ordered. */
+enum class SongSort {
+    DEFAULT,
+    TITLE_ASC,
+    TITLE_DESC,
+    DATE_ADDED_ASC,
+    DATE_ADDED_DESC,
+}
