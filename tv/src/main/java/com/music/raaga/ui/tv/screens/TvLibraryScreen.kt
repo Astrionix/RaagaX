@@ -30,8 +30,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.media3.session.MediaController
+import com.music.raaga.data.YtMusicRepository.PLAYLISTS_SHELF
 import com.music.raaga.data.model.BrowseType
 import com.music.raaga.data.model.HomeShelf
+import com.music.raaga.data.model.ShelfItem
+import com.music.raaga.data.spotify.SpotifyAccount
+import com.music.raaga.data.spotify.spotifyShelfItems
+import com.music.raaga.ui.components.playlistSourceLogo
+import com.music.raaga.ui.tv.dialogs.TvPlaylistMenuDialog
 import com.music.raaga.data.model.Song
 import com.music.raaga.data.model.UiState
 import com.music.raaga.playback.PlayerState
@@ -79,15 +85,23 @@ fun TvLibraryScreen(
     val library = (libraryState as? UiState.Success)?.data
     val scope = rememberCoroutineScope()
     var menuSong by remember { mutableStateOf<Song?>(null) }
+    var menuPlaylist by remember { mutableStateOf<ShelfItem?>(null) }
+    val spotifyPlaylists by SpotifyAccount.playlists.collectAsState()
 
-    val categories = remember(library, signedIn) {
+    val categories = remember(library, signedIn, spotifyPlaylists) {
+        val spotify = spotifyShelfItems(spotifyPlaylists)
+        val own = if (signedIn) library?.shelves.orEmpty() else emptyList()
+        var shelves = own.map { if (it.title == PLAYLISTS_SHELF) it.copy(items = it.items + spotify) else it }
+        if (spotify.isNotEmpty() && shelves.none { it.title == PLAYLISTS_SHELF }) {
+            shelves = listOf(HomeShelf(PLAYLISTS_SHELF, spotify)) + shelves
+        }
         buildList {
             add(LibraryCategory.RecentlyPlayed)
             if (signedIn && library != null) {
                 if (library.likedSongs.isNotEmpty()) add(LibraryCategory.Liked)
                 if (library.librarySongs.isNotEmpty()) add(LibraryCategory.Songs)
-                library.shelves.filter { it.items.isNotEmpty() }.forEach { add(LibraryCategory.Collection(it)) }
             }
+            shelves.filter { it.items.isNotEmpty() }.forEach { add(LibraryCategory.Collection(it)) }
         }
     }
     var selectedKey by rememberSaveable { mutableStateOf(LibraryCategory.RecentlyPlayed.key) }
@@ -176,6 +190,9 @@ fun TvLibraryScreen(
                     shelf = selected.shelf,
                     onPlaySong = { play(listOf(it), 0) },
                     onNavigateToDetail = onNavigateToDetail,
+                    onPlaylistMenu = { item ->
+                        if (viewModel.editablePlaylist(item.browseId) != null) menuPlaylist = item
+                    },
                 )
             }
 
@@ -195,6 +212,16 @@ fun TvLibraryScreen(
             mediaController = mediaController,
             onNavigateToDetail = onNavigateToDetail,
             onDismiss = { menuSong = null },
+        )
+    }
+    menuPlaylist?.let { item ->
+        TvPlaylistMenuDialog(
+            title = item.title,
+            songs = emptyList(),
+            editable = viewModel.editablePlaylist(item.browseId),
+            viewModel = viewModel,
+            mediaController = mediaController,
+            onDismiss = { menuPlaylist = null },
         )
     }
 }
@@ -255,7 +282,9 @@ private fun TvLibraryGrid(
     shelf: HomeShelf,
     onPlaySong: (Song) -> Unit,
     onNavigateToDetail: (browseId: String, title: String, subtitle: String, thumbnailUrl: String?, type: BrowseType) -> Unit,
+    onPlaylistMenu: (ShelfItem) -> Unit,
 ) {
+    val playlists = shelf.title == PLAYLISTS_SHELF
     LazyVerticalGrid(
         columns = GridCells.Adaptive(120.dp),
         modifier = Modifier.fillMaxSize(),
@@ -271,6 +300,8 @@ private fun TvLibraryGrid(
                 artworkUrl = item.thumbnailUrl,
                 circle = artist,
                 width = 120.dp,
+                source = if (playlists) playlistSourceLogo(item.browseId) else null,
+                onLongClick = if (playlists) ({ onPlaylistMenu(item) }) else null,
                 onClick = { openShelfItem(item, onPlaySong, onNavigateToDetail) },
             )
         }
