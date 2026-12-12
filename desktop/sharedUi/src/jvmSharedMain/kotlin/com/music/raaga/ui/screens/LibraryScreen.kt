@@ -1,6 +1,7 @@
 package com.music.raaga.ui.screens
 
 import com.music.raaga.sharedui.resources.*
+import com.music.raaga.ui.components.playlistSourceLogo
 import org.jetbrains.compose.resources.DrawableResource
 import org.jetbrains.compose.resources.painterResource
 import androidx.compose.ui.graphics.Color
@@ -116,6 +117,11 @@ fun LibraryScreen(
     deviceItems: List<ShelfItem>,
     /** The big "Library" heading; the desktop's pages carry none. */
     showTitle: Boolean = true,
+    /**
+     * The signed-in Spotify account's playlists (see [spotifyShelfItems]), listed in Playlists after YouTube
+     * Music's as Raaga merges them, each card marked with its service.
+     */
+    spotifyPlaylists: List<ShelfItem> = emptyList(),
 ) {
     val pinnedPlaylists by AppUi.host.pinnedPlaylists.collectAsStateWithLifecycle()
     val onDevice = stringResource(Res.string.on_device)
@@ -157,9 +163,11 @@ fun LibraryScreen(
             }
             if (!signedIn) {
                 item(key = "shelf:$PLAYLISTS") {
-                    val emptyPlaylists = HomeShelf(PLAYLISTS, emptyList())
+                    // Signed out of YouTube Music, a Spotify account's playlists still fill the row.
+                    val emptyPlaylists = HomeShelf(PLAYLISTS, spotifyPlaylists).pinnedFirst(pinnedPlaylists)
                     PlaylistShelf(
                         shelf = emptyPlaylists,
+                        pinnedPlaylists = pinnedPlaylists,
                         onItemClick = onShelfItemClick,
                         onItemLongPress = onShelfItemLongPress,
                         onNewPlaylist = onNewPlaylist,
@@ -186,12 +194,15 @@ fun LibraryScreen(
                     // is exactly the account most in need of the button that
                     // makes one — so the row is drawn either way, empty but
                     // for the tile that creates the first playlist.
-                    val shelves = state.data.shelves
+                    val shelves = state.data.shelves.map {
+                        if (it.title == PLAYLISTS) it.copy(items = it.items + spotifyPlaylists) else it
+                    }
                     if (shelves.none { it.title == PLAYLISTS }) {
                         item(key = "shelf:$PLAYLISTS") {
-                            val emptyPlaylists = HomeShelf(PLAYLISTS, emptyList())
+                            val emptyPlaylists = HomeShelf(PLAYLISTS, spotifyPlaylists).pinnedFirst(pinnedPlaylists)
                             PlaylistShelf(
                                 shelf = emptyPlaylists,
+                                pinnedPlaylists = pinnedPlaylists,
                                 onItemClick = onShelfItemClick,
                                 onItemLongPress = onShelfItemLongPress,
                                 onNewPlaylist = onNewPlaylist,
@@ -381,6 +392,7 @@ internal fun LibraryGridShelf(
                     onClick = { onItemClick(item) },
                     onLongPress = { onItemLongPress(item) },
                     isPinned = item.browseId != null && item.browseId in pinnedPlaylists,
+                    source = if (shelf.title == PLAYLISTS) playlistSourceLogo(item.browseId) else null,
                 )
             }
         }
@@ -439,6 +451,7 @@ fun LibraryGridPage(
                     onLongPress = { onItemLongPress(item) },
                     modifier = Modifier.fillMaxWidth(),
                     isPinned = item.browseId != null && item.browseId in pinnedPlaylists,
+                    source = if (shelf.title == PLAYLISTS) playlistSourceLogo(item.browseId) else null,
                 )
             }
         }
@@ -476,3 +489,30 @@ private fun HomeShelf.sortedForLibrary(sort: LibrarySort): HomeShelf = when (sor
 
 /** The library feed whose cards are the account's own — see [PlaylistShelf]. */
 private const val PLAYLISTS = YtMusicRepository.PLAYLISTS_SHELF
+
+/** The Spotify account's playlists as Library cards, opening as `spotify:playlist:` pages. */
+fun spotifyShelfItems(playlists: List<com.music.raaga.data.spotify.SpotifyPlaylist>): List<ShelfItem> = playlists.map {
+    ShelfItem(
+        title = it.name,
+        subtitle = it.owner ?: "Spotify",
+        thumbnailUrl = it.imageUrl,
+        videoId = null,
+        browseId = com.music.raaga.data.spotify.SPOTIFY_PAGE_PREFIX + it.id,
+    )
+}
+
+/**
+ * [shown] (the shelf a See all page was opened with) as it stands now, so a rename, delete or new playlist shows on
+ * that page without a reload: Playlists rebuilt as the Library row builds it (the account's, then Spotify's
+ * [spotifyPlaylists], pinned first); any other shelf the [library] version of the same title, or [shown] if gone.
+ */
+@Composable
+fun liveLibraryShelf(shown: HomeShelf, library: UiState<LibraryPage>, spotifyPlaylists: List<ShelfItem>): HomeShelf {
+    val pinned by AppUi.host.pinnedPlaylists.collectAsStateWithLifecycle()
+    val current = (library as? UiState.Success)?.data?.shelves?.firstOrNull { it.title == shown.title }
+    return if (shown.title == PLAYLISTS) {
+        HomeShelf(PLAYLISTS, current?.items.orEmpty() + spotifyPlaylists).pinnedFirst(pinned)
+    } else {
+        current ?: shown
+    }
+}
