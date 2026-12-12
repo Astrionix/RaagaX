@@ -7,6 +7,11 @@ import com.music.raaga.data.settings.SmartAnalysis
 import com.music.raaga.data.settings.TrackAnalysisState
 import com.music.raaga.data.settings.TransitionWindow
 import com.music.raaga.playback.EqCurve
+import com.music.raaga.playback.Karaoke
+import com.music.raaga.playback.KaraokeProcessor
+import com.music.raaga.playback.karaoke.KaraokeStems
+import com.music.raaga.playback.ReverbProcessor
+import com.music.raaga.playback.ReverbSettings
 import com.music.raaga.playback.TransitionFilter
 import com.music.raaga.playback.smart.CrossfadeMode
 import com.music.raaga.playback.smart.TransitionPlan
@@ -155,6 +160,23 @@ class DesktopPlaybackEngine(
         /** Brings this track to the output stream's rate, when the two differ; see [readSource]. */
         var converter: DesktopRateConverter? = null
 
+        /**
+         * Karaoke for this deck alone, on the decoder's own frames: before the rate converter,
+         * the blend and the stretch, so the neural vocal it subtracts lines up sample for sample.
+         */
+        val karaoke = KaraokeProcessor(Karaoke::reportUnavailable, Karaoke::reportNeural).apply {
+            configure(decoder.outputFormat.sampleRate, decoder.outputFormat.channels)
+        }
+
+        /** Where the decoder is in the track, in its frames: what [karaoke] lines its stems up by. */
+        var karaokeFrame = startUs * decoder.outputFormat.sampleRate / 1_000_000
+
+        /** The decoder has been moved to [us]: count from there, and drop what was in flight. */
+        fun seekKaraoke(us: Long) {
+            karaokeFrame = us * decoder.outputFormat.sampleRate / 1_000_000
+            karaoke.reset()
+        }
+
         /** Back to the decoder at the listener's speed, dropping any beatmatch stretch. */
         fun dropTempo() {
             // The converter's history is from before whatever moved the decoder.
@@ -281,7 +303,7 @@ class DesktopPlaybackEngine(
                     measuredFormat = decoder.measuredFormat,
                     name = "Raaga-Decode ${song.title.take(24)}",
                 )
-                Track(song, ahead, stream, startAtMs * 1_000)
+                Track(song, ahead, stream, startAtMs * 1_000).also(::bindKaraoke)
             }.onFailure { decoder.close() }
         }
 
@@ -371,6 +393,7 @@ class DesktopPlaybackEngine(
                     if (kotlin.math.abs(latest.positionMs - positionMs) >= UPGRADE_RESEEK_THRESHOLD_MS) {
                         track.decoder.seek(latest.positionMs * 1_000)
                         track.startUs = latest.positionMs * 1_000
+                        track.seekKaraoke(track.startUs)
                     }
                     commands += Command.ReplaceCurrent(track, playWhenReady = latest.isPlaying)
                 },
@@ -493,6 +516,7 @@ class DesktopPlaybackEngine(
             // track is about to play. Held here and armed shortly before the transition — see
             // [armAddonUpcoming].
             DesktopTrackLog.log("'${song.title}' may come from an addon, so it is not read ahead")
+            DesktopMusicSources.warmMatches(song, audioQuality)
             awaitingArm.set(song)
             return
         }
@@ -664,7 +688,16 @@ class DesktopPlaybackEngine(
      */
     private var equalizer = DesktopEqualizer()
     private var equalizerIncoming = DesktopEqualizer()
+    /**
+     * One reverb over the whole output rather than one per side of a mix as Android has (where
+     * each player is its own sink): both sides meet in one block before the sink, so a single
+     * tank hears the blend as a blend and its tail carries straight across track handoffs.
+     */
+    private val reverb = ReverbProcessor()
     private var silence: DesktopSilenceSkipper? = null
+
+    @Volatile
+    private var karaokeEnabled = false
 
     /** The playing track's heard position, on the sink's played-frame count; see [play]. */
     private val playhead = DesktopPlayhead()
@@ -782,6 +815,7 @@ class DesktopPlaybackEngine(
                 skippedUs = skippedFrames.coerceAtLeast(0L) * 1_000_000.0 / rate * deck,
             )
         }
+        reverb.process(samples, count)
         sink.write(samples, count)
         framesWritten += count / sink.format.channels.coerceAtLeast(1)
         if (count > 0 && _state.value.awaitingAudio) _state.update { it.copy(awaitingAudio = false) }
@@ -949,6 +983,7 @@ class DesktopPlaybackEngine(
     private fun readSource(track: Track): FloatArray? {
         val block = track.decoder.readSamples() ?: return null
         val count = track.decoder.sampleCount
+        karaokeDeck(track, block, count)
         val from = track.decoder.outputFormat.sampleRate
         val to = sink.format.sampleRate
         if (from <= 0 || to <= 0 || from == to) {
@@ -1254,6 +1289,7 @@ class DesktopPlaybackEngine(
         spatialIncoming = DesktopSpatialAudio(sink.format.channels, sink.format.sampleRate)
         equalizer.configure(sink.format.channels, sink.format.sampleRate)
         equalizerIncoming.configure(sink.format.channels, sink.format.sampleRate)
+        reverb.configure(sink.format.sampleRate, sink.format.channels)
         silence = DesktopSilenceSkipper(sink.format.channels, sink.format.sampleRate)
             .apply { enabled = skipSilenceEnabled }
         outgoingFilter.configure(sink.format.channels, sink.format.sampleRate)
@@ -1291,6 +1327,7 @@ class DesktopPlaybackEngine(
         spatialIncoming = DesktopSpatialAudio(sink.format.channels, sink.format.sampleRate)
         equalizer.configure(sink.format.channels, sink.format.sampleRate)
         equalizerIncoming.configure(sink.format.channels, sink.format.sampleRate)
+        reverb.configure(sink.format.sampleRate, sink.format.channels)
         silence = DesktopSilenceSkipper(sink.format.channels, sink.format.sampleRate)
             .apply { enabled = skipSilenceEnabled }
         outgoingFilter.configure(sink.format.channels, sink.format.sampleRate)
@@ -1324,6 +1361,7 @@ class DesktopPlaybackEngine(
         if (displaySwitched && upcoming != null) promoteUpcoming()
         val track = current ?: return
         val landed = track.decoder.seek(millis * 1_000)
+        track.seekKaraoke(millis * 1_000)
         // TEMP seek diagnostics.
         DesktopTrackLog.log("seek performed: ${millis}ms on '${track.song.title}' ${if (landed) "ok" else "FAILED"}")
         // The stretcher still holds audio from before the seek, which would play first; and a
@@ -1340,6 +1378,7 @@ class DesktopPlaybackEngine(
         // first moments of the new position.
         equalizer.reset()
         equalizerIncoming.reset()
+        reverb.reset()
         silence?.reset()
         resetPlayhead(track, millis * 1_000)
         // Cleared by [play] once the first of the new position's audio is on its way out.
@@ -1370,6 +1409,8 @@ class DesktopPlaybackEngine(
         (incomingSourceFrames * 1_000_000.0 / sink.format.sampleRate.coerceAtLeast(1)).toLong()
 
     private fun publishTrack(track: Track, isPlaying: Boolean, positionUs: Long = track.startUs) {
+        // Karaoke is for one song: the next starts with it off.
+        Karaoke.trackChanged(track.song.videoId)
         _state.value = DesktopPlaybackState(
             song = track.song,
             isPlaying = isPlaying,
@@ -1483,6 +1524,7 @@ class DesktopPlaybackEngine(
         if (plan.incomingCueTime > 0) {
             val cueUs = (plan.incomingCueTime * 1_000_000).toLong()
             incoming.decoder.seek(cueUs)
+            incoming.seekKaraoke(cueUs)
             // The track now begins here, and every position reported for it is measured from it.
             // Left at zero, the scrubber and the lyrics ran the whole cue behind the audio for the
             // rest of the track — which only a manual seek could put right.
@@ -1549,7 +1591,8 @@ class DesktopPlaybackEngine(
         } else {
             duration - transitionSecondsFor(song) * 1_000L
         }
-        if (startMs - positionMs > ADDON_ARM_LEAD_MS) return
+        val lead = if (DesktopSourceRegistry.directActive()) DIRECT_ARM_LEAD_MS else ADDON_ARM_LEAD_MS
+        if (startMs - positionMs > lead) return
         // Whichever of this thread and a newer [prepareNext] gets there first owns it.
         if (!awaitingArm.compareAndSet(song, null)) return
         DesktopTrackLog.log(
@@ -1626,6 +1669,51 @@ class DesktopPlaybackEngine(
         spatialEnabled = enabled
     }
 
+    /**
+     * Aims the reverb. Safe from any thread: glides to the new target on the next block, so
+     * switching it mid-song neither pauses playback nor clicks.
+     */
+    fun setReverb(enabled: Boolean, settings: ReverbSettings) {
+        reverb.setTarget(enabled, settings)
+    }
+
+    /**
+     * Karaoke on or off; glides like [setReverb], so it is safe mid-song from any thread. Also
+     * drives deck neural-stem binding and ensures the native resampler is loaded.
+     */
+    fun setKaraoke(enabled: Boolean) {
+        karaokeEnabled = enabled
+        if (enabled || Karaoke.warm.value) {
+            DesktopAnalysisRuntime.ensureStarted()
+        }
+        listOfNotNull(current, upcoming).forEach(::bindKaraoke)
+    }
+
+    /** Hands [track]'s deck the neural vocal of its stream, or nothing when there is none yet. */
+    private fun bindKaraoke(track: Track) {
+        val ready = karaokeEnabled || Karaoke.warm.value
+        track.karaoke.bind(
+            if (ready) {
+                KaraokeStems.forTrack("${track.song.videoId}|${track.stream.url}", track.song.videoId) {
+                    DesktopKaraokeStream.open(track.stream)
+                }
+            } else {
+                null
+            },
+        )
+    }
+
+    /** Runs [track]'s deck karaoke over a freshly decoded block, at the decoder's position. */
+    private fun karaokeDeck(track: Track, block: FloatArray, count: Int) {
+        val format = track.decoder.outputFormat
+        val rate = format.sampleRate
+        if (rate <= 0) return
+        track.karaoke.setEnabled(karaokeEnabled)
+        track.karaoke.setLevel(Karaoke.level.value)
+        track.karaoke.process(block, count, track.karaokeFrame * 1_000_000 / rate)
+        track.karaokeFrame += count / format.channels.coerceAtLeast(1)
+    }
+
     /** Android's "Skip silence", on the same terms. */
     fun setSkipSilence(enabled: Boolean) {
         skipSilenceEnabled = enabled
@@ -1662,6 +1750,8 @@ class DesktopPlaybackEngine(
             deviceName = sink.deviceName,
             bufferBytes = sink.bufferBytes,
             equalizerEnabled = equalizerEnabled,
+            reverbEnabled = reverb.isEnabled,
+            karaokeEnabled = karaokeEnabled,
             skipSilence = skipSilenceEnabled,
         )
     }
@@ -1702,6 +1792,7 @@ class DesktopPlaybackEngine(
          * stream to open, and an incoming track that is not ready by the transition misses it.
          */
         private const val ADDON_ARM_LEAD_MS = 15_000L
+        private const val DIRECT_ARM_LEAD_MS = 25_000L
 
         /** How long a better copy waits for the blend into its track to finish: up to a minute. */
         private const val BLEND_WAIT_POLLS = 300
