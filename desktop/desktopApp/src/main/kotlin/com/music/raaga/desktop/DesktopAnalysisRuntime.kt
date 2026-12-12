@@ -35,6 +35,12 @@ internal object DesktopAnalysisRuntime {
                 },
             )
         }
+        // Karaoke's vocal model ships in the jar alongside Automix's.
+        home.parent.resolve("models").toFile().deleteRecursively()
+        com.music.raaga.playback.karaoke.KaraokeModel.install {
+            modelPath(com.music.raaga.playback.karaoke.KaraokeModel.ASSET)
+        }
+        com.music.raaga.playback.karaoke.KaraokeStems.install(home.parent.resolve("karaoke-cache").toFile())
         NativeAnalysisLibrary.install {
             // `mapLibraryName` gives `libraaga_analysis.so` on Linux and `raaga_analysis.dll`
             // on Windows.
