@@ -100,6 +100,11 @@ fun TvNowPlayingScreen(
     val lyricsChecked by viewModel.lyricsChecked.collectAsState()
     val likeOverrides by LikeState.overrides.collectAsState()
     val isLiked = likeOverrides[song.videoId] == LikeStatus.LIKE
+    val spotifyLikes = AppSettings.spotifyLikeSync.collectAsState().value &&
+        com.music.raaga.data.spotify.SpotifyAccount.profile.collectAsState().value != null
+    LaunchedEffect(song.videoId, spotifyLikes) {
+        if (spotifyLikes && song.localUri == null) com.music.raaga.data.spotify.SpotifyAccount.checkLiked(song)
+    }
     val shuffle by com.music.raaga.playback.QueueShuffle.enabled.collectAsState()
     val autoplay by AppSettings.autoplay.collectAsState()
 
@@ -116,6 +121,7 @@ fun TvNowPlayingScreen(
     var lyricsHidden by rememberSaveable { mutableStateOf(false) }
     val hasLyrics = !lyrics.isNullOrEmpty()
     val showLyrics = hasLyrics && !lyricsHidden
+    val lyricVersions = com.music.raaga.ui.player.rememberLyricsVersions(song.videoId, lyrics)
 
     var controlsVisible by remember { mutableStateOf(true) }
     var upNextOpen by remember { mutableStateOf(false) }
@@ -250,6 +256,7 @@ fun TvNowPlayingScreen(
             lyricsLoading = !lyricsChecked && lyrics == null && !lyricsHidden,
             controlsVisible = controlsVisible,
             onSeek = { mediaController?.seekTo(it) },
+            subLines = lyricVersions.subLines,
             modifier = Modifier.graphicsLayer { alpha = dim },
         )
 
@@ -269,6 +276,7 @@ fun TvNowPlayingScreen(
                 isLiked = isLiked,
                 lyricsAvailable = hasLyrics,
                 lyricsOn = showLyrics,
+                lyricVersions = lyricVersions,
                 upNextOpen = upNextOpen,
                 scrubberFocus = scrubberFocus,
                 onScrub = scrubBy,
