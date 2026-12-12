@@ -31,7 +31,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import com.music.raaga.data.spotify.SpotifyProfile
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -61,6 +63,9 @@ fun AccountProfileSelector(
     onOpenSettings: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    spotifyConnected: Boolean = false,
+    spotifyProfile: SpotifyProfile? = null,
+    onOpenSpotify: () -> Unit = {},
 ) {
     var managing by remember { mutableStateOf(false) }
     val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
@@ -107,6 +112,7 @@ fun AccountProfileSelector(
                         managing, { onSelect(account, profile); onDismiss() }, { onRemoveAccount(account) })
                 }
                 }
+                item { SpotifyRow(spotifyConnected, spotifyProfile) { onOpenSpotify(); onDismiss() } }
                 item { SelectorAction(Icons.Rounded.Add, stringResource(R.string.add_account), onAddAccount) }
                 item { SelectorAction(Icons.Rounded.ManageAccounts, stringResource(R.string.manage_accounts)) { managing = !managing } }
                 item { SelectorAction(Icons.Rounded.Settings, stringResource(R.string.settings), onOpenSettings) }
@@ -130,6 +136,21 @@ fun AccountProfileSelector(
         }
         if (selected && !managing) Icon(Icons.Rounded.Check, stringResource(R.string.selected_account), tint = MaterialTheme.colorScheme.primary)
         if (managing) Text(stringResource(R.string.sign_out), color = MaterialTheme.colorScheme.error)
+    }
+}
+
+@Composable private fun SpotifyRow(connected: Boolean, profile: SpotifyProfile?, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(role = Role.Button, onClick = onClick)
+        .padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        val photo = profile?.imageUrl.takeIf { connected }
+        if (photo != null) AsyncImage(photo, null, Modifier.size(32.dp).clip(MaterialTheme.shapes.extraLarge))
+        else Icon(painterResource(R.drawable.ic_spotify_logo), null, Modifier.size(32.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.width(12.dp)); Column(Modifier.weight(1f)) {
+            Text(stringResource(R.string.spotify), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(profile?.displayName?.takeIf { connected } ?: stringResource(if (connected) R.string.connected else R.string.not_connected),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 
