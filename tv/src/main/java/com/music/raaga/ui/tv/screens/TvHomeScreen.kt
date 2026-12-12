@@ -23,7 +23,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.media3.session.MediaController
+import androidx.compose.ui.res.stringResource
 import com.music.raaga.data.model.BrowseType
+import com.music.raaga.R
+import com.music.raaga.data.arrangedForHome
+import com.music.raaga.data.settings.AppSettings
+import com.music.raaga.data.spotify.SpotifyAccount
+import com.music.raaga.data.spotify.SpotifyHomeFeed
+import com.music.raaga.data.spotify.libraryPlaylists
+import com.music.raaga.data.spotify.withRaagaSections
+import com.music.raaga.ui.components.playlistSourceLogo
+import com.music.raaga.ui.tv.dialogs.TvSpotifyDialog
 import com.music.raaga.data.model.HomeShelf
 import com.music.raaga.data.model.ShelfItem
 import com.music.raaga.data.model.Song
@@ -52,6 +62,22 @@ fun TvHomeScreen(
     modifier: Modifier = Modifier,
 ) {
     val homeState by viewModel.home.collectAsState()
+    val sectionOrder by AppSettings.homeSectionOrder.collectAsState()
+    val hiddenSections by AppSettings.homeHiddenSections.collectAsState()
+    var customizing by remember { mutableStateOf(false) }
+    var spotifySignIn by remember { mutableStateOf(false) }
+    val spotifyPlaylists by SpotifyAccount.playlists.collectAsState()
+    val spotifyConnected by SpotifyAccount.connected.collectAsState()
+    val spotifyCharts by SpotifyHomeFeed.charts.collectAsState()
+    val spotifyHome by SpotifyHomeFeed.sections.collectAsState()
+    val libraryForPlaylists by viewModel.library.collectAsState()
+    LaunchedEffect(spotifyConnected) { SpotifyHomeFeed.refresh(spotifyConnected) }
+    val yourPlaylistsTitle = stringResource(R.string.home_your_playlists)
+    val chartsTitle = stringResource(R.string.home_spotify_charts)
+    val fullFeed = (homeState as? UiState.Success)?.data?.withRaagaSections(
+        (libraryForPlaylists as? UiState.Success)?.data?.shelves.orEmpty().libraryPlaylists(),
+        spotifyPlaylists, spotifyCharts, spotifyHome, yourPlaylistsTitle, chartsTitle,
+    )
     val loadingMore by viewModel.homeLoadingMore.collectAsState()
     val scope = rememberCoroutineScope()
     var menuSong by remember { mutableStateOf<Song?>(null) }
@@ -72,7 +98,8 @@ fun TvHomeScreen(
                 )
             } else {
                 TvShelfFeed(
-                    shelves = state.data,
+                    shelves = (fullFeed ?: state.data).arrangedForHome(sectionOrder, hiddenSections),
+                    footer = { TvHomeCustomizeButton(onClick = { customizing = true }) },
                     loadingMore = loadingMore,
                     onNearEnd = { viewModel.loadMoreHome() },
                     onPlaySong = { song ->
@@ -97,6 +124,15 @@ fun TvHomeScreen(
             onDismiss = { menuSong = null },
         )
     }
+    if (customizing) {
+        TvHomeCustomizeDialog(
+            shelves = fullFeed.orEmpty(),
+            spotifyConnected = spotifyConnected,
+            onSpotifySignIn = { spotifySignIn = true },
+            onDismiss = { customizing = false },
+        )
+    }
+    if (spotifySignIn) TvSpotifyDialog(onDismiss = { spotifySignIn = false })
 }
 
 /** Placeholder shelves while a feed loads. */
@@ -129,6 +165,7 @@ internal fun TvShelfFeed(
     loadingMore: Boolean = false,
     onNearEnd: (() -> Unit)? = null,
     header: (@Composable () -> Unit)? = null,
+    footer: (@Composable () -> Unit)? = null,
 ) {
     val listState = rememberLazyListState()
     TvChromeScrollEffect(listState)
@@ -216,6 +253,7 @@ internal fun TvShelfFeed(
                         width = 131.dp,
                         onClick = { onItem(item) },
                         onLongClick = onItemMenu(item),
+                        source = if (shelf.sourceBadges) playlistSourceLogo(item.browseId) else null,
                     )
                 }
             }
@@ -227,6 +265,7 @@ internal fun TvShelfFeed(
                 }
             }
         }
+        if (footer != null) item(key = "footer", contentType = "footer") { footer() }
     }
     }
 }
@@ -243,7 +282,8 @@ internal fun ShelfItem.toSong(): Song? = videoId?.let {
 internal fun browseTypeOf(browseId: String): BrowseType = when {
     browseId.startsWith("UC") || browseId.startsWith("FEmusic_artist") -> BrowseType.ARTIST
     browseId.startsWith("MPRE") || browseId.startsWith("FEmusic_album") -> BrowseType.ALBUM
-    browseId.startsWith("VL") || browseId.startsWith("PL") || browseId.startsWith("RD") || browseId == "LM" -> BrowseType.PLAYLIST
+    browseId.startsWith("spotify:playlist:") || browseId.startsWith("local:playlist:") ||
+        browseId.startsWith("VL") || browseId.startsWith("PL") || browseId.startsWith("RD") || browseId == "LM" -> BrowseType.PLAYLIST
     else -> BrowseType.OTHER
 }
 
