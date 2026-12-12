@@ -4,6 +4,7 @@ import com.music.raaga.R
 import com.music.raaga.ui.components.copyOnLongPress
 
 import android.widget.Toast
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -67,6 +68,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Pause
 import com.music.raaga.data.settings.PlaylistCustomOrderStore
 import androidx.compose.material.icons.rounded.Star
+import com.music.raaga.data.DetailFilter
 import com.music.raaga.data.YtMusicRepository
 import com.music.raaga.ui.screens.library.RaagaAccentRed
 import com.music.raaga.data.sources.TrackMatcher
@@ -334,6 +336,7 @@ fun DetailScreen(
      */
     onRemoveSongFromPlaylist: ((Song) -> Unit)? = null,
     onEditPlaylist: (() -> Unit)? = null,
+    onAddSongs: (() -> Unit)? = null,
 ) {
     val rawSongs = (page.songs as? UiState.Success)?.data.orEmpty()
     val customOrders by PlaylistCustomOrderStore.customOrders.collectAsStateWithLifecycle()
@@ -383,6 +386,8 @@ fun DetailScreen(
     // page: a filter left on an album that was closed and reopened would be a
     // page that appears to have lost most of its tracks.
     var query by rememberSaveable(page.browseId) { mutableStateOf("") }
+    LaunchedEffect(page.browseId, query) { DetailFilter.set(page.browseId, query) }
+    DisposableEffect(page.browseId) { onDispose { DetailFilter.set(page.browseId, "") } }
     // Whether the field still owes the keyboard an appearance. Held here rather
     // than in the field, which is a row in a lazy list: scrolled out of sight it
     // is disposed, and a field that asks for focus every time it is composed
@@ -530,6 +535,7 @@ fun DetailScreen(
                         onArtistClick = onArtistClick,
                         onToggleLibrary = onToggleLibrary,
                         onEditPlaylist = onEditPlaylist,
+                        onAddSongs = onAddSongs,
                         fullBleed = hasFullBleed,
                         artHeight = effectiveArtHeight,
                     )
@@ -785,6 +791,7 @@ private fun ReleaseHeader(
     onArtistClick: (String, String) -> Unit,
     onToggleLibrary: (() -> Unit)?,
     onEditPlaylist: (() -> Unit)? = null,
+    onAddSongs: (() -> Unit)? = null,
     fullBleed: Boolean = false,
     artHeight: Dp = 0.dp,
 ) {
@@ -949,6 +956,18 @@ private fun ReleaseHeader(
                 } else {
                     Spacer(Modifier.size(RELEASE_SIDE_BUTTON))
                 }
+            }
+        } else if (onAddSongs != null) {
+            Spacer(Modifier.height(18.dp))
+            androidx.compose.material3.Button(
+                onClick = onAddSongs,
+                shape = CircleShape,
+                colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                    containerColor = palette.onBackground,
+                    contentColor = palette.background,
+                ),
+            ) {
+                Text(stringResource(R.string.add_songs))
             }
         }
     }
