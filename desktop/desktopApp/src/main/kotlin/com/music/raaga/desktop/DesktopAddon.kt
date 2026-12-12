@@ -302,9 +302,10 @@ internal class DesktopAddonClient(rawBaseUrl: String) {
     }
 
     /** A playable URL for one of this addon's own track ids. */
-    suspend fun stream(trackId: String, tier: String): Result<DesktopAddonStream> {
-        val params = settingsFor(tier)
-        return streams.get(keyOf(trackId, params.toString())) {
+    suspend fun stream(trackId: String, tier: String, stereoOnly: Boolean = false): Result<DesktopAddonStream> {
+        val params = settingsFor(tier, stereoOnly)
+        val suffix = if (stereoOnly) "|stereo" else ""
+        return streams.get(keyOf(trackId, params.toString() + suffix)) {
             fetch<DesktopAddonStream>(endpoint(listOf("stream", trackId), params))
         }
     }
@@ -324,7 +325,7 @@ internal class DesktopAddonClient(rawBaseUrl: String) {
     }
 
     /** The query parameters that travel with every request. */
-    private suspend fun settingsFor(tier: String): Map<String, String> {
+    private suspend fun settingsFor(tier: String, stereoOnly: Boolean = false): Map<String, String> {
         val declared = manifest().getOrNull()?.settings.orEmpty()
         val params = LinkedHashMap<String, String>()
         declared.forEach { setting ->
@@ -336,6 +337,20 @@ internal class DesktopAddonClient(rawBaseUrl: String) {
                 ?.options.orEmpty()
                 .mapNotNull { it.stringValue }
             params[QUALITY_KEY] = matchTier(tier, options) ?: tier
+        }
+        // A stereo row picked by hand is asked for as stereo: no hint, and a declared `atmos`
+        // setting pinned to its "off" value — `auto` there swaps in the row's Atmos sibling.
+        if (stereoOnly) {
+            val atmosSetting = declared.firstOrNull { it.key == ATMOS_KEY }
+            if (atmosSetting == null) {
+                params.remove(ATMOS_KEY)
+            } else {
+                params[ATMOS_KEY] = atmosSetting.options
+                    .mapNotNull { it.stringValue }
+                    .firstOrNull { ATMOS_OFF.matches(it) }
+                    ?: ATMOS_NEVER
+            }
+            return params
         }
         // `auto` asks for Atmos when available and stereo otherwise. A declared addon default is
         // authoritative, exactly as on Android, so this never overwrites one.
@@ -428,6 +443,8 @@ internal class DesktopAddonClient(rawBaseUrl: String) {
         private const val QUALITY_KEY = "quality"
         private const val ATMOS_KEY = "atmos"
         private const val ATMOS_AUTO = "auto"
+        private const val ATMOS_NEVER = "0"
+        private val ATMOS_OFF = Regex("0|false|off|no|none|never|stereo", RegexOption.IGNORE_CASE)
         private const val MANIFEST_SUFFIX = "/manifest.json"
         private const val MAX_RETRIES = 2
         private const val BACKOFF_BASE_MS = 500L
@@ -617,7 +634,10 @@ internal object DesktopAddonSource {
     suspend fun matches(config: DesktopSourceConfig, song: Song): List<Song> {
         if (song.title.isBlank() || song.isVideo) return emptyList()
         for (query in DesktopTrackMatcher.queries(song)) {
-            val candidates = search(config, query, 25).getOrDefault(emptyList())
+            val outcome = search(config, query, 25)
+            val err = outcome.exceptionOrNull()
+            if (err != null && err !is kotlinx.coroutines.CancellationException) noteSourceFailure()
+            val candidates = outcome.getOrDefault(emptyList())
                 .mapNotNull { (it as? SearchResult.Track)?.song }
             DesktopTrackMatcher.ranked(candidates, song).ifEmpty { null }?.let { return it }
         }
@@ -628,12 +648,14 @@ internal object DesktopAddonSource {
         config: DesktopSourceConfig,
         song: Song,
         quality: String?,
+        picked: Boolean = false,
     ): Result<DesktopStream?> = runCatching {
         val reference = parseTrack(song.videoId)
             ?: return@runCatching null
         refreshPolicy(config)
         val tier = tierFor(quality)
-        val outcome = client(config).stream(reference.trackId, tier)
+        val stereoOnly = picked && song.sourceQuality != null && song.sourceQuality != DesktopModuleSource.DOLBY
+        val outcome = client(config).stream(reference.trackId, tier, stereoOnly)
         val answer = outcome.getOrNull()
         if (answer == null) {
             // A 404 is the addon saying it does not hold this one, which is a miss, not a fault.
