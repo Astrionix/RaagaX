@@ -27,6 +27,8 @@ data class SpotifyTrack(
     val id: String? = null,
     val imageUrl: String? = null,
     val isrc: String? = null,
+    /** When it was added to the playlist (or liked), as epoch seconds. */
+    val addedAtSeconds: Long? = null,
 ) {
     constructor(
         id: String,
@@ -35,6 +37,7 @@ data class SpotifyTrack(
         album: String?,
         durationMs: Int,
         imageUrl: String?,
+        addedAtSeconds: Long? = null,
     ) : this(
         title = title,
         artist = artist,
@@ -43,6 +46,7 @@ data class SpotifyTrack(
         id = id,
         imageUrl = imageUrl,
         isrc = null,
+        addedAtSeconds = addedAtSeconds,
     )
 }
 
