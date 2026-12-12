@@ -56,15 +56,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.raaga.R
+import com.music.raaga.auth.LosslessVerifyDialog
 import com.music.raaga.data.settings.AppSettings
 import com.music.raaga.data.smb.SmbRepository
 import com.music.raaga.data.webdav.WebDavRepository
 import com.music.raaga.data.settings.AudioQuality
 import com.music.raaga.data.sources.AddonSource
+import com.music.raaga.data.sources.LosslessSource
 import com.music.raaga.data.sources.SourceConfig
 import com.music.raaga.data.sources.SourceHealth
 import com.music.raaga.data.sources.SourceKind
 import com.music.raaga.data.sources.SourceRegistry
+import com.music.raaga.data.sources.lossless.LosslessProvider
+import com.music.raaga.data.sources.lossless.localDateTime
 import com.music.raaga.ui.components.AddonEditorAlert
 import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.Dispatchers
@@ -126,6 +130,19 @@ fun SourcesScreen(
 
     /** Last known reachability per source, filled in as the probes come back. */
     val health = remember { mutableStateMapOf<String, SourceHealth>() }
+    val tidalVerified by LosslessProvider.Tidal.session.verified.collectAsStateWithLifecycle()
+    val qobuzVerified by LosslessProvider.Qobuz.session.verified.collectAsStateWithLifecycle()
+    val tidalExpired by LosslessProvider.Tidal.session.expired.collectAsStateWithLifecycle()
+    val qobuzExpired by LosslessProvider.Qobuz.session.expired.collectAsStateWithLifecycle()
+    val tidalUntil by LosslessProvider.Tidal.session.expiresAtMs.collectAsStateWithLifecycle()
+    val qobuzUntil by LosslessProvider.Qobuz.session.expiresAtMs.collectAsStateWithLifecycle()
+    var verifying by remember { mutableStateOf<Pair<LosslessProvider, String>?>(null) }
+    verifying?.let { (provider, configId) ->
+        LosslessVerifyDialog(provider) {
+            if (!provider.session.verified.value) SourceRegistry.setEnabled(configId, false)
+            verifying = null
+        }
+    }
 
     // Every source that has a server to reach is probed, so an addon gets a
     // reachability line — which is the only feedback that a URL just pasted in
@@ -219,7 +236,21 @@ fun SourcesScreen(
                     SourceRow(
                         position = position,
                         config = config,
-                        health = health[config.id],
+                        health = if (config.kind.isLossless) {
+                            val qobuz = config.kind == SourceKind.QOBUZ
+                            when {
+                                config.enabled && (if (qobuz) qobuzVerified else tidalVerified) -> SourceHealth.Ok(
+                                    (if (qobuz) qobuzUntil else tidalUntil)
+                                        ?.let { stringResource(R.string.lossless_verified_until, localDateTime(it)) }
+                                        ?: stringResource(R.string.lossless_verified),
+                                )
+                                (if (qobuz) qobuzExpired else tidalExpired) ->
+                                    SourceHealth.Rejected(stringResource(R.string.lossless_verify_expired))
+                                else -> SourceHealth.Rejected(stringResource(R.string.lossless_verify_on_enable))
+                            }
+                        } else {
+                            health[config.id]
+                        },
                         // Switched on, but not reached on this connection. Said
                         // on the row rather than by moving the switch, so the
                         // switch keeps meaning "I want this source" and the
@@ -242,6 +273,10 @@ fun SourcesScreen(
                                     onConfirmJioSaavn()
                                 } else {
                                     SourceRegistry.setEnabled(config.id, enabled)
+                                    if (config.kind.isLossless) {
+                                        LosslessSource.toggled(enabled, LosslessSource.providerFor(config.kind))
+                                            ?.let { verifying = it to config.id }
+                                    }
                                 }
                             })
                         },
@@ -684,6 +719,7 @@ private fun SourceRow(
                 SourceKind.ADDON -> Icons.Rounded.Extension
                 SourceKind.CUSTOM_MODULE -> Icons.Rounded.Extension
                 SourceKind.MODULE -> Icons.Rounded.Extension
+                SourceKind.TIDAL, SourceKind.QOBUZ -> Icons.Rounded.GraphicEq
                 SourceKind.JIOSAAVN -> Icons.Rounded.GraphicEq // or some other icon
                 SourceKind.YOUTUBE -> Icons.Rounded.PlayCircle
             },
