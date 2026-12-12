@@ -3157,7 +3157,7 @@ private fun RaagaApp(
                                     showQueueNotice(context.getString(R.string.remove_from_playlist))
                                 }
                             } else null,
-                            onEditPlaylist = if (page.type == BrowseType.PLAYLIST) {
+                            onEditPlaylist = if (page.type == BrowseType.PLAYLIST && !page.browseId.startsWith(SPOTIFY_PAGE_PREFIX)) {
                                 {
                                     val releaseSongs = (page.songs as? UiState.Success)?.data.orEmpty()
                                     playlistToEdit = BrowseTarget(
@@ -3170,6 +3170,7 @@ private fun RaagaApp(
                                     )
                                 }
                             } else null,
+                            onAddSongs = if (canAddSongs) ({ addingSongsTo = page.browseId }) else null,
                             onShuffle = { songs ->
                                 // Shuffle goes on first so the queue is built shuffled
                                 // as it is set — the random pick here only decides
@@ -3240,6 +3241,9 @@ private fun RaagaApp(
                     } else when (key.removePrefix(TAB_KEY).toIntOrNull() ?: selectedTab) {
                         TAB_HOME -> HomeScreen(
                             state = homeState,
+                            customizable = true,
+                            libraryPlaylists = (libraryState as? UiState.Success)?.data?.shelves.orEmpty().libraryPlaylists(),
+                            onSpotifySignIn = { showSpotifyCanvasAuth = true },
                             listState = homeListState,
                             title = "",
                             signedIn = signedIn,
@@ -3467,6 +3471,36 @@ private fun RaagaApp(
                             onHistoryRemove = viewModel::removeSearch,
                             onHistoryClear = viewModel::clearSearchHistory,
                             onTypeaheadLongPress = openSongMenu,
+                            sourceSwitcher = {
+                                SegmentedControl(
+                                    options = listOf(
+                                        stringResource(R.string.search_source_youtube),
+                                        stringResource(R.string.search_source_addons),
+                                    ),
+                                    selectedIndex = searchSource.ordinal,
+                                    onSelect = { index -> viewModel.setSearchSource(SearchSource.entries[index]) },
+                                )
+                            },
+                            searchingAddons = searchSource == SearchSource.ADDONS,
+                            addonResults = addonResults,
+                            addonHistory = addonHistory,
+                            onAddonHistoryClick = { term ->
+                                viewModel.onQueryChange(term)
+                                viewModel.submitSearch()
+                            },
+                            onAddonHistoryRemove = viewModel::removeAddonSearch,
+                            onAddonHistoryClear = viewModel::clearAddonSearchHistory,
+                            onAddonSongClick = { songs, index ->
+                                playFrom(
+                                    songs,
+                                    index,
+                                    QueueSource(
+                                        context.getString(R.string.search_source_addons),
+                                        PlaybackSourceType.BROWSE,
+                                        "addons:search",
+                                    ),
+                                )
+                            },
                             contentPadding = listPadding,
                         )
                         else -> LibraryScreen(
@@ -3809,7 +3843,7 @@ private fun RaagaApp(
                                         )
                                     }
                                 }
-                                if (detail.type == BrowseType.PLAYLIST && releaseSongs.isNotEmpty()) {
+                                if (detail.type == BrowseType.PLAYLIST && releaseSongs.isNotEmpty() && !detail.browseId.startsWith(SPOTIFY_PAGE_PREFIX)) {
                                     IconButton(
                                         onClick = {
                                             playlistToEdit = BrowseTarget(
@@ -3885,12 +3919,13 @@ private fun RaagaApp(
                                 TopBarAccountButton(
                                     account = account,
                                     onClick = {
-                                        if (signedIn) {
-                                            viewModel.loadChannels()
+                                        if (signedIn || spotifyConnected) {
+                                            if (signedIn) viewModel.loadChannels()
                                             showAccountSelector = true
                                         } else showSettings = true
                                     },
                                     onSwipeProfile = { forward -> viewModel.stepProfile(forward) },
+                                    fallbackPhoto = spotifyProfile?.imageUrl?.takeIf { spotifyConnected },
                                 )
                             }
                         }
@@ -4388,6 +4423,8 @@ private fun RaagaApp(
                     song = song,
                     signedIn = signedIn,
                     likeStatus = likeStatuses[song.videoId] ?: LikeStatus.INDIFFERENT,
+                    spotifyConnected = spotifyConnected,
+                    spotifyLikes = spotifyLikes,
                     onPlayNext = { playNext(song); songActions = null },
                     onAddToQueue = { addToQueue(song); songActions = null },
                     onStartRadio = { startRadio(song); songActions = null },
@@ -4436,6 +4473,21 @@ private fun RaagaApp(
                             viewModel.removeFromPlaylist(it.browseId, song)
                         }
                     },
+                    onRemoveFromHistory = if (menuFromHistory &&
+                        signedIn &&
+                        YtMusicRepository.canRemoveFromHistory(song.videoId)
+                    ) {
+                        {
+                            songActions = null
+                            viewModel.removeFromHistory(listOf(song)) { removed ->
+                                showQueueNotice(
+                                    context.getString(
+                                        if (removed) R.string.history_removed else R.string.history_remove_failed,
+                                    ),
+                                )
+                            }
+                        }
+                    } else null,
                     onOpenAlbum = { id ->
                         openPage(
                             id,
@@ -4634,7 +4686,7 @@ private fun RaagaApp(
             ) {
                 PlaylistPickerSheet(
                     hazeState = hazeState,
-                    playlists = playlists,
+                    playlists = pickerPlaylists,
                     loading = playlistsLoading,
                     songs = targets,
                     startCreating = targets.isNullOrEmpty(),
@@ -4676,47 +4728,23 @@ private fun RaagaApp(
                         viewModel.createPlaylist(title, privacy, initialSongs = targets ?: emptyList())
                         dismiss()
                     },
+                    onCreateSpotify = if (spotifyConnected) ({ title, public, cover ->
+                        viewModel.createSpotifyPlaylist(title, public, cover, targets.orEmpty())
+                        dismiss()
+                    }) else null,
                 )
             }
         }
 
-        // ---- Import Spotify playlist sheet ----
-        if (importingSpotifyPlaylist) {
-            ImportSpotifyPlaylistSheet(
-                onDismiss = { importingSpotifyPlaylist = false },
-                onImportToLibrary = { title, privacy, tracks, thumbnailUrl, onProgress, onComplete ->
-                    viewModel.importPlaylistFromSpotify(
-                        title = title,
-                        privacy = privacy,
-                        tracks = tracks,
-                        thumbnailUrl = thumbnailUrl,
-                        onProgress = onProgress,
-                        onComplete = { result ->
-                            onComplete(result)
-                            result.fold(
-                                onSuccess = {
-                                    showQueueNotice(context.getString(R.string.import_completed, title, tracks.size))
-                                },
-                                onFailure = {
-                                    // Error will be shown in sheet if still open
-                                }
-                            )
-                        },
-                    )
-                },
-                onCancelImport = {
-                    viewModel.cancelPlaylistImport()
-                },
-                onOpenPlaylist = { playlistId, title ->
-                    viewModel.openDetail(
-                        browseId = "VL$playlistId",
-                        title = title,
-                        subtitle = "",
-                        thumbnailUrl = null,
-                    )
-                },
-            )
-        }
+        RaagaPlaylistImportAndAddSongs(
+            importingSpotifyPlaylist = importingSpotifyPlaylist,
+            onDismissImportSpotify = { importingSpotifyPlaylist = false },
+            addingSongsTo = addingSongsTo,
+            onDismissAddSongs = { addingSongsTo = null },
+            detailStack = detailStack,
+            viewModel = viewModel,
+            onShowNotice = showQueueNotice,
+        )
 
         // ---- Album / playlist actions ----
         // Opened by holding a card on any tab, or from the release page's own
@@ -4754,6 +4782,10 @@ private fun RaagaApp(
             val playlist = target.browseId
                 ?.takeIf { signedIn && ownedPlaylists[it] == true }
                 ?.let { id -> playlists.firstOrNull { it.browseId == id } }
+                ?: target.browseId
+                    ?.takeIf { it != SPOTIFY_PAGE_PREFIX + SpotifyLibrary.LIKED_ID }
+                    ?.let { id -> spotifyPlaylists.firstOrNull { SPOTIFY_PAGE_PREFIX + it.id == id } }
+                    ?.takeIf(SpotifyAccount::owns)?.asUserPlaylist()
             val remote = target.browseId?.startsWith("local:") == false
             val pinnedPlaylists by AppSettings.pinnedPlaylists.collectAsStateWithLifecycle()
             val pinnableId = target.browseId?.takeIf { target.type == BrowseType.PLAYLIST }
@@ -4855,18 +4887,15 @@ private fun RaagaApp(
                     onShare = target.browseId
                         ?.takeIf { remote && (target.type == BrowseType.ALBUM || target.type == BrowseType.PLAYLIST) }
                         ?.let { id ->
-                            {
-                                val url = if (target.type == BrowseType.PLAYLIST) {
-                                    "https://music.youtube.com/playlist?list=${id.removePrefix("VL")}"
-                                } else {
-                                    "https://music.youtube.com/browse/$id"
+                            releaseShareUrl(id, target.type == BrowseType.PLAYLIST)?.let { url ->
+                                {
+                                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_TEXT, url)
+                                    }
+                                    context.startActivity(Intent.createChooser(sendIntent, target.title))
+                                    browseActions = null
                                 }
-                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_TEXT, url)
-                                }
-                                context.startActivity(Intent.createChooser(sendIntent, target.title))
-                                browseActions = null
                             }
                         },
                     isPinned = AppSettings.isPlaylistPinned(pinnableId),
@@ -4896,7 +4925,17 @@ private fun RaagaApp(
                             browseActions = null
                         }
                     },
-                    onEditPlaylist = if (target.type == BrowseType.PLAYLIST) {
+                    onAddSongs = playlist?.let { p ->
+                        {
+                            browseActions = null
+                            val pid = p.pageId
+                            if (detail?.browseId != pid) {
+                                viewModel.openDetail(pid, p.title, p.subtitle, p.thumbnailUrl, BrowseType.PLAYLIST)
+                            }
+                            addingSongsTo = pid
+                        }
+                    },
+                    onEditPlaylist = if (target.type == BrowseType.PLAYLIST && target.browseId?.startsWith(SPOTIFY_PAGE_PREFIX) != true) {
                         {
                             val t = target
                             browseActions = null
@@ -5152,302 +5191,40 @@ private fun RaagaApp(
                     showSettings = true
                 },
                 onDismiss = { showAccountSelector = false },
+                spotifyConnected = spotifyConnected,
+                spotifyProfile = spotifyProfile,
+                onOpenSpotify = { showSpotifyCanvasAuth = true },
             )
         }
 
-        if (showAppLanguage) {
-            BackHandler { showAppLanguage = false }
-            AppLanguageDialog(
-                hazeState = hazeState,
-                onDismiss = { showAppLanguage = false },
-            )
-        }
-
-        if (showTranslationLanguage) {
-            BackHandler { showTranslationLanguage = false }
-            TranslationLanguageDialog(
-                hazeState = hazeState,
-                onDismiss = { showTranslationLanguage = false },
-            )
-        }
-
-        if (showListenBrainzLogin) {
-            var tokenInput by remember { mutableStateOf(listenBrainzToken) }
-            ListenBrainzTokenAlert(
-                hazeState = hazeState,
-                tokenInput = tokenInput,
-                onTokenInputChange = { tokenInput = it },
-                onSave = {
-                    AppSettings.setListenBrainzToken(tokenInput.trim())
-                    showListenBrainzLogin = false
-                },
-                onDismiss = { showListenBrainzLogin = false },
-            )
-        }
-
-        if (showLastfmLogin) {
-            // Last.fm's web sign-in: a token, the person approves it on
-            // last.fm, and the token is traded for a session. Password sign-in
-            // (auth.getMobileSession) needs Pro on the key's owner since
-            // December 2026; these calls don't. The scope is this alert's own,
-            // so closing the alert stops the waiting.
-            val loginScope = rememberCoroutineScope()
-            var lastfmToken by remember { mutableStateOf<String?>(null) }
-            var lastfmError by remember { mutableStateOf<String?>(null) }
-            var lastfmStarting by remember { mutableStateOf(false) }
-            fun openLastfmPage(token: String) {
-                runCatching {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(LastFM.getAuthUrl(token))))
-                }.onFailure { lastfmError = it.message ?: context.getString(R.string.login_failed) }
-            }
-            LastfmLoginAlert(
-                hazeState = hazeState,
-                waiting = lastfmToken != null,
-                error = lastfmError,
-                onSignIn = {
-                    lastfmError = null
-                    lastfmToken?.let { openLastfmPage(it); return@LastfmLoginAlert }
-                    if (lastfmStarting) return@LastfmLoginAlert
-                    lastfmStarting = true
-                    loginScope.launch {
-                        val token = runCatching {
-                            LastFM.initialize(
-                                apiKey = AppSettings.lastfmApiKey.value,
-                                secret = AppSettings.lastfmSecret.value,
-                            )
-                            LastFM.getToken().getOrThrow().token
-                        }.getOrElse { e ->
-                            lastfmError = e.message ?: context.getString(R.string.login_failed)
-                            lastfmStarting = false
-                            return@launch
-                        }
-                        lastfmStarting = false
-                        lastfmToken = token
-                        openLastfmPage(token)
-                        LastFM.awaitSession(token)
-                            .onSuccess { auth ->
-                                AppSettings.setLastfmSessionKey(auth.session.key)
-                                AppSettings.setLastfmUsername(auth.session.name)
-                                AppSettings.setLastfmEnabled(true)
-                                showLastfmLogin = false
-                            }
-                            .onFailure { e ->
-                                lastfmToken = null
-                                lastfmError =
-                                    if ((e as? LastFM.LastFmException)?.code == LastFM.ERROR_TOKEN_EXPIRED) {
-                                        context.getString(R.string.lastfm_sign_in_expired)
-                                    } else {
-                                        e.message ?: context.getString(R.string.login_failed)
-                                    }
-                            }
-                    }
-                },
-                onDismiss = { showLastfmLogin = false },
-            )
-        }
-
-        if (showWebDavEditor) {
-            BackHandler { showWebDavEditor = false }
-            ServerEditorHost(
-                hazeState = hazeState,
-                title = stringResource(R.string.webdav),
-                description = stringResource(R.string.webdav_description),
-                fields = listOf(
-                    FieldConfig(
-                        initial = AppSettings.webdavUrl.value,
-                        placeholder = stringResource(R.string.webdav_server_url_hint),
-                        keyboardType = KeyboardType.Uri,
-                    ),
-                    FieldConfig(
-                        initial = AppSettings.webdavUsername.value,
-                        placeholder = stringResource(R.string.username),
-                    ),
-                    FieldConfig(
-                        initial = AppSettings.webdavPassword.value,
-                        placeholder = stringResource(R.string.password),
-                        keyboardType = KeyboardType.Password,
-                        isPassword = true,
-                    ),
-                ),
-                canSubmit = { it[0].isNotBlank() },
-                testFailedRes = R.string.webdav_test_failed,
-                onTest = { (url, username, password) ->
-                    com.music.raaga.data.webdav.WebDavRepository.testConnection(
-                        url.trim(),
-                        username.trim(),
-                        password,
-                    )
-                },
-                onSave = { (url, username, password) ->
-                    AppSettings.setWebDavUrl(url.trim())
-                    AppSettings.setWebDavUsername(username.trim())
-                    AppSettings.setWebDavPassword(password)
-                    showWebDavEditor = false
-                },
-                onDismiss = { showWebDavEditor = false },
-            )
-        }
-
-        if (showSmbEditor) {
-            BackHandler { showSmbEditor = false }
-            ServerEditorHost(
-                hazeState = hazeState,
-                title = stringResource(R.string.smb),
-                description = stringResource(R.string.smb_description),
-                fields = listOf(
-                    FieldConfig(
-                        initial = AppSettings.smbHost.value,
-                        placeholder = stringResource(R.string.smb_server_hint),
-                        keyboardType = KeyboardType.Uri,
-                    ),
-                    FieldConfig(
-                        initial = AppSettings.smbShare.value,
-                        placeholder = stringResource(R.string.smb_share_hint),
-                    ),
-                    FieldConfig(
-                        initial = AppSettings.smbBasePath.value,
-                        placeholder = stringResource(R.string.smb_folder_hint),
-                    ),
-                    FieldConfig(
-                        initial = AppSettings.smbUsername.value,
-                        placeholder = stringResource(R.string.username),
-                    ),
-                    FieldConfig(
-                        initial = AppSettings.smbPassword.value,
-                        placeholder = stringResource(R.string.password),
-                        keyboardType = KeyboardType.Password,
-                        isPassword = true,
-                    ),
-                ),
-                canSubmit = { it[0].isNotBlank() && it[1].isNotBlank() },
-                testFailedRes = R.string.smb_test_failed,
-                onTest = { (host, share, folder, username, password) ->
-                    com.music.raaga.data.smb.SmbRepository.testConnection(
-                        host.trim(),
-                        share.trim(),
-                        folder.trim(),
-                        username.trim(),
-                        password,
-                    )
-                },
-                onSave = { (host, share, folder, username, password) ->
-                    AppSettings.setSmbHost(host.trim())
-                    AppSettings.setSmbShare(share.trim())
-                    AppSettings.setSmbBasePath(folder.trim())
-                    AppSettings.setSmbUsername(username.trim())
-                    AppSettings.setSmbPassword(password)
-                    showSmbEditor = false
-                },
-                onDismiss = { showSmbEditor = false },
-            )
-        }
-
-        // A clash mid-upload, answered here so the scrim covers the tab bar
-        // and mini player like every other alert. Backing out is a skip —
-        // leaving the batch suspended on a dismissed dialog would hang the
-        // upload with no way to reach the question again.
-        val uploadConflict by com.music.raaga.data.webdav.WebDavUploads.conflict.collectAsStateWithLifecycle()
-        uploadConflict?.let { req ->
-            var applyToAll by remember(req) { mutableStateOf(false) }
-            val answer: (com.music.raaga.data.webdav.WebDavUploads.Choice) -> Unit = { choice ->
-                req.answer.complete(
-                    com.music.raaga.data.webdav.WebDavUploads.Resolution(choice, applyToAll),
-                )
-            }
-            BackHandler { answer(com.music.raaga.data.webdav.WebDavUploads.Choice.SKIP) }
-            WebDavConflictAlert(
-                hazeState = hazeState,
-                fileName = req.fileName,
-                showApplyToAll = req.remaining > 0,
-                applyToAll = applyToAll,
-                onApplyToAllChange = { applyToAll = it },
-                onOverwrite = { answer(com.music.raaga.data.webdav.WebDavUploads.Choice.OVERWRITE) },
-                onKeepBoth = { answer(com.music.raaga.data.webdav.WebDavUploads.Choice.KEEP_BOTH) },
-                onSkip = { answer(com.music.raaga.data.webdav.WebDavUploads.Choice.SKIP) },
-                onDismiss = { answer(com.music.raaga.data.webdav.WebDavUploads.Choice.SKIP) },
-            )
-        }
-
-        // ---- Discord sign-in (full screen WebView) ----
-        if (showDiscordLogin) {
-            BackHandler { showDiscordLogin = false }
-            Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                Column(Modifier.fillMaxSize()) {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .statusBarsPadding()
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        IconButton(onClick = { showDiscordLogin = false }) {
-                            Icon(
-                                Icons.Rounded.Close,
-                                contentDescription = stringResource(R.string.close),
-                                tint = MaterialTheme.colorScheme.onBackground,
-                            )
-                        }
-                        Text(
-                            "Sign in to Discord",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onBackground,
-                        )
-                    }
-                    DiscordLoginScreen(
-                        onTokenCaptured = { token ->
-                            AppSettings.setDiscordToken(token)
-                            showDiscordLogin = false
-                        },
-                    )
-                }
-            }
-        }
-
-        if (showSpotifyCanvasAuth) {
-            BackHandler { showSpotifyCanvasAuth = false }
-            SpotifyCanvasAuthScreen(
-                onNavigateUp = { showSpotifyCanvasAuth = false }
-            )
-        }
-
-        discordDialog?.let { which ->
-            DiscordDialogHost(
-                which = which,
-                hazeState = hazeState,
-                onDismiss = { discordDialog = null },
-            )
-        }
-
-        // At the root with the source editor, and for the same two reasons: it
-        // is a haze card that has to sample the backdrop it is *not* inside,
-        // and a full-window scrim that has to be full-window.
-        if (editingPartyServer) {
-            PartyServerEditor(
-                hazeState = hazeState,
-                onDismiss = { editingPartyServer = false },
-            )
-        }
-
-        if (editingSignatureApi) {
-            SignatureApiEditor(
-                hazeState = hazeState,
-                onDismiss = { editingSignatureApi = false },
-            )
-        }
-
-        editingSource?.let { config ->
-            SourceEditorAlert(
-                hazeState = hazeState,
-                config = config,
-                onDismiss = { editingSource = null },
-                onSaved = { editingSource = null },
-                onDelete = {
-                    SourceRegistry.remove(config.id)
-                    editingSource = null
-                },
-                scope = scope,
-            )
-        }
+        RaagaIntegrationOverlays(
+            hazeState = hazeState,
+            listenBrainzToken = listenBrainzToken,
+            showAppLanguage = showAppLanguage,
+            onDismissAppLanguage = { showAppLanguage = false },
+            showTranslationLanguage = showTranslationLanguage,
+            onDismissTranslationLanguage = { showTranslationLanguage = false },
+            showListenBrainzLogin = showListenBrainzLogin,
+            onDismissListenBrainzLogin = { showListenBrainzLogin = false },
+            showLastfmLogin = showLastfmLogin,
+            onDismissLastfmLogin = { showLastfmLogin = false },
+            showWebDavEditor = showWebDavEditor,
+            onDismissWebDavEditor = { showWebDavEditor = false },
+            showSmbEditor = showSmbEditor,
+            onDismissSmbEditor = { showSmbEditor = false },
+            showDiscordLogin = showDiscordLogin,
+            onDismissDiscordLogin = { showDiscordLogin = false },
+            showSpotifyCanvasAuth = showSpotifyCanvasAuth,
+            onDismissSpotifyCanvasAuth = { showSpotifyCanvasAuth = false },
+            discordDialog = discordDialog,
+            onDismissDiscordDialog = { discordDialog = null },
+            editingPartyServer = editingPartyServer,
+            onDismissPartyServer = { editingPartyServer = false },
+            editingSignatureApi = editingSignatureApi,
+            onDismissSignatureApi = { editingSignatureApi = false },
+            editingSource = editingSource,
+            onDismissSource = { editingSource = null },
+        )
 
         var widgetRecognitionMode by remember { mutableStateOf(false) }
         var widgetRecognitionQuery by remember { mutableStateOf<String?>(null) }
@@ -5767,6 +5544,378 @@ private fun SongSort.localizedLabel(): String = when (this) {
     SongSort.ARTIST_DESC -> stringResource(R.string.sort_artist)
     SongSort.DURATION_DESC -> stringResource(R.string.sort_duration_desc)
     SongSort.DURATION_ASC -> stringResource(R.string.sort_duration_asc)
+}
+
+@Composable
+private fun RaagaPlaylistImportAndAddSongs(
+    importingSpotifyPlaylist: Boolean,
+    onDismissImportSpotify: () -> Unit,
+    addingSongsTo: String?,
+    onDismissAddSongs: () -> Unit,
+    detailStack: List<DetailPage>,
+    viewModel: MainViewModel,
+    onShowNotice: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    if (importingSpotifyPlaylist) {
+        ImportSpotifyPlaylistSheet(
+            onDismiss = onDismissImportSpotify,
+            onImportToLibrary = { title, privacy, tracks, thumbnailUrl, onProgress, onComplete ->
+                viewModel.importPlaylistFromSpotify(
+                    title = title,
+                    privacy = privacy,
+                    tracks = tracks,
+                    thumbnailUrl = thumbnailUrl,
+                    onProgress = onProgress,
+                    onComplete = { result ->
+                        onComplete(result)
+                        result.fold(
+                            onSuccess = {
+                                onShowNotice(context.getString(R.string.import_completed, title, tracks.size))
+                            },
+                            onFailure = {},
+                        )
+                    },
+                )
+            },
+            onCancelImport = { viewModel.cancelPlaylistImport() },
+            onOpenPlaylist = { playlistId, title ->
+                viewModel.openDetail(
+                    browseId = "VL$playlistId",
+                    title = title,
+                    subtitle = "",
+                    thumbnailUrl = null,
+                )
+            },
+        )
+    }
+
+    addingSongsTo?.let { browseId ->
+        val page = detailStack.lastOrNull { it.browseId == browseId }
+        AddSongsDialog(
+            browseId = browseId,
+            alreadyIn = (page?.songs as? UiState.Success)?.data.orEmpty().mapTo(HashSet()) { it.videoId },
+            title = stringResource(R.string.add_songs),
+            placeholder = stringResource(R.string.search_for_songs),
+            doneLabel = stringResource(R.string.done),
+            onAdded = { song, rowId -> viewModel.songAddedToPage(browseId, song, rowId) },
+            onDismiss = onDismissAddSongs,
+        )
+    }
+}
+
+@Composable
+private fun RaagaIntegrationOverlays(
+    hazeState: HazeState,
+    listenBrainzToken: String,
+    showAppLanguage: Boolean,
+    onDismissAppLanguage: () -> Unit,
+    showTranslationLanguage: Boolean,
+    onDismissTranslationLanguage: () -> Unit,
+    showListenBrainzLogin: Boolean,
+    onDismissListenBrainzLogin: () -> Unit,
+    showLastfmLogin: Boolean,
+    onDismissLastfmLogin: () -> Unit,
+    showWebDavEditor: Boolean,
+    onDismissWebDavEditor: () -> Unit,
+    showSmbEditor: Boolean,
+    onDismissSmbEditor: () -> Unit,
+    showDiscordLogin: Boolean,
+    onDismissDiscordLogin: () -> Unit,
+    showSpotifyCanvasAuth: Boolean,
+    onDismissSpotifyCanvasAuth: () -> Unit,
+    discordDialog: DiscordDialog?,
+    onDismissDiscordDialog: () -> Unit,
+    editingPartyServer: Boolean,
+    onDismissPartyServer: () -> Unit,
+    editingSignatureApi: Boolean,
+    onDismissSignatureApi: () -> Unit,
+    editingSource: SourceConfig?,
+    onDismissSource: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    if (showAppLanguage) {
+        BackHandler { onDismissAppLanguage() }
+        AppLanguageDialog(
+            hazeState = hazeState,
+            onDismiss = onDismissAppLanguage,
+        )
+    }
+
+    if (showTranslationLanguage) {
+        BackHandler { onDismissTranslationLanguage() }
+        TranslationLanguageDialog(
+            hazeState = hazeState,
+            onDismiss = onDismissTranslationLanguage,
+        )
+    }
+
+    if (showListenBrainzLogin) {
+        var tokenInput by remember { mutableStateOf(listenBrainzToken) }
+        ListenBrainzTokenAlert(
+            hazeState = hazeState,
+            tokenInput = tokenInput,
+            onTokenInputChange = { tokenInput = it },
+            onSave = {
+                AppSettings.setListenBrainzToken(tokenInput.trim())
+                onDismissListenBrainzLogin()
+            },
+            onDismiss = onDismissListenBrainzLogin,
+        )
+    }
+
+    if (showLastfmLogin) {
+        val loginScope = rememberCoroutineScope()
+        var lastfmToken by remember { mutableStateOf<String?>(null) }
+        var lastfmError by remember { mutableStateOf<String?>(null) }
+        var lastfmStarting by remember { mutableStateOf(false) }
+        fun openLastfmPage(token: String) {
+            runCatching {
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(LastFM.getAuthUrl(token))))
+            }.onFailure { lastfmError = it.message ?: context.getString(R.string.login_failed) }
+        }
+        LastfmLoginAlert(
+            hazeState = hazeState,
+            waiting = lastfmToken != null,
+            error = lastfmError,
+            onSignIn = {
+                lastfmError = null
+                lastfmToken?.let { openLastfmPage(it); return@LastfmLoginAlert }
+                if (lastfmStarting) return@LastfmLoginAlert
+                lastfmStarting = true
+                loginScope.launch {
+                    val token = runCatching {
+                        LastFM.initialize(
+                            apiKey = AppSettings.lastfmApiKey.value,
+                            secret = AppSettings.lastfmSecret.value,
+                        )
+                        LastFM.getToken().getOrThrow().token
+                    }.getOrElse { e ->
+                        lastfmError = e.message ?: context.getString(R.string.login_failed)
+                        lastfmStarting = false
+                        return@launch
+                    }
+                    lastfmStarting = false
+                    lastfmToken = token
+                    openLastfmPage(token)
+                    LastFM.awaitSession(token)
+                        .onSuccess { auth ->
+                            AppSettings.setLastfmSessionKey(auth.session.key)
+                            AppSettings.setLastfmUsername(auth.session.name)
+                            AppSettings.setLastfmEnabled(true)
+                            onDismissLastfmLogin()
+                        }
+                        .onFailure { e ->
+                            lastfmToken = null
+                            lastfmError =
+                                if ((e as? LastFM.LastFmException)?.code == LastFM.ERROR_TOKEN_EXPIRED) {
+                                    context.getString(R.string.lastfm_sign_in_expired)
+                                } else {
+                                    e.message ?: context.getString(R.string.login_failed)
+                                }
+                        }
+                }
+            },
+            onDismiss = onDismissLastfmLogin,
+        )
+    }
+
+    if (showWebDavEditor) {
+        BackHandler { onDismissWebDavEditor() }
+        ServerEditorHost(
+            hazeState = hazeState,
+            title = stringResource(R.string.webdav),
+            description = stringResource(R.string.webdav_description),
+            fields = listOf(
+                FieldConfig(
+                    initial = AppSettings.webdavUrl.value,
+                    placeholder = stringResource(R.string.webdav_server_url_hint),
+                    keyboardType = KeyboardType.Uri,
+                ),
+                FieldConfig(
+                    initial = AppSettings.webdavUsername.value,
+                    placeholder = stringResource(R.string.username),
+                ),
+                FieldConfig(
+                    initial = AppSettings.webdavPassword.value,
+                    placeholder = stringResource(R.string.password),
+                    keyboardType = KeyboardType.Password,
+                    isPassword = true,
+                ),
+            ),
+            canSubmit = { it[0].isNotBlank() },
+            testFailedRes = R.string.webdav_test_failed,
+            onTest = { (url, username, password) ->
+                com.music.raaga.data.webdav.WebDavRepository.testConnection(
+                    url.trim(),
+                    username.trim(),
+                    password,
+                )
+            },
+            onSave = { (url, username, password) ->
+                AppSettings.setWebDavUrl(url.trim())
+                AppSettings.setWebDavUsername(username.trim())
+                AppSettings.setWebDavPassword(password)
+                onDismissWebDavEditor()
+            },
+            onDismiss = onDismissWebDavEditor,
+        )
+    }
+
+    if (showSmbEditor) {
+        BackHandler { onDismissSmbEditor() }
+        ServerEditorHost(
+            hazeState = hazeState,
+            title = stringResource(R.string.smb),
+            description = stringResource(R.string.smb_description),
+            fields = listOf(
+                FieldConfig(
+                    initial = AppSettings.smbHost.value,
+                    placeholder = stringResource(R.string.smb_server_hint),
+                    keyboardType = KeyboardType.Uri,
+                ),
+                FieldConfig(
+                    initial = AppSettings.smbShare.value,
+                    placeholder = stringResource(R.string.smb_share_hint),
+                ),
+                FieldConfig(
+                    initial = AppSettings.smbBasePath.value,
+                    placeholder = stringResource(R.string.smb_folder_hint),
+                ),
+                FieldConfig(
+                    initial = AppSettings.smbUsername.value,
+                    placeholder = stringResource(R.string.username),
+                ),
+                FieldConfig(
+                    initial = AppSettings.smbPassword.value,
+                    placeholder = stringResource(R.string.password),
+                    keyboardType = KeyboardType.Password,
+                    isPassword = true,
+                ),
+            ),
+            canSubmit = { it[0].isNotBlank() && it[1].isNotBlank() },
+            testFailedRes = R.string.smb_test_failed,
+            onTest = { (host, share, folder, username, password) ->
+                com.music.raaga.data.smb.SmbRepository.testConnection(
+                    host.trim(),
+                    share.trim(),
+                    folder.trim(),
+                    username.trim(),
+                    password,
+                )
+            },
+            onSave = { (host, share, folder, username, password) ->
+                AppSettings.setSmbHost(host.trim())
+                AppSettings.setSmbShare(share.trim())
+                AppSettings.setSmbBasePath(folder.trim())
+                AppSettings.setSmbUsername(username.trim())
+                AppSettings.setSmbPassword(password)
+                onDismissSmbEditor()
+            },
+            onDismiss = onDismissSmbEditor,
+        )
+    }
+
+    val uploadConflict by com.music.raaga.data.webdav.WebDavUploads.conflict.collectAsStateWithLifecycle()
+    uploadConflict?.let { req ->
+        var applyToAll by remember(req) { mutableStateOf(false) }
+        val answer: (com.music.raaga.data.webdav.WebDavUploads.Choice) -> Unit = { choice ->
+            req.answer.complete(
+                com.music.raaga.data.webdav.WebDavUploads.Resolution(choice, applyToAll),
+            )
+        }
+        BackHandler { answer(com.music.raaga.data.webdav.WebDavUploads.Choice.SKIP) }
+        WebDavConflictAlert(
+            hazeState = hazeState,
+            fileName = req.fileName,
+            showApplyToAll = req.remaining > 0,
+            applyToAll = applyToAll,
+            onApplyToAllChange = { applyToAll = it },
+            onOverwrite = { answer(com.music.raaga.data.webdav.WebDavUploads.Choice.OVERWRITE) },
+            onKeepBoth = { answer(com.music.raaga.data.webdav.WebDavUploads.Choice.KEEP_BOTH) },
+            onSkip = { answer(com.music.raaga.data.webdav.WebDavUploads.Choice.SKIP) },
+            onDismiss = { answer(com.music.raaga.data.webdav.WebDavUploads.Choice.SKIP) },
+        )
+    }
+
+    if (showDiscordLogin) {
+        BackHandler { onDismissDiscordLogin() }
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            Column(Modifier.fillMaxSize()) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = onDismissDiscordLogin) {
+                        Icon(
+                            Icons.Rounded.Close,
+                            contentDescription = stringResource(R.string.close),
+                            tint = MaterialTheme.colorScheme.onBackground,
+                        )
+                    }
+                    Text(
+                        "Sign in to Discord",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                }
+                DiscordLoginScreen(
+                    onTokenCaptured = { token ->
+                        AppSettings.setDiscordToken(token)
+                        onDismissDiscordLogin()
+                    },
+                )
+            }
+        }
+    }
+
+    if (showSpotifyCanvasAuth) {
+        BackHandler { onDismissSpotifyCanvasAuth() }
+        SpotifyCanvasAuthScreen(
+            onNavigateUp = onDismissSpotifyCanvasAuth,
+        )
+    }
+
+    discordDialog?.let { which ->
+        DiscordDialogHost(
+            which = which,
+            hazeState = hazeState,
+            onDismiss = onDismissDiscordDialog,
+        )
+    }
+
+    if (editingPartyServer) {
+        PartyServerEditor(
+            hazeState = hazeState,
+            onDismiss = onDismissPartyServer,
+        )
+    }
+
+    if (editingSignatureApi) {
+        SignatureApiEditor(
+            hazeState = hazeState,
+            onDismiss = onDismissSignatureApi,
+        )
+    }
+
+    editingSource?.let { config ->
+        SourceEditorAlert(
+            hazeState = hazeState,
+            config = config,
+            onDismiss = onDismissSource,
+            onSaved = onDismissSource,
+            onDelete = {
+                SourceRegistry.remove(config.id)
+                onDismissSource()
+            },
+            scope = scope,
+        )
+    }
 }
 
 /**
