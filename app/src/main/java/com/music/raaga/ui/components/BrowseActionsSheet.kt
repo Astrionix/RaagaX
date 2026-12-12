@@ -22,6 +22,8 @@ import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import com.music.raaga.data.spotify.SPOTIFY_PAGE_PREFIX
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
@@ -167,6 +169,7 @@ fun BrowseActionsSheet(
      */
     isPinned: Boolean = false,
     onTogglePin: (() -> Unit)? = null,
+    onAddSongs: (() -> Unit)? = null,
     onEditPlaylist: (() -> Unit)? = null,
     onRename: ((String) -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
@@ -346,6 +349,9 @@ fun BrowseActionsSheet(
                 onClick = it,
             )
         }
+        onAddSongs?.let {
+            ActionRow(Icons.Rounded.Add, stringResource(R.string.add_songs), onClick = it)
+        }
         if (onEditPlaylist != null) {
             ActionRow(Icons.Rounded.Edit, stringResource(R.string.edit_playlist), onClick = onEditPlaylist)
         }
@@ -362,7 +368,14 @@ fun BrowseActionsSheet(
             if (confirmingDelete) {
                 ActionRow(
                     icon = Icons.Rounded.DeleteForever,
-                    label = stringResource(R.string.delete_playlist_confirmation, target.title),
+                    label = stringResource(
+                        if (target.browseId?.startsWith(SPOTIFY_PAGE_PREFIX) == true) {
+                            R.string.delete_spotify_playlist_question
+                        } else {
+                            R.string.delete_playlist_confirmation
+                        },
+                        target.title,
+                    ),
                     tint = MaterialTheme.colorScheme.error,
                     onClick = onDelete,
                 )
