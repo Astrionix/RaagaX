@@ -4,6 +4,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import com.music.raaga.ui.player.PlayerPlatform
 import com.music.raaga.data.DebugLog
 import com.music.raaga.data.TrackLog
+import com.music.raaga.data.aifilter.AiSongs
 import com.music.raaga.data.innertube.InnerTubeXResolver
 import com.music.raaga.data.innertube.StreamResolver
 import com.music.raaga.data.innertube.potoken.PoTokenGenerator
@@ -28,6 +29,21 @@ import org.jetbrains.compose.resources.painterResource
 
 fun main() {
     DesktopWindowVisibility.install()
+    DesktopLossless.install()
+    com.music.raaga.data.spotify.SpotifyLibrary.auth = com.music.raaga.data.spotify.SpotifyLibrary.Auth {
+        val bearer = DesktopSpotifyToken.accessToken() ?: return@Auth null
+        com.music.raaga.data.spotify.SpotifyLibrary.Tokens(bearer, DesktopSpotifyToken.clientToken())
+    }
+    com.music.raaga.data.spotify.SpotifyAccount.isLikeSyncEnabled = { DesktopAppUiHost.spotifyLikeSync.value }
+    com.music.raaga.data.spotify.SpotifyAccount.onClearSpotifySections = {
+        val hidden = DesktopAppUiHost.homeHiddenSections.value
+        if (!hidden.containsAll(com.music.raaga.data.SPOTIFY_SECTIONS)) {
+            DesktopAppUiHost.setHomeSections(
+                DesktopAppUiHost.homeSectionOrder.value,
+                hidden + com.music.raaga.data.SPOTIFY_SECTIONS,
+            )
+        }
+    }
     // The player is the phone's, from the shared UI module; this is what it reads underneath.
     PlayerPlatform.install(DesktopPlayerHost)
     com.music.raaga.ui.AppUi.install(DesktopAppUiHost)
@@ -37,6 +53,10 @@ fun main() {
         DesktopTrackLog.log("$tag/$level: $message" + (error?.let { " (${it.message})" } ?: ""))
     }
     LyricsTranslation.cacheDir = DesktopMediaCache.directory.toFile()
+    AiSongs.cacheDir = DesktopMediaCache.directory.toFile()
+    AiSongs.warmUp()
+    // On unless the listener turned it off; see AiSongs.
+    AiSongs.hide.value = DesktopPersistence().boolean(KEY_HIDE_AI_SONGS, true)
     // YouTube playback is the phone's StreamResolver over InnerTubeX, with BotGuard PoTokens
     // minted in JavaFX's WebView where the phone uses Android's.
     TrackLog.echo = { level, tag, message, error ->
@@ -238,3 +258,6 @@ private fun desktopMain() = application {
 
 private const val MIN_WINDOW_WIDTH_DP = 900.0
 private const val MIN_WINDOW_HEIGHT_DP = 600.0
+
+/** Desktop's own key for [AiSongs.hide], which the phone keeps in AppSettings. */
+internal const val KEY_HIDE_AI_SONGS = "hide_ai_songs"
