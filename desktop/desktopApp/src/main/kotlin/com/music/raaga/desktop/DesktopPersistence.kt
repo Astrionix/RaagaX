@@ -103,6 +103,13 @@ class DesktopPersistence {
     fun saveSourceEnabled(sourceId: String, enabled: Boolean) =
         saveBoolean("source_${sourceId}_enabled", enabled)
 
+    fun directSourceStream(): Boolean = boolean(KEY_DIRECT_SOURCE_STREAM, false)
+
+    fun saveDirectSourceStream(enabled: Boolean) {
+        saveBoolean(KEY_DIRECT_SOURCE_STREAM, enabled)
+        DesktopSourceRegistry.setDirectSourceStream(enabled)
+    }
+
     /** The source list is the desktop equivalent of Android's encrypted SourceRegistry state. */
     internal fun sourceConfigs(): List<DesktopSourceConfig> {
         val protected = DesktopPreferenceChunks.read(preferences, KEY_SOURCE_CONFIGS_PROTECTED)
@@ -130,6 +137,12 @@ class DesktopPersistence {
         val initial = (stored ?: migrateLegacySources())
             .filterNot { it.kind == DesktopSourceKind.MODULE }
         val withBuiltIns = initial.toMutableList().apply {
+            if (none { it.kind == DesktopSourceKind.TIDAL }) {
+                add(DesktopSourceConfig("tidal", DesktopSourceKind.TIDAL, enabled = false))
+            }
+            if (none { it.kind == DesktopSourceKind.QOBUZ }) {
+                add(DesktopSourceConfig("qobuz", DesktopSourceKind.QOBUZ, enabled = false))
+            }
             if (none { it.kind == DesktopSourceKind.JIOSAAVN }) {
                 add(
                     DesktopSourceConfig(
@@ -196,6 +209,9 @@ class DesktopPersistence {
 
     fun string(key: String, default: String = ""): String =
         DesktopPreferenceChunks.read(preferences, key) ?: default
+
+    fun stringOrNull(key: String): String? =
+        DesktopPreferenceChunks.read(preferences, key)
 
     fun saveString(key: String, value: String) =
         DesktopPreferenceChunks.write(preferences, key, value)
@@ -306,6 +322,7 @@ class DesktopPersistence {
         private const val KEY_AUDIO_QUALITY_RUNGS = "audio_quality_rungs"
         const val KEY_SOURCE_CONFIGS = "source_configs"
         const val KEY_SOURCE_CONFIGS_PROTECTED = "source_configs_dpapi_v1"
+        private const val KEY_DIRECT_SOURCE_STREAM = "direct_source_stream"
         const val MAX_HISTORY = 100
         const val MAX_QUEUE = 200
         const val DELIMITER = "|"
