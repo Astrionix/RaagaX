@@ -1,5 +1,6 @@
 package com.music.raaga.ui.player
 import com.music.raaga.ui.components.copyOnLongPress
+import com.music.raaga.ui.components.titleBadges
 import androidx.compose.ui.res.stringResource
 import com.music.raaga.R
 import dev.chrisbanes.haze.HazeState
@@ -470,11 +471,7 @@ internal fun LandscapeCredits(
                     style = MaterialTheme.typography.titleLarge,
                     color = Color.White,
                     onOverflowChange = { titleOverflowing = it },
-                    leading = if (song.isExplicit == true) {
-                        { ExplicitBadge(artistColor) }
-                    } else {
-                        null
-                    },
+                    leading = titleBadges(song, artistColor),
                     modifier = Modifier.copyOnLongPress(
                         textToCopy = song.title,
                         toastMessage = stringResource(R.string.copied_title_format, song.title),
@@ -584,7 +581,7 @@ internal fun LandscapeLyricsPane(
         ) {
             // Fixed slots either side whether or not the toggles are drawn, so
             // the status line stays centred as lyrics arrive.
-            Box(Modifier.size(34.dp)) { if (hasLyrics) romanizationToggle() }
+            Box(Modifier.width(SIDE_SLOT_WIDTH).height(34.dp)) { if (hasLyrics) romanizationToggle() }
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -593,7 +590,18 @@ internal fun LandscapeLyricsPane(
             ) {
                 LyricsStatusWithChange(status = status, onChange = onChangeProvider)
             }
-            Box(Modifier.size(34.dp)) { if (hasLyrics) translationToggle() }
+            Row(
+                modifier = Modifier.width(SIDE_SLOT_WIDTH),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            ) {
+                if (hasLyrics) {
+                    translationToggle()
+                    KaraokeToggleButton(enabled = true)
+                }
+            }
         }
     }
 }
+
+/** Both side slots of the lyrics bar: karaoke and translate on the right, matched on the left so the status stays centred. */
+private val SIDE_SLOT_WIDTH = 76.dp
