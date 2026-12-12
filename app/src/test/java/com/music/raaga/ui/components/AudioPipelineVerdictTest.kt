@@ -65,4 +65,19 @@ class AudioPipelineVerdictTest {
         )
         assertEquals("Yes (16-bit PCM)", verdict)
     }
+
+    @Test
+    fun reverbTurnsOffBitExactVerdict() {
+        val verdict = bitExactVerdict(
+            dsd = false,
+            bitPerfect = BitPerfectOutput.Status(),
+            outputExact = true,
+            outputExactDetail = "24-bit PCM to Float32",
+            loudnessActive = false,
+            eqActive = false,
+            spatialActive = false,
+            reverbActive = true,
+        )
+        assertEquals("No — reverb", verdict)
+    }
 }
