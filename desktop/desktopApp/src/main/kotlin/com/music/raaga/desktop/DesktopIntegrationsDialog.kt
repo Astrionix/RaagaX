@@ -57,6 +57,9 @@ internal fun DesktopIntegrationsDialog(
     onOpenListenBrainz: () -> Unit,
     onOpenDiscordToken: () -> Unit,
     onOpenSpotify: () -> Unit = {},
+    spotifyConnected: Boolean = false,
+    onOpenSpotifyPlaylists: () -> Unit = {},
+    onDisconnectSpotify: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     var choosing by remember { mutableStateOf<DiscordChoice?>(null) }
@@ -73,7 +76,12 @@ internal fun DesktopIntegrationsDialog(
                 color = Color.White,
                 modifier = Modifier.padding(start = panelInset(20.dp), end = panelInset(20.dp), top = 18.dp, bottom = 12.dp),
             )
-            SpotifySection(onOpenSpotify)
+            SpotifySection(
+                onOpenSpotify = onOpenSpotify,
+                spotifyConnected = spotifyConnected,
+                onOpenPlaylists = { onDismiss(); onOpenSpotifyPlaylists() },
+                onDisconnect = onDisconnectSpotify,
+            )
             DiscordSection(song, onOpenDiscordToken, onChoose = { choosing = it }, onEdit = { editing = it })
             ScrobblingSection(onOpenLastfm, onOpenListenBrainz)
         }
@@ -401,17 +409,27 @@ private fun ScrobblingSection(onOpenLastfm: () -> Unit, onOpenListenBrainz: () -
 }
 
 @Composable
-private fun SpotifySection(onOpenSpotify: () -> Unit) {
+private fun SpotifySection(
+    onOpenSpotify: () -> Unit,
+    spotifyConnected: Boolean,
+    onOpenPlaylists: () -> Unit,
+    onDisconnect: () -> Unit,
+) {
     val authState by DesktopSpotifyAuthManager.authState.collectAsState()
+    val connected = spotifyConnected || authState is DesktopSpotifyAuthState.LoggedIn
     val subtitle = when (val state = authState) {
         is DesktopSpotifyAuthState.LoggedIn -> "Connected as ${state.displayName} • Liked Songs & Library Sync"
         is DesktopSpotifyAuthState.LoggingIn -> "Connecting to Spotify..."
-        else -> "Connect account to sync Liked Songs & import playlists"
+        else -> if (spotifyConnected) {
+            DesktopStrings["connected", "Connected"]
+        } else {
+            "Connect account to sync Liked Songs & import playlists"
+        }
     }
 
     PanelGroup(
         header = "Spotify",
-        footer = "Directly sync Spotify Liked Songs and batch import playlists into Raaga.",
+        footer = "Sign in to open your Spotify playlists, show Spotify Canvas, and batch import into Raaga.",
     ) {
         PanelActionRow(
             title = "Spotify Sync & Import",
@@ -419,6 +437,32 @@ private fun SpotifySection(onOpenSpotify: () -> Unit) {
             destructive = false,
             onClick = onOpenSpotify,
         )
+        if (connected) {
+            DesktopCardRule()
+            val likeSync by DesktopAppUiHost.spotifyLikeSync.collectAsState()
+            PanelSwitchRow(
+                title = DesktopStrings["spotify_like_sync", "Sync likes with Spotify"],
+                subtitle = DesktopStrings["spotify_like_sync_summary", "♡ also saves to and removes from Spotify Liked Songs"],
+                checked = likeSync,
+                onCheckedChange = DesktopAppUiHost::setSpotifyLikeSync,
+            )
+            DesktopCardRule()
+            PanelActionRow(
+                title = DesktopStrings["d_your_playlists", "Your playlists"],
+                subtitle = DesktopStrings["spotify_library_subtitle", "Your playlists and Liked Songs"],
+                destructive = false,
+                onClick = onOpenPlaylists,
+            )
+            if (spotifyConnected) {
+                DesktopCardRule()
+                PanelActionRow(
+                    title = DesktopStrings["spotify_disconnect", "Disconnect"],
+                    subtitle = DesktopStrings["d_spotify_sign_out_subtitle", "Signs out of Spotify; Canvas stops until you sign in again"],
+                    destructive = true,
+                    onClick = onDisconnect,
+                )
+            }
+        }
     }
 }
 
