@@ -1,6 +1,7 @@
 package com.music.raaga.ui.player
 
 import com.music.raaga.R
+import com.music.raaga.data.aifilter.AiSongs
 import com.music.raaga.ui.components.ExplicitSongTitle
 
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -244,6 +245,8 @@ internal fun InlineQueue(
     )
     val tracks = remember(queue, currentIndex) { splitQueue(queue, currentIndex) }
     val drag = rememberQueueDrag(listState, tracks, onMove, onDragActiveChange)
+    // The rows' "AI" badges: each song is looked up once, remembered after that.
+    LaunchedEffect(queue) { AiSongs.request(queue.map { it.videoId }) }
     val nowPlaying = tracks.nowPlaying
     val contextSong = tracks.context.firstOrNull()?.song
     val contextTitle = contextSong?.playbackSource?.takeIf { it.isNotBlank() }
