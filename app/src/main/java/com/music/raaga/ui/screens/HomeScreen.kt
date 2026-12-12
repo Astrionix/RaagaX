@@ -39,7 +39,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.platform.LocalConfiguration
@@ -62,7 +64,13 @@ import androidx.compose.material.icons.rounded.Storage
 import com.music.raaga.ui.icons.RaagaIcons
 import com.music.raaga.R
 import coil3.compose.AsyncImage
+import com.music.raaga.data.arrangedForHome
 import com.music.raaga.data.model.CARD_ART_PX
+import com.music.raaga.data.spotify.SpotifyAccount
+import com.music.raaga.data.spotify.SpotifyHomeFeed
+import com.music.raaga.data.spotify.withRaagaSections
+import com.music.raaga.ui.components.SourceBadge
+import com.music.raaga.ui.components.playlistSourceLogo
 import com.music.raaga.data.model.HEADER_ART_PX
 import com.music.raaga.data.model.HomeShelf
 import com.music.raaga.data.model.ROW_ART_PX
@@ -183,6 +191,9 @@ fun HomeScreen(
     loadingMore: Boolean = false,
     recentlyPlayedLoading: Boolean = false,
     replayYear: ReplayYearBadge? = null,
+    customizable: Boolean = false,
+    libraryPlaylists: List<ShelfItem> = emptyList(),
+    onSpotifySignIn: () -> Unit = {},
 ) {
     val recentsViewType by AppSettings.homeRecentsViewType.collectAsStateWithLifecycle()
     val showRecents by AppSettings.showHomeRecents.collectAsStateWithLifecycle()
@@ -190,7 +201,16 @@ fun HomeScreen(
     val showTopPicks by AppSettings.showHomeTopPicks.collectAsStateWithLifecycle()
     val showMoods by AppSettings.showHomeMoods.collectAsStateWithLifecycle()
     val squareVideoThumbnails by AppSettings.squareVideoThumbnails.collectAsStateWithLifecycle()
-
+    val sectionOrder by AppSettings.homeSectionOrder.collectAsStateWithLifecycle()
+    val hiddenSections by AppSettings.homeHiddenSections.collectAsStateWithLifecycle()
+    var customizing by remember { mutableStateOf(false) }
+    val spotifyPlaylists by SpotifyAccount.playlists.collectAsStateWithLifecycle()
+    val spotifyConnected by SpotifyAccount.connected.collectAsStateWithLifecycle()
+    val spotifyCharts by SpotifyHomeFeed.charts.collectAsStateWithLifecycle()
+    val spotifyHome by SpotifyHomeFeed.sections.collectAsStateWithLifecycle()
+    if (customizable) LaunchedEffect(spotifyConnected) { SpotifyHomeFeed.refresh(spotifyConnected) }
+    val yourPlaylistsTitle = stringResource(R.string.home_your_playlists)
+    val chartsTitle = stringResource(R.string.home_spotify_charts)
     val topPicksShelf by produceState<HomeShelf?>(initialValue = null, showTopPicks) {
         if (!showTopPicks) {
             value = null
@@ -244,6 +264,31 @@ fun HomeScreen(
             items = items,
         )
     }
+    val baseFeed = (state as? UiState.Success)?.data?.let { data ->
+        orderHomeShelves(
+            shelves = data,
+            showRecents = showRecents,
+            showVideos = showVideos,
+            showTopPicks = showTopPicks,
+            showMoods = showMoods,
+            topPicksShelf = topPicksShelf,
+        )
+    }
+    val fullFeed = baseFeed?.let { shelves ->
+        if (customizable) {
+            shelves.withRaagaSections(
+                libraryPlaylists = libraryPlaylists,
+                spotifyPlaylists = spotifyPlaylists,
+                charts = spotifyCharts,
+                spotifyHome = spotifyHome,
+                yourPlaylistsTitle = yourPlaylistsTitle,
+                chartsTitle = chartsTitle,
+            )
+        } else shelves
+    }
+    val feed = if (customizable && fullFeed != null) {
+        UiState.Success(fullFeed.arrangedForHome(sectionOrder, hiddenSections))
+    } else state
 
     PullToRefresh(
         refreshing = refreshing,
@@ -279,7 +324,7 @@ fun HomeScreen(
                     SignInBanner(onSignIn = onSignIn, modifier = Modifier.padding(bottom = 8.dp))
                 }
             }
-            when (state) {
+            when (val currentFeed = feed) {
                 is UiState.Loading -> {
                     if (recentlyPlayedLoading) {
                         recentlyPlayedSkeleton(listLayout = recentsViewType == LibraryViewType.LIST)
@@ -292,7 +337,7 @@ fun HomeScreen(
                     }
                 }
                 is UiState.Error -> item(key = "home_error") {
-                    MessageState(state.message, actionLabel = stringResource(R.string.retry), onAction = onRetry)
+                    MessageState(currentFeed.message, actionLabel = stringResource(R.string.retry), onAction = onRetry)
                 }
                 is UiState.Success -> {
                     if (recentlyPlayedLoading) {
@@ -302,14 +347,7 @@ fun HomeScreen(
                     // Recently Played lands, every real shelf must retain its
                     // compact-card layout instead of briefly becoming a hero.
                     itemsIndexedShelves(
-                        shelves = orderHomeShelves(
-                            shelves = state.data,
-                            showRecents = showRecents,
-                            showVideos = showVideos,
-                            showTopPicks = showTopPicks,
-                            showMoods = showMoods,
-                            topPicksShelf = topPicksShelf,
-                        ),
+                        shelves = currentFeed.data,
                         onItemClick = onItemClick,
                         onItemLongPress = onItemLongPress,
                         firstIsHero = !recentlyPlayedLoading,
@@ -325,9 +363,21 @@ fun HomeScreen(
                         },
                     )
                     if (loadingMore) feedMoreSkeleton()
+                    if (customizable) {
+                        item(key = "home_customize") { HomeCustomizePill(onClick = { customizing = true }) }
+                    }
                 }
             }
         }
+    }
+
+    if (customizing && fullFeed != null) {
+        HomeCustomizeSheet(
+            shelves = fullFeed,
+            spotifyConnected = spotifyConnected,
+            onSpotifySignIn = onSpotifySignIn,
+            onDismiss = { customizing = false },
+        )
     }
 
     if (onLoadMore != null && state is UiState.Success) {
@@ -369,6 +419,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
     shelves.forEachIndexed { index, shelf ->
         val baseKey = when {
             isRecentsShelf(shelf.title) -> "recents_shelf"
+            shelf.sectionKey != null -> "${shelf.sectionKey}_${shelf.title}"
             shelf.moreBrowseId != null -> shelf.moreBrowseId
             shelf.title.isNotBlank() -> "${shelf.title}_${shelf.subtitle}"
             else -> "shelf"
@@ -955,6 +1006,7 @@ internal fun Shelf(
                     item = item,
                     onClick = { onItemClick(item) },
                     onLongPress = onItemLongPress?.let { { it(item) } },
+                    source = if (shelf.sourceBadges) playlistSourceLogo(item.browseId) else null,
                 )
             }
         }
@@ -1050,6 +1102,7 @@ internal fun ShelfCard(
     modifier: Modifier = Modifier.width(SHELF_CARD_WIDTH),
     /** Set on a Library playlist card that's in [AppSettings.pinnedPlaylists][com.music.raaga.data.settings.AppSettings.pinnedPlaylists]. */
     isPinned: Boolean = false,
+    @androidx.annotation.DrawableRes source: Int? = null,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
@@ -1152,6 +1205,10 @@ internal fun ShelfCard(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
             )
+            source?.let {
+                Spacer(Modifier.width(6.dp))
+                SourceBadge(it)
+            }
         }
         val displaySubtitle = localizeCardSubtitle(item.subtitle)
         Text(
