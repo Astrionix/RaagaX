@@ -3,15 +3,17 @@ package com.music.raaga.playback.audio
 import android.util.Log
 import com.music.raaga.BuildConfig
 import com.music.raaga.playback.EqualizerProcessor
+import com.music.raaga.playback.KaraokeProcessor
 import com.music.raaga.playback.LoudnessProcessor
+import com.music.raaga.playback.ReverbProcessor
 import com.music.raaga.playback.SpatialAudioProcessor
 import com.music.raaga.playback.TransitionFilterProcessor
 
 /**
  * Composite DSP chain executing Raaga's custom audio processors in their canonical sequence:
  *
- * AudioBlock(Float32) -> LoudnessProcessor -> SpatialAudioProcessor -> EqualizerProcessor
- *   -> TransitionFilterProcessor -> AudioBlock(Float32)
+ * AudioBlock(Float32) -> KaraokeProcessor -> LoudnessProcessor -> SpatialAudioProcessor -> EqualizerProcessor
+ *   -> ReverbProcessor -> TransitionFilterProcessor -> AudioBlock(Float32)
  *
  * Operates purely on in-place Float32 audio blocks without intermediate fixed-point quantization,
  * preserving full dynamic range and headroom.
@@ -44,7 +46,15 @@ class DspChain(
     val transition: TransitionFilterProcessor = TransitionFilterProcessor(),
     val loudness: LoudnessProcessor = LoudnessProcessor(),
     private val bitPerfect: Boolean = false,
+    val reverb: ReverbProcessor = ReverbProcessor(),
+    val karaoke: KaraokeProcessor = KaraokeProcessor(),
 ) : FloatAudioProcessor {
+
+    /**
+     * The next block's position in its track, in microseconds, as the sink
+     * knows it; lets karaoke line its neural stems up. Unknown by default.
+     */
+    var blockMediaTimeUs: Long = KaraokeProcessor.TIME_UNKNOWN
 
     constructor(
         loudness: LoudnessProcessor,
@@ -52,21 +62,26 @@ class DspChain(
         equalizer: EqualizerProcessor,
         transition: TransitionFilterProcessor,
         bitPerfect: Boolean = false,
-    ) : this(spatial, equalizer, transition, loudness, bitPerfect)
+        reverb: ReverbProcessor = ReverbProcessor(),
+        karaoke: KaraokeProcessor = KaraokeProcessor(),
+    ) : this(spatial, equalizer, transition, loudness, bitPerfect, reverb, karaoke)
 
     private var currentSampleRate: Int = 0
     private var processCounter: Long = 0L
 
     override fun configure(sampleRate: Int, channelCount: Int) {
         this.currentSampleRate = sampleRate
+        karaoke.configure(sampleRate, channelCount)
         loudness.configure(sampleRate, channelCount)
         spatial.configure(sampleRate, channelCount)
         equalizer.configure(sampleRate, channelCount)
+        reverb.configure(sampleRate, channelCount)
         transition.configure(sampleRate, channelCount)
     }
 
     fun onStreamBoundary() {
         loudness.flush()
+        karaoke.onStreamBoundary()
     }
 
     override fun process(block: AudioBlock) {
@@ -82,12 +97,14 @@ class DspChain(
                     val sr = currentSampleRate
                     val spatialOn = spatial.enabled
                     val eqOn = equalizer.isEnabled
+                    val reverbOn = reverb.isActive
+                    val karaokeOn = if (karaoke.isUsingStems) "neural" else karaoke.isActive.toString()
                     val transitionOn = transition.isFiltering
                     val gainDb = loudness.snapshot.appliedGainDb
                     Log.d(
                         TAG,
                         "process() #$count frames=$frames sr=$sr loudness=${gainDb}dB " +
-                            "spatial=$spatialOn eq=$eqOn transition=$transitionOn",
+                            "spatial=$spatialOn eq=$eqOn reverb=$reverbOn karaoke=$karaokeOn transition=$transitionOn",
                     )
                 } catch (_: Throwable) {
                 }
@@ -99,26 +116,33 @@ class DspChain(
             spatialEnabled = spatial.enabled,
             transitionFiltering = transition.isFiltering,
             echoEngaged = transition.isEchoing,
+            reverbActive = reverb.isActive,
         )
+        karaoke.process(block.samples, block.sampleCount, blockMediaTimeUs)
         loudness.process(block)
         spatial.process(block)
         equalizer.process(block)
+        reverb.process(block.samples, block.sampleCount)
         transition.process(block)
     }
 
     @Suppress("DEPRECATION")
     override fun flush() {
+        karaoke.reset()
         loudness.flush()
         spatial.flush()
         equalizer.flush()
+        reverb.reset()
         transition.flush()
     }
 
     override fun reset() {
         processCounter = 0L
+        karaoke.reset()
         loudness.reset()
         spatial.reset()
         equalizer.reset()
+        reverb.reset()
         transition.reset()
     }
 
@@ -133,4 +157,5 @@ internal fun dspNeedsLimiter(
     spatialEnabled: Boolean,
     transitionFiltering: Boolean,
     echoEngaged: Boolean,
-): Boolean = equalizerShaping || spatialEnabled || transitionFiltering || echoEngaged
+    reverbActive: Boolean = false,
+): Boolean = equalizerShaping || spatialEnabled || transitionFiltering || echoEngaged || reverbActive
