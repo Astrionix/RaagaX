@@ -413,6 +413,8 @@ data class ShelfItem(
     val videoId: String?,
     val browseId: String?,
     val isVideo: Boolean = false,
+    /** The release's own artist (its menu's "Go to artist"), where a card names one. */
+    val artistId: String? = null,
 )
 
 /**
@@ -466,6 +468,10 @@ data class HomeShelf(
     val subtitle: String = "",
     val moreBrowseId: String? = null,
     val moreParams: String? = null,
+    /** Draw the service's badge on each playlist card (mixed-source or Spotify rows on Home). */
+    val sourceBadges: Boolean = false,
+    /** Customize Home's stable key when it differs from [title] (localized rows, or Spotify's Home grouped under one). */
+    val sectionKey: String? = null,
 )
 
 /**
