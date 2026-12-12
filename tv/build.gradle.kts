@@ -52,6 +52,12 @@ val listenTogetherServer: String = (
         ?: "https://raaga-listen-together.onrender.com"
     ).trim().trimEnd('/')
 
+val losslessUserAgent: String = (
+    localProps.getProperty("LOSSLESS_USER_AGENT")
+        ?: System.getenv("LOSSLESS_USER_AGENT")
+        ?: ""
+    ).trim().ifEmpty { "Mornye/5.4.0" }
+
 /*
  * Bump this by hand before cutting each sideloaded test build ("beta2",
  * "beta3", ...) and blank it out before cutting the real release. Marks the
@@ -101,6 +107,11 @@ android {
         // the updater installs the TV app here, never the phone app. See
         // AppUpdateChecker.apkAssetUrl.
         buildConfigField("String", "UPDATE_APK_PREFIX", "\"RaagaTV-\"")
+        buildConfigField(
+            "String",
+            "LOSSLESS_USER_AGENT",
+            "\"${losslessUserAgent.replace("\\", "\\\\").replace("\"", "\\\"")}\"",
+        )
     }
 
     splits {
