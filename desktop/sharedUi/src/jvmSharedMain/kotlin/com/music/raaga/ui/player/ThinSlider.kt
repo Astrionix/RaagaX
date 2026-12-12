@@ -137,6 +137,15 @@ fun ThinSlider(
     // beat; a version swap's crossfade follows the audio engine and fades when it finishes.
     // An Automix blend has its own treatment — the beat pulse — and keeps the fill.
     val sheenVisible = shownLoading || (mixing && mixPulse?.active != true)
+    var shownWindow by remember { mutableStateOf(transitionWindow) }
+    LaunchedEffect(transitionWindow) {
+        if (transitionWindow != null) shownWindow = transitionWindow
+    }
+    val windowAlpha by animateFloatAsState(
+        targetValue = if (transitionWindow != null) 1f else 0f,
+        animationSpec = tween(durationMillis = WINDOW_FADE_MS, easing = FastOutSlowInEasing),
+        label = "transitionWindowAlpha",
+    )
     val fillFactor by animateFloatAsState(
         targetValue = if (sheenVisible) 0f else 1f,
         animationSpec = tween(durationMillis = MORPH_MS, easing = FastOutSlowInEasing),
@@ -198,14 +207,30 @@ fun ThinSlider(
             // once the playhead reaches the window the transition is no longer
             // upcoming, and the ordinary progress colour taking it over is what
             // says so.
-            transitionWindow?.let { window ->
+            shownWindow?.takeIf { windowAlpha > 0f }?.let { window ->
                 val from = size.width * window.start.coerceIn(0f, 1f)
                 val to = size.width * window.endInclusive.coerceIn(0f, 1f)
-                if (to > from) {
+                val span = to - from
+                if (span > 0f) {
+                    val feather = (span * WINDOW_FEATHER_SHARE)
+                        .coerceIn(WINDOW_FEATHER_MIN.toPx(), WINDOW_FEATHER_MAX.toPx())
+                        .coerceAtMost(span / 2f)
+                    val f = feather / span
+                    val full = markerColor.alpha * windowAlpha
+                    val ramp = (0..WINDOW_FEATHER_STEPS).map { step ->
+                        val t = step / WINDOW_FEATHER_STEPS.toFloat()
+                        t to markerColor.copy(alpha = full * t * t * (3f - 2f * t))
+                    }
+                    val stops = ramp.map { (t, c) -> f * t to c } +
+                        ramp.reversed().map { (t, c) -> 1f - f * t to c }
                     drawRoundRect(
-                        color = markerColor,
-                        topLeft = Offset(from, barTop),
-                        size = Size(to - from, barHeight),
+                        brush = Brush.horizontalGradient(
+                            colorStops = stops.toTypedArray(),
+                            startX = from,
+                            endX = to,
+                        ),
+                        topLeft = Offset(0f, barTop),
+                        size = Size(size.width, barHeight),
                         cornerRadius = radius,
                     )
                 }
@@ -278,6 +303,11 @@ fun ThinSlider(
 }
 
 private const val SHEEN_BAND_FRACTION = 0.34f
+private const val WINDOW_FEATHER_SHARE = 0.4f
+private val WINDOW_FEATHER_MIN = 6.dp
+private val WINDOW_FEATHER_MAX = 40.dp
+private const val WINDOW_FEATHER_STEPS = 6
+private const val WINDOW_FADE_MS = 500
 
 /**
  * One beat clock for everything that pulses with an Automix blend — the seek bar's fill and
