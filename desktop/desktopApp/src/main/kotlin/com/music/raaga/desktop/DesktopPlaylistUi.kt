@@ -1,5 +1,6 @@
 package com.music.raaga.desktop
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -23,6 +24,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Link
@@ -46,8 +48,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -55,16 +61,25 @@ import androidx.compose.ui.unit.dp
 import com.music.raaga.data.model.PlaylistPrivacy
 import com.music.raaga.data.model.Song
 import com.music.raaga.data.model.UserPlaylist
+import com.music.raaga.data.spotify.SpotifyPlaylist
+import com.music.raaga.sharedui.resources.Res as SharedRes
+import com.music.raaga.sharedui.resources.ic_logo
+import com.music.raaga.sharedui.resources.ic_youtube_music
+import com.music.raaga.sharedui.resources.spotify_logo
+import com.music.raaga.ui.components.SourceBadge
+import com.music.raaga.ui.crop.CoverCropDialog
 import com.music.raaga.ui.icons.RaagaIcons
+import org.jetbrains.compose.resources.DrawableResource
+import org.jetbrains.compose.resources.painterResource
 
 /** Where a track goes: one of the account's playlists, a local one, or a new one. */
 @Composable
 internal fun DesktopPlaylistDialog(
-    song: Song?,
+    songs: List<Song>,
     accountPlaylists: List<UserPlaylist>,
     localPlaylists: List<DesktopPlaylist>,
     signedIn: Boolean,
-    /** Whether [song] is something YouTube can be asked to hold. */
+    /** Whether every one of [songs] is something YouTube can be asked to hold. */
     canUseAccount: Boolean,
     busy: Boolean,
     error: String?,
@@ -72,30 +87,47 @@ internal fun DesktopPlaylistDialog(
     onPickLocal: (DesktopPlaylist) -> Unit,
     onCreate: (String, PlaylistPrivacy) -> Unit,
     onDismiss: () -> Unit,
+    /** The Spotify account's own playlists (Liked Songs first); any track can go in, matched to Spotify's. */
+    spotifyPlaylists: List<SpotifyPlaylist> = emptyList(),
+    onPickSpotify: (SpotifyPlaylist) -> Unit = {},
+    /** Makes it on Spotify instead: name, public, cover JPEG. Null (signed out of Spotify) hides the choice. */
+    onCreateSpotify: ((String, Boolean, ByteArray?) -> Unit)? = null,
 ) {
-    var creating by remember { mutableStateOf(song == null) }
+    var creating by remember { mutableStateOf(songs.isEmpty()) }
 
     DesktopDialogFrame(onDismiss = onDismiss) {
         if (creating) {
             NewPlaylistForm(
                 // Nowhere to go back to when the dialog opened onto the form; its own dismiss is
                 // the way out.
-                onBack = if (song == null) null else ({ creating = false }),
+                onBack = if (songs.isEmpty()) null else ({ creating = false }),
                 signedIn = signedIn && canUseAccount,
                 busy = busy,
                 error = error,
                 onCreate = onCreate,
+                onCreateSpotify = onCreateSpotify,
             )
             return@DesktopDialogFrame
         }
 
-        DialogHeading("Add to playlist", song?.let { "${it.title} — ${it.artist}" }.orEmpty())
+        DialogHeading(
+            if (songs.size > 1) {
+                "Add ${songs.size} songs"
+            } else {
+                DesktopStrings["add_to_playlist", "Add to playlist"]
+            },
+            songs.singleOrNull()?.let { "${it.title} — ${it.artist}" }.orEmpty(),
+        )
         error?.let { DialogError(it) }
-        DialogAction(RaagaIcons.Plus, "New playlist", enabled = !busy) { creating = true }
+        DialogAction(RaagaIcons.Plus, DesktopStrings["new_playlist", "New playlist"], enabled = !busy) { creating = true }
 
         if (signedIn && !canUseAccount) {
             Text(
-                DesktopStrings["d_this_track_is_not_from_youtube_music_so_it_can_only_go_i", "This track is not from YouTube Music, so it can only go in a playlist kept here."],
+                if (songs.size > 1) {
+                    DesktopStrings["d_some_tracks_not_from_youtube_music", "Some of these tracks are not from YouTube Music, so they can only go in a playlist kept here."]
+                } else {
+                    DesktopStrings["d_this_track_is_not_from_youtube_music_so_it_can_only_go_i", "This track is not from YouTube Music, so it can only go in a playlist kept here."]
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = DesktopSecondary,
                 modifier = Modifier.padding(horizontal = 22.dp, vertical = 4.dp),
@@ -103,13 +135,13 @@ internal fun DesktopPlaylistDialog(
         }
         val account = if (canUseAccount) accountPlaylists else emptyList()
         when {
-            busy && account.isEmpty() && localPlaylists.isEmpty() -> Box(
+            busy && account.isEmpty() && localPlaylists.isEmpty() && spotifyPlaylists.isEmpty() -> Box(
                 Modifier.fillMaxWidth().height(96.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 CircularProgressIndicator(color = DesktopAccent, modifier = Modifier.size(22.dp))
             }
-            account.isEmpty() && localPlaylists.isEmpty() -> Text(
+            account.isEmpty() && localPlaylists.isEmpty() && spotifyPlaylists.isEmpty() -> Text(
                 when {
                     !signedIn -> "No playlists on this computer yet. Sign in to see the ones on your account."
                     // Signed in, but this track cannot go on the account — so offering to sign in
@@ -131,7 +163,21 @@ internal fun DesktopPlaylistDialog(
                             playlist.title,
                             subtitle = playlist.subtitle,
                             enabled = !busy,
+                            badge = SharedRes.drawable.ic_youtube_music,
                         ) { onPickAccount(playlist) }
+                    }
+                }
+                if (spotifyPlaylists.isNotEmpty()) {
+                    item(key = "heading:spotify") { DialogSectionHeading(DesktopStrings["spotify", "Spotify"]) }
+                    items(spotifyPlaylists.size, key = { "spotify:" + spotifyPlaylists[it].id }) { index ->
+                        val playlist = spotifyPlaylists[index]
+                        DialogAction(
+                            RaagaIcons.Queue,
+                            playlist.name,
+                            subtitle = playlist.owner.orEmpty(),
+                            enabled = !busy,
+                            badge = SharedRes.drawable.spotify_logo,
+                        ) { onPickSpotify(playlist) }
                     }
                 }
                 if (localPlaylists.isNotEmpty()) {
@@ -143,6 +189,7 @@ internal fun DesktopPlaylistDialog(
                             playlist.title,
                             subtitle = "${playlist.songs.size} songs",
                             enabled = !busy,
+                            badge = SharedRes.drawable.ic_logo,
                         ) { onPickLocal(playlist) }
                     }
                 }
