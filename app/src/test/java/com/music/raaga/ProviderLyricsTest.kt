@@ -14,8 +14,8 @@ import org.junit.Test
 class ProviderLyricsTest {
 
     @Test
-    fun `the six imported providers are exposed`() {
-        assertEquals(16, LyricsSource.entries.size)
+    fun `the seven imported and lrc_red providers are exposed`() {
+        assertEquals(17, LyricsSource.entries.size)
         assertTrue(LyricsSource.entries.containsAll(listOf(
             LyricsSource.BETTER_LYRICS_PORTATO,
             LyricsSource.MEGALOBIZ,
