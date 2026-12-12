@@ -43,6 +43,22 @@ internal enum class DesktopSourceKind(
         supportsLossless = true,
         rank = 1,
     ),
+    TIDAL(
+        label = "Tidal",
+        detail = "Lossless FLAC · up to 24-bit / 192 kHz",
+        labels = listOf("FLAC", "Hi-Res", "Lossless"),
+        needsServer = false,
+        supportsLossless = true,
+        rank = 1,
+    ),
+    QOBUZ(
+        label = "Qobuz",
+        detail = "Lossless FLAC · up to 24-bit / 192 kHz",
+        labels = listOf("FLAC", "Hi-Res", "Lossless"),
+        needsServer = false,
+        supportsLossless = true,
+        rank = 1,
+    ),
     JIOSAAVN(
         label = "JioSaavn",
         detail = "High Quality · 320kbps",
