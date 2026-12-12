@@ -24,10 +24,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.music.raaga.BuildConfig
+import com.music.raaga.R
 import com.music.raaga.data.AppUpdateChecker
+import com.music.raaga.data.listentogether.ListenTogether
 import com.music.raaga.data.settings.AppSettings
 import com.music.raaga.data.settings.TvSettings
 import com.music.raaga.ui.MainViewModel
@@ -38,9 +42,11 @@ import com.music.raaga.ui.tv.components.TvListHeader
 import com.music.raaga.ui.tv.components.TvListRow
 import com.music.raaga.ui.tv.dialogs.TvAboutDialog
 import com.music.raaga.ui.tv.dialogs.TvEqualizerDialog
+import com.music.raaga.ui.tv.dialogs.TvReverbDialog
 import com.music.raaga.ui.tv.dialogs.TvLyricsSourcesDialog
 import com.music.raaga.ui.tv.dialogs.TvRefreshRateDialog
 import com.music.raaga.ui.tv.dialogs.TvScrobbleDialog
+import com.music.raaga.ui.tv.dialogs.TvSourcesDialog
 import com.music.raaga.ui.tv.dialogs.TvThemeDialog
 import com.music.raaga.ui.tv.dialogs.TvUpdateDialog
 import com.music.raaga.ui.tv.display.TvRefreshRateController
@@ -50,7 +56,7 @@ import com.music.raaga.ui.tv.theme.TvGlass
 import com.music.raaga.ui.tv.theme.TvType
 
 // Discord Rich Presence is hidden on TV for now; TvDiscordDialog is kept for when it returns.
-private enum class SettingsSheet { Theme, RefreshRate, Equalizer, Scrobbling, LyricsSources, Update, About }
+private enum class SettingsSheet { Spotify, Theme, RefreshRate, Equalizer, Reverb, Scrobbling, LyricsSources, Sources, Update, About }
 
 private const val DefaultBlurb = "Playback, sound and display preferences for Raaga on this TV."
 
@@ -69,12 +75,19 @@ fun TvSettingsScreen(
     TvChromePinned()
     val signedIn by viewModel.signedIn.collectAsState()
     val account by viewModel.account.collectAsState()
+    val spotifyToken by AppSettings.spotifySpdcToken.collectAsState()
+    val spotifyFirst by AppSettings.prioritizeSpotifyCanvas.collectAsState()
+    val spotifyProfile by com.music.raaga.data.spotify.SpotifyAccount.profile.collectAsState()
 
     val automix by AppSettings.smartFadeEnabled.collectAsState()
     val crossfade by AppSettings.crossfadeSeconds.collectAsState()
     val autoplay by AppSettings.autoplay.collectAsState()
+    val hideAiSongs by AppSettings.hideAiSongs.collectAsState()
     val skipSilence by AppSettings.skipSilence.collectAsState()
+    val directSource by AppSettings.directSourceStream.collectAsState()
+    val party by ListenTogether.state.collectAsState()
     val eqEnabled by AppSettings.equalizerEnabled.collectAsState()
+    val reverbEnabled by AppSettings.reverbEnabled.collectAsState()
     val spatial by TvSettings.spatialAudioEnabled.collectAsState()
     val loudness by AppSettings.loudnessNormalization.collectAsState()
     val usbDac by AppSettings.preferUsbDac.collectAsState()
@@ -91,6 +104,7 @@ fun TvSettingsScreen(
     val reduceTransparency by AppSettings.reduceDynamicBlur.collectAsState()
 
     var blurb by remember { mutableStateOf(DefaultBlurb) }
+    val context = LocalContext.current
     var sheet by remember { mutableStateOf<SettingsSheet?>(null) }
     val update by AppUpdateChecker.available.collectAsState()
 
@@ -140,6 +154,18 @@ fun TvSettingsScreen(
                     onClick = onOpenAccount,
                 )
             }
+            item {
+                TvListRow(
+                    title = stringResource(com.music.raaga.R.string.spotify),
+                    value = if (spotifyToken.isNotBlank()) {
+                        spotifyProfile?.displayName ?: stringResource(com.music.raaga.R.string.connected)
+                    } else {
+                        stringResource(com.music.raaga.R.string.not_connected)
+                    },
+                    onFocused = { blurb = context.getString(com.music.raaga.R.string.tv_blurb_spotify) },
+                    onClick = { sheet = SettingsSheet.Spotify },
+                )
+            }
 
             item { TvListHeader("Playback") }
             item {
@@ -177,10 +203,32 @@ fun TvSettingsScreen(
             }
             item {
                 TvListRow(
+                    title = stringResource(R.string.hide_ai_songs),
+                    value = onOff(hideAiSongs),
+                    onFocused = { blurb = context.getString(R.string.hide_ai_songs_subtitle) },
+                    onClick = { AppSettings.setHideAiSongs(!hideAiSongs) },
+                )
+            }
+            item {
+                TvListRow(
                     title = "Skip Silence",
                     value = onOff(skipSilence),
                     onFocused = { blurb = "Skips over silent stretches at the start and end of songs." },
                     onClick = { AppSettings.setSkipSilence(!skipSilence) },
+                )
+            }
+            item {
+                TvListRow(
+                    title = stringResource(R.string.direct_source_stream),
+                    value = onOff(directSource && !party.inParty),
+                    enabled = !party.inParty,
+                    onFocused = {
+                        blurb = context.getString(
+                            if (party.inParty) R.string.direct_source_stream_in_party
+                            else R.string.direct_source_stream_subtitle,
+                        )
+                    },
+                    onClick = { AppSettings.setDirectSourceStream(!directSource) },
                 )
             }
 
@@ -191,6 +239,14 @@ fun TvSettingsScreen(
                     value = onOff(eqEnabled),
                     onFocused = { blurb = "Shape the sound with presets or seven bands of your own." },
                     onClick = { sheet = SettingsSheet.Equalizer },
+                )
+            }
+            item {
+                TvListRow(
+                    title = stringResource(R.string.reverb),
+                    value = onOff(reverbEnabled),
+                    onFocused = { blurb = context.getString(R.string.reverb_tv_subtitle) },
+                    onClick = { sheet = SettingsSheet.Reverb },
                 )
             }
             item {
@@ -245,6 +301,16 @@ fun TvSettingsScreen(
                     onFocused = { blurb = "Plays a song's looping video artwork behind the player, when it has one." },
                     onClick = { AppSettings.setAnimatedCanvas(!canvas) },
                 )
+            }
+            if (canvas && spotifyToken.isNotBlank()) {
+                item {
+                    TvListRow(
+                        title = stringResource(com.music.raaga.R.string.prioritize_spotify_canvas),
+                        value = onOff(spotifyFirst),
+                        onFocused = { blurb = context.getString(com.music.raaga.R.string.prioritize_spotify_canvas_subtitle) },
+                        onClick = { AppSettings.setPrioritizeSpotifyCanvas(!spotifyFirst) },
+                    )
+                }
             }
             item {
                 TvListRow(
@@ -324,6 +390,13 @@ fun TvSettingsScreen(
             item { TvListHeader("Connections") }
             item {
                 TvListRow(
+                    title = stringResource(R.string.source),
+                    onFocused = { blurb = context.getString(R.string.tv_sources_message) },
+                    onClick = { sheet = SettingsSheet.Sources },
+                )
+            }
+            item {
+                TvListRow(
                     title = "Scrobbling",
                     onFocused = { blurb = "Last.fm and ListenBrainz." },
                     onClick = { sheet = SettingsSheet.Scrobbling },
@@ -360,11 +433,14 @@ fun TvSettingsScreen(
     }
 
     when (sheet) {
+        SettingsSheet.Spotify -> com.music.raaga.ui.tv.dialogs.TvSpotifyDialog(onDismiss = { sheet = null })
         SettingsSheet.Theme -> TvThemeDialog(onDismiss = { sheet = null })
         SettingsSheet.RefreshRate -> TvRefreshRateDialog(onDismiss = { sheet = null })
         SettingsSheet.Equalizer -> TvEqualizerDialog(onDismiss = { sheet = null })
+        SettingsSheet.Reverb -> TvReverbDialog(onDismiss = { sheet = null })
         SettingsSheet.Scrobbling -> TvScrobbleDialog(onDismiss = { sheet = null })
         SettingsSheet.LyricsSources -> TvLyricsSourcesDialog(onDismiss = { sheet = null })
+        SettingsSheet.Sources -> TvSourcesDialog(onDismiss = { sheet = null })
         SettingsSheet.Update -> update?.let { TvUpdateDialog(update = it, onDismiss = { sheet = null }) }
         SettingsSheet.About -> TvAboutDialog(onDismiss = { sheet = null })
         null -> Unit
