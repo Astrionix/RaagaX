@@ -3984,6 +3984,9 @@ fun RaagaDesktopApp() {
                                 }
                             },
                             onOpenSettings = { overlays.accounts = false; openSettings() },
+                            spotify = spotifyProfile,
+                            spotifyConnected = spotifySignedIn,
+                            onOpenSpotify = { overlays.accounts = false; overlays.spotifySync = true },
                             onDismiss = { overlays.accounts = false },
                         )
                     }
@@ -4040,19 +4043,40 @@ fun RaagaDesktopApp() {
                         )
                     }
                     if (overlays.playlistDialog || playlistTarget != null) {
+                        val targets = listOfNotNull(playlistTarget)
                         DesktopPlaylistDialog(
-                            song = playlistTarget,
+                            songs = targets,
                             accountPlaylists = accountPlaylists,
                             localPlaylists = playlists,
                             signedIn = youtubeSignedIn,
-                            canUseAccount = playlistTarget
-                                ?.let { DesktopSearchClient.isVideoId(it.videoId) } ?: true,
+                            canUseAccount = targets.all { DesktopSearchClient.isVideoId(it.videoId) },
                             busy = playlistBusy,
                             error = playlistError,
                             onPickAccount = ::addToAccountPlaylist,
                             onPickLocal = ::addToPlaylist,
+                            spotifyPlaylists = spotifyPlaylists.filter(SpotifyAccount::owns),
+                            onPickSpotify = ::addToSpotifyPlaylist,
                             onCreate = ::createPlaylist,
+                            onCreateSpotify = if (spotifySignedIn) ::createSpotifyPlaylist else null,
                             onDismiss = ::closePlaylistDialogs,
+                        )
+                    }
+                    openedCollection?.takeIf { addingSongs }?.let { page ->
+                        AddSongsDialog(
+                            browseId = page.browseId,
+                            alreadyIn = page.songs.mapTo(HashSet()) { it.videoId },
+                            title = DesktopStrings["add_songs", "Add songs"],
+                            placeholder = DesktopStrings["search_for_songs", "Search for songs"],
+                            doneLabel = DesktopStrings["done", "Done"],
+                            onAdded = { song, rowId ->
+                                openedCollection = openedCollection
+                                    ?.takeIf { it.browseId == page.browseId }
+                                    ?.let { it.copy(songs = it.songs + song.copy(setVideoId = rowId)) }
+                                    ?: openedCollection
+                                libraryStale = true
+                            },
+                            onDismiss = { addingSongs = false },
+                            artwork = { url, modifier -> DesktopArtwork(url, modifier) },
                         )
                     }
                     if (overlays.rename) {
@@ -4067,6 +4091,7 @@ fun RaagaDesktopApp() {
                     if (overlays.delete) {
                         DesktopDeletePlaylistDialog(
                             title = openedCollection?.title.orEmpty(),
+                            spotify = openedCollection?.browseId?.startsWith(SPOTIFY_PAGE_PREFIX) == true,
                             busy = playlistBusy,
                             error = playlistError,
                             onDelete = ::deleteOpenPlaylist,
@@ -4249,6 +4274,7 @@ fun RaagaDesktopApp() {
                                     onOpenLyricsSources = { overlays.settingsPage = DesktopSettingsPage.LYRICS_SOURCES },
                                     onOpenTranslationLanguage = { overlays.settingsPage = DesktopSettingsPage.TRANSLATION_LANGUAGE },
                                     onOpenEqualizer = { overlays.settingsPage = DesktopSettingsPage.EQUALIZER },
+                                    onOpenReverb = { overlays.settingsPage = DesktopSettingsPage.REVERB },
                                     onOpenAudioOutput = { overlays.settingsPage = DesktopSettingsPage.AUDIO_OUTPUT },
                                     onOpenListenTogether = { overlays.settingsPage = DesktopSettingsPage.LISTEN_TOGETHER },
                                     onShowNerdStatsChange = {
@@ -4385,6 +4411,7 @@ fun RaagaDesktopApp() {
                                     },
                                 )
                                 DesktopSettingsPage.EQUALIZER -> DesktopEqualizerDialog(onDismiss = ::goBack)
+                                DesktopSettingsPage.REVERB -> DesktopReverbDialog(onDismiss = ::goBack)
                                 DesktopSettingsPage.AUDIO_OUTPUT -> DesktopAudioOutputDialog(onDismiss = ::goBack)
                                 DesktopSettingsPage.LISTEN_TOGETHER -> DesktopListenTogetherDialog(
                                     autoplayEnabled = autoplay,
@@ -4427,6 +4454,15 @@ fun RaagaDesktopApp() {
                                     onOpenListenBrainz = { overlays.listenBrainzToken = true },
                                     onOpenDiscordToken = { overlays.discordToken = true },
                                     onOpenSpotify = { overlays.spotifySync = true },
+                                    spotifyConnected = spotifySignedIn,
+                                    onOpenSpotifyPlaylists = {
+                                        selectDestination(DesktopDestination.LIBRARY)
+                                        openSpotifyLibrary()
+                                    },
+                                    onDisconnectSpotify = {
+                                        DesktopSpotifyAuthManager.disconnect()
+                                        spotifyCanvasCookie = ""
+                                    },
                                     onDismiss = ::goBack,
                                 )
                                 DesktopSettingsPage.LICENSES -> DesktopLicensesPage(onDismiss = ::goBack)
@@ -4477,13 +4513,25 @@ fun RaagaDesktopApp() {
                             collection = openedCollection!!,
                             loadingMore = collectionLoadingMore,
                             onLoadMore = ::loadMoreCollectionSongs,
-                            onRename = { overlays.rename = true }.takeIf { openedCollection?.owned == true },
+                            onRename = { overlays.rename = true }.takeIf { openedCollection?.owned == true || ownsSpotifyPlaylist },
+                            onAddSongs = { addingSongs = true }.takeIf {
+                                openedCollection?.type == BrowseType.PLAYLIST && (openedCollection?.owned == true || ownsSpotifyPlaylist)
+                            },
                             onShare = openedCollection
                                 ?.takeIf { it.type == BrowseType.ALBUM || it.type == BrowseType.PLAYLIST }
+                                ?.takeUnless(::isLocalPlaylist)
                                 ?.let { collection -> { shareCollection(collection) } },
-                            onDelete = { overlays.delete = true }.takeIf { openedCollection?.owned == true },
+                            pinId = openedCollection
+                                ?.takeIf { it.type == BrowseType.PLAYLIST }
+                                ?.let { if (isLocalPlaylist(it)) LOCAL_PLAYLIST_PREFIX + it.browseId else it.browseId }
+                                ?.takeIf { id ->
+                                    id.startsWith(LOCAL_PLAYLIST_PREFIX) || id in DesktopAppUiHost.pinnedPlaylists.value ||
+                                        (libraryState as? UiState.Success)?.data?.shelves.orEmpty().any { shelf -> shelf.items.any { it.browseId == id } } ||
+                                        spotifyPlaylists.any { "$SPOTIFY_PAGE_PREFIX${it.id}" == id }
+                                },
+                            onDelete = { overlays.delete = true }.takeIf { openedCollection?.owned == true || ownsSpotifyPlaylist },
                             onRemoveFromPlaylist = ::removeFromOpenPlaylist
-                                .takeIf { openedCollection?.owned == true },
+                                .takeIf { openedCollection?.owned == true || ownsSpotifyPage },
                             likedIds = likedIds,
                             onPlaySongs = { songs, index ->
                                 playSongs(songs, index, openedCollection?.let { collectionSource(it) })
@@ -4504,8 +4552,13 @@ fun RaagaDesktopApp() {
                         )
                         destination == DesktopDestination.LISTEN_NOW -> HomeScreen(
                             state = homeState,
+                            customizable = true,
+                            onSpotifySignIn = { overlays.spotifySync = true },
+                            libraryPlaylists = libraryDeviceItems + (libraryState as? UiState.Success)?.data?.shelves.orEmpty().libraryPlaylists(),
                             listState = homeListState,
-                            onItemClick = { item, shelfTitle -> openShelfItem(item, shelfTitle) },
+                            onItemClick = { item, shelfTitle ->
+                                if (item.browseId?.startsWith(LOCAL_PLAYLIST_PREFIX) == true) openLibraryItem(item) else openShelfItem(item, shelfTitle)
+                            },
                             onRetry = ::loadHome,
                             refreshing = false,
                             onRefresh = ::loadHome,
@@ -4633,9 +4686,58 @@ fun RaagaDesktopApp() {
                             contentPadding = sharedPagePadding,
                             topPadding = 0.dp,
                             showField = false,
+                            searchingAddons = searchAddons,
+                            addonResults = addonResults,
+                            addonHistory = addonSearchHistory,
+                            onAddonHistoryClick = { term ->
+                                editQuery(term)
+                                search()
+                            },
+                            onAddonHistoryRemove = DesktopAddonSearchHistory::remove,
+                            onAddonHistoryClear = DesktopAddonSearchHistory::clear,
+                            onLibrarySongClick = { songs, index ->
+                                if (searchAddons) {
+                                    playSongs(
+                                        songs,
+                                        index,
+                                        source = DesktopQueueSource(
+                                            DesktopStrings["search_source_addons", "Addons"],
+                                            PlaybackSourceType.BROWSE,
+                                            "addons:search",
+                                        ),
+                                    )
+                                } else {
+                                    songs.getOrNull(index)?.let { song ->
+                                        recordSongSearch(song)
+                                        playSong(song, source = DesktopQueueSource(DesktopStrings["search", "Search"], PlaybackSourceType.SEARCH))
+                                    }
+                                }
+                            },
+                            sourceSwitcher = {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    listOf(
+                                        DesktopStrings["search_source_youtube", "YouTube"] to false,
+                                        DesktopStrings["search_source_addons", "Addons"] to true,
+                                    ).forEach { (label, addons) ->
+                                        androidx.compose.material3.FilterChip(
+                                            selected = searchAddons == addons,
+                                            onClick = {
+                                                searchAddons = addons
+                                                if (query.isNotBlank()) search()
+                                            },
+                                            label = { Text(label) },
+                                        )
+                                    }
+                                }
+                            },
                         )
                         destination == DesktopDestination.LIBRARY && libraryShowAll != null -> {
-                            val shelf = libraryShowAll!!
+                            val shown = libraryShowAll!!
+                            val shelf = if (shown.title == SPOTIFY_SHELF) {
+                                if (spotifyPlaylists.isEmpty()) shown else HomeShelf(SPOTIFY_SHELF, spotifyShelfItems(spotifyPlaylists))
+                            } else {
+                                liveLibraryShelf(shown, libraryState, spotifyShelfItems(spotifyPlaylists))
+                            }
                             val isPlaylists = shelf.title == PLAYLISTS_SHELF
                             var gridSearchQuery by remember(shelf.title) { mutableStateOf("") }
                             val filteredShelf = remember(shelf, gridSearchQuery) {
@@ -4647,6 +4749,14 @@ fun RaagaDesktopApp() {
                                 }
                             }
                             Column(Modifier.fillMaxSize()) {
+                                spotifyLibraryStatus?.takeIf { libraryShowAll?.title == SPOTIFY_SHELF }?.let { status ->
+                                    Text(
+                                        status,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = DesktopSecondary,
+                                        modifier = Modifier.padding(horizontal = PAGE_GUTTER, vertical = 6.dp),
+                                    )
+                                }
                                 Row(
                                     Modifier.fillMaxWidth().padding(horizontal = PAGE_GUTTER, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -4746,6 +4856,7 @@ fun RaagaDesktopApp() {
                             links = libraryLinks,
                             deviceItems = libraryDeviceItems,
                             showTitle = false,
+                            spotifyPlaylists = remember(spotifyPlaylists) { spotifyShelfItems(spotifyPlaylists) },
                         )
                         destination == DesktopDestination.HISTORY -> DesktopHistoryPage(
                             // The account's history when there is one, and what
@@ -6023,17 +6134,33 @@ private fun DesktopSidebar(
                                                 .padding(end = 6.dp),
                                             verticalArrangement = Arrangement.Center,
                                         ) {
-                                            Text(
-                                                text = playlist.title,
-                                                color = if (isSelected) Color(0xFF1DB954) else Color.White,
-                                                fontWeight = FontWeight.SemiBold,
-                                                fontSize = 13.5.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Text(
+                                                    text = playlist.title,
+                                                    color = if (isSelected) Color(0xFF1DB954) else Color.White,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    fontSize = 13.5.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false),
+                                                )
+                                                Spacer(Modifier.width(6.dp))
+                                                SourceBadge(
+                                                    if (playlist.browseId?.startsWith(SPOTIFY_PAGE_PREFIX) == true) {
+                                                        SharedRes.drawable.spotify_logo
+                                                    } else {
+                                                        SharedRes.drawable.ic_youtube_music
+                                                    },
+                                                    size = 13.dp,
+                                                )
+                                            }
                                             Spacer(Modifier.height(3.dp))
                                             Text(
-                                                text = "Playlist • Raaga",
+                                                text = if (playlist.browseId?.startsWith(SPOTIFY_PAGE_PREFIX) == true) {
+                                                    "Playlist • Spotify"
+                                                } else {
+                                                    "Playlist • Raaga"
+                                                },
                                                 color = Color.White.copy(alpha = 0.60f),
                                                 fontSize = 12.sp,
                                                 maxLines = 1,
@@ -7699,6 +7826,7 @@ private fun DesktopSettingsScreen(
     onOpenLyricsSources: () -> Unit,
     onOpenTranslationLanguage: () -> Unit,
     onOpenEqualizer: () -> Unit,
+    onOpenReverb: () -> Unit,
     /** Opens the output-device picker. */
     onOpenAudioOutput: () -> Unit,
     /** Opens the listening-together party. */
@@ -7744,6 +7872,80 @@ private fun DesktopSettingsScreen(
     onCheckForUpdates: (() -> Unit)? = null,
 ) {
     var editingSource by remember { mutableStateOf<DesktopSourceConfig?>(null) }
+    val tidalVerified by DesktopLossless.provider(DesktopSourceKind.TIDAL).session.verified.collectAsState()
+    val qobuzVerified by DesktopLossless.provider(DesktopSourceKind.QOBUZ).session.verified.collectAsState()
+    val losslessVerified = mapOf(DesktopSourceKind.TIDAL to tidalVerified, DesktopSourceKind.QOBUZ to qobuzVerified)
+    val tidalExpired by DesktopLossless.provider(DesktopSourceKind.TIDAL).session.expired.collectAsState()
+    val qobuzExpired by DesktopLossless.provider(DesktopSourceKind.QOBUZ).session.expired.collectAsState()
+    val losslessExpired = mapOf(DesktopSourceKind.TIDAL to tidalExpired, DesktopSourceKind.QOBUZ to qobuzExpired)
+    val tidalUntil by DesktopLossless.provider(DesktopSourceKind.TIDAL).session.expiresAtMs.collectAsState()
+    val qobuzUntil by DesktopLossless.provider(DesktopSourceKind.QOBUZ).session.expiresAtMs.collectAsState()
+    val losslessUntil = mapOf(DesktopSourceKind.TIDAL to tidalUntil, DesktopSourceKind.QOBUZ to qobuzUntil)
+    val directSourceStream by DesktopSourceRegistry.directSourceStream.collectAsState()
+    val partyState by DesktopListenTogether.state.collectAsState()
+    val verifyScope = rememberCoroutineScope()
+    var verifying by remember { mutableStateOf<Pair<DesktopSourceConfig, Job>?>(null) }
+    var verifyError by remember { mutableStateOf<String?>(null) }
+    fun Throwable.losslessFailureMessage(): String {
+        val msg = message
+        val looksLikeClassName = this is NoClassDefFoundError ||
+            this is ClassNotFoundException ||
+            this is UnsatisfiedLinkError ||
+            msg.isNullOrBlank() ||
+            (msg.contains('/') && msg.none { it == ' ' })
+        return if (looksLikeClassName) DesktopStrings["lossless_verify_failed", "Verification failed"] else msg!!
+    }
+    fun verifyLossless(config: DesktopSourceConfig) {
+        val kind = config.kind
+        verifying?.second?.cancel()
+        verifyError = null
+        DesktopLossless.provider(kind).session.forget()
+        val job = verifyScope.launch {
+            runCatching { DesktopLossless.verify(kind) }
+                .onSuccess { verifying = null }
+                .onFailure {
+                    if (it !is CancellationException) {
+                        DesktopTrackLog.log("${kind.label}: verification failed: ${it.message}")
+                        verifyError = it.losslessFailureMessage()
+                    }
+                }
+        }
+        verifying = config to job
+    }
+    verifying?.let { (config, job) ->
+        val kind = config.kind
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text(DesktopStrings.format("lossless_verify_title", kind.label, fallback = "Verify ${kind.label}")) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        DesktopStrings["lossless_verify_browser_hint", "Complete the Cloudflare check in your browser. Raaga finishes by itself."],
+                        color = DesktopSecondary,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    verifyError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                }
+            },
+            confirmButton = {
+                if (verifyError != null) {
+                    TextButton(onClick = { verifyLossless(config) }) {
+                        Text(DesktopStrings["try_again", "Try again"])
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    job.cancel()
+                    verifying = null
+                    verifyError = null
+                    onSourceEnabledChange(config, false)
+                }) {
+                    Text(DesktopStrings["cancel", "Cancel"])
+                }
+            },
+        )
+    }
     val sourceProbeKey = sourceConfigs
         .filter { it.kind.needsServer && it.isComplete }
         .joinToString { "${it.id}@${it.baseUrl}" }
@@ -7901,6 +8103,19 @@ private fun DesktopSettingsScreen(
                             DesktopStrings["d_off", "Off"]
                         },
                         onClick = onOpenEqualizer,
+                    )
+                    SettingsDivider()
+                    val reverbOn by DesktopReverbSettings.enabled.collectAsState()
+                    SettingsNavigationRow(
+                        glyphIcon = Icons.Rounded.GraphicEq,
+                        glyphColor = Color(0xFF5856D6),
+                        title = DesktopStrings["reverb", "Reverb"],
+                        subtitle = if (reverbOn) {
+                            DesktopStrings["reverb_subtitle", "Place the music in a room, hall or plate"]
+                        } else {
+                            DesktopStrings["d_off", "Off"]
+                        },
+                        onClick = onOpenReverb,
                     )
                 }
             }
@@ -8224,6 +8439,22 @@ private fun DesktopSettingsScreen(
             }
             if (section == DesktopSettingsSection.MISCELLANEOUS) item {
                 SettingsGroup(DesktopStrings["miscellaneous", "Miscellaneous"]) {
+                    val hideAiSongs by AiSongs.hide.collectAsState()
+                    SettingsToggle(
+                        glyphIcon = Icons.Rounded.SmartToy,
+                        glyphColor = Color(0xFF0A84FF),
+                        title = DesktopStrings["hide_ai_songs", "Hide AI-generated songs"],
+                        subtitle = DesktopStrings[
+                            "hide_ai_songs_subtitle",
+                            "Keeps songs from channels on the AiSList blocklist (AiSList, aisloplist.com, CC BY-NC 4.0) out of Home, search and radio",
+                        ],
+                        checked = hideAiSongs,
+                        onCheckedChange = {
+                            AiSongs.hide.value = it
+                            DesktopPersistence().saveBoolean(KEY_HIDE_AI_SONGS, it)
+                        },
+                    )
+                    SettingsDivider()
                     SettingsToggle(
                         glyphIcon = RaagaIcons.Shuffle,
                         glyphColor = Color(0xFF34C759),
@@ -8359,7 +8590,19 @@ private fun DesktopSettingsScreen(
                         DesktopSourceSettingsRow(
                             position = index + 1,
                             config = config,
-                            status = sourceStatus[config.id],
+                            status = if (config.kind == DesktopSourceKind.TIDAL || config.kind == DesktopSourceKind.QOBUZ) {
+                                when {
+                                    config.enabled && losslessVerified[config.kind] == true ->
+                                        (losslessUntil[config.kind]?.let { until ->
+                                            val at = com.music.raaga.data.sources.lossless.localDateTime(until)
+                                            DesktopStrings.format("lossless_verified_until", at, fallback = "Verified · until $at")
+                                        } ?: DesktopStrings["lossless_verified", "Verified"]) + " · ${config.kind.detail}"
+                                    losslessExpired[config.kind] == true -> DesktopStrings["lossless_verify_expired", "Verification expired · turn on again"]
+                                    else -> DesktopStrings["lossless_verify_on_enable", "Verifies when turned on"]
+                                }
+                            } else {
+                                sourceStatus[config.id]
+                            },
                             skippedByQuality = config.enabled && !audioQuality.permits(config.kind),
                             onEdit = if (config.kind.needsServer) {
                                 { editingSource = config }
@@ -8367,7 +8610,12 @@ private fun DesktopSettingsScreen(
                             onToggle = if (config.kind == DesktopSourceKind.YOUTUBE) {
                                 null
                             } else {
-                                { onSourceEnabledChange(config, it) }
+                                {
+                                    onSourceEnabledChange(config, it)
+                                    if (config.kind == DesktopSourceKind.TIDAL || config.kind == DesktopSourceKind.QOBUZ) {
+                                        if (it) verifyLossless(config) else DesktopLossless.provider(config.kind).session.forget()
+                                    }
+                                }
                             },
                             onMoveUp = if (userAddedIds.indexOf(config.id) > 0) {
                                 { onMoveSource(config, -1) }
@@ -8390,6 +8638,17 @@ private fun DesktopSettingsScreen(
                                 kind = DesktopSourceKind.ADDON,
                             )
                         },
+                    )
+                    SettingsDivider()
+                    SettingsToggle(
+                        title = DesktopStrings["direct_source_stream", "Direct Source Stream"],
+                        subtitle = DesktopStrings[
+                            if (partyState.inParty) "direct_source_stream_in_party" else "direct_source_stream_subtitle",
+                            if (partyState.inParty) "Off while you're in a Listen Together party" else "Play from sources above YouTube from the first note, no mid-song swap",
+                        ],
+                        checked = directSourceStream && !partyState.inParty,
+                        onCheckedChange = { DesktopPersistence().saveDirectSourceStream(it) },
+                        enabled = !partyState.inParty,
                     )
                 }
             }
@@ -8646,11 +8905,13 @@ private fun DesktopSourceSettingsRow(
         )
         val sourceIcon = when (config.kind) {
             DesktopSourceKind.ADDON, DesktopSourceKind.CUSTOM_MODULE, DesktopSourceKind.MODULE -> Icons.Rounded.Extension
-            DesktopSourceKind.JIOSAAVN -> Icons.Rounded.GraphicEq
+            DesktopSourceKind.TIDAL, DesktopSourceKind.QOBUZ, DesktopSourceKind.JIOSAAVN -> Icons.Rounded.GraphicEq
             DesktopSourceKind.YOUTUBE -> RaagaIcons.YouTube
         }
         val sourceColor = when (config.kind) {
             DesktopSourceKind.ADDON, DesktopSourceKind.CUSTOM_MODULE, DesktopSourceKind.MODULE -> Color(0xFF636366)
+            DesktopSourceKind.TIDAL -> Color(0xFF00C2B8)
+            DesktopSourceKind.QOBUZ -> Color(0xFF2B6EF3)
             DesktopSourceKind.JIOSAAVN -> Color(0xFF00B894)
             DesktopSourceKind.YOUTUBE -> Color(0xFFFF0033)
         }
@@ -8835,27 +9096,20 @@ private fun DesktopSourceEditorDialog(
     )
 }
 
-private enum class DesktopCollectionSort(val label: String) {
-    DEFAULT("Default order"),
-    TITLE_ASC("Alphabetical (A to Z)"),
-    TITLE_DESC("Alphabetical (Z to A)"),
-    ARTIST_ASC("Artist (A to Z)"),
-    DATE_ADDED_DESC("Date added (newest first)"),
-    DATE_ADDED_ASC("Date added (oldest first)"),
-}
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DesktopCollectionPage(
     collection: DesktopCollection,
     loadingMore: Boolean,
     onLoadMore: () -> Unit,
-    /** The three edits only a playlist's owner is offered. */
+    /** The edits only a playlist's owner is offered. */
     onRename: (() -> Unit)?,
     onDelete: (() -> Unit)?,
-    /** Copies the release's own YouTube Music link; null for anything with no link to share. */
+    /** Copies the release's own link; null for anything with no link to share. */
     onShare: (() -> Unit)?,
     onRemoveFromPlaylist: ((Song) -> Unit)?,
+    onAddSongs: (() -> Unit)? = null,
+    pinId: String? = null,
     likedIds: Set<String>,
     onPlaySongs: (List<Song>, Int) -> Unit,
     onShuffle: (List<Song>) -> Unit,
@@ -8869,19 +9123,15 @@ private fun DesktopCollectionPage(
     contentPadding: PaddingValues,
 ) {
     val songs = collection.songs
-    var sort by remember(collection.browseId) { mutableStateOf(DesktopCollectionSort.DEFAULT) }
-    val sortedSongs = remember(songs, sort) {
-        when (sort) {
-            DesktopCollectionSort.DEFAULT -> songs
-            DesktopCollectionSort.TITLE_ASC -> songs.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.title })
-            DesktopCollectionSort.TITLE_DESC -> songs.sortedWith(compareByDescending(String.CASE_INSENSITIVE_ORDER) { it.title })
-            DesktopCollectionSort.ARTIST_ASC -> songs.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.artist })
-            DesktopCollectionSort.DATE_ADDED_DESC -> songs.reversed()
-            DesktopCollectionSort.DATE_ADDED_ASC -> songs
-        }
-    }
+    val songSorts by DesktopAppUiHost.detailSongSorts.collectAsState()
+    val songSort = songSorts[collection.browseId] ?: SongSort.DEFAULT
+    val order = remember(collection.songs, songSort) { collection.songs.detailOrder(songSort) }
+    val sortedSongs = remember(collection.songs, order) { order.map { collection.songs[it] } }
     // The in-playlist search query matching the web app UX.
     var listQuery by remember(collection.browseId) { mutableStateOf("") }
+    // Published for the Spotify matcher, which resolves only what the filter shows (see DetailFilter).
+    LaunchedEffect(collection.browseId, listQuery) { DetailFilter.set(collection.browseId, listQuery) }
+    DisposableEffect(collection.browseId) { onDispose { DetailFilter.set(collection.browseId, "") } }
     val shownSongs = remember(sortedSongs, listQuery) {
         val needle = listQuery.trim()
         sortedSongs.withIndex().filter { (_, song) ->
@@ -8891,6 +9141,8 @@ private fun DesktopCollectionPage(
         }
     }
     var moreOpen by remember(collection.browseId) { mutableStateOf(false) }
+    val pinnedPlaylists by DesktopAppUiHost.pinnedPlaylists.collectAsState()
+    val isPinned = pinId != null && pinId in pinnedPlaylists
     val subtitleParts = collection.subtitle
         .split(" • ", " · ", " | ")
         .map(String::trim)
@@ -9012,62 +9264,59 @@ private fun DesktopCollectionPage(
                                 RaagaIcons.Shuffle,
                                 DesktopStrings["shuffle", "Shuffle"],
                                 onClick = {
-                                    val toPlay = if (listQuery.isNotBlank()) shownSongs.map { it.value } else sortedSongs
+                                    val toPlay = (if (listQuery.isNotBlank()) shownSongs.map { it.value } else sortedSongs)
+                                        .filterNot { it.isUnresolvedSpotify }
                                     onShuffle(toPlay)
                                 },
                             )
                             DesktopPlayPill(
                                 label = DesktopStrings["play", "Play"],
                                 onClick = {
-                                    val toPlay = if (listQuery.isNotBlank()) shownSongs.map { it.value } else sortedSongs
+                                    val toPlay = (if (listQuery.isNotBlank()) shownSongs.map { it.value } else sortedSongs)
+                                        .filterNot { it.isUnresolvedSpotify }
                                     if (toPlay.isNotEmpty()) onPlaySongs(toPlay, 0)
                                 },
                                 iconOnly = true,
                             )
+                            if (songs.isEmpty() && onAddSongs != null) {
+                                DesktopCircleButton(Icons.Rounded.Add, DesktopStrings["add_songs", "Add songs"], onClick = onAddSongs)
+                            }
+                            if (collection.type != BrowseType.ARTIST) DesktopSongSortButton(collection.browseId, songSort)
                             Box {
                                 DesktopCircleButton(Icons.Rounded.MoreHoriz, DesktopStrings["more", "More"], onClick = { moreOpen = true })
                                 DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                DesktopStrings["sort_by", "Sort by"],
-                                                color = DesktopSecondary,
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = FontWeight.Bold,
-                                            )
-                                        },
-                                        onClick = {},
-                                        enabled = false,
-                                    )
-                                    DesktopCollectionSort.entries.forEach { option ->
+                                    onAddSongs?.let { addSongs ->
                                         DropdownMenuItem(
-                                            text = {
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                ) {
-                                                    Text(option.label)
-                                                    if (sort == option) {
-                                                        Icon(
-                                                            Icons.Rounded.Check,
-                                                            contentDescription = null,
-                                                            tint = DesktopAccent,
-                                                            modifier = Modifier.size(16.dp),
-                                                        )
-                                                    }
-                                                }
-                                            },
+                                            text = { Text(DesktopStrings["add_songs", "Add songs"]) },
+                                            leadingIcon = { Icon(Icons.Rounded.Add, null) },
                                             onClick = {
-                                                sort = option
                                                 moreOpen = false
+                                                addSongs()
                                             },
                                         )
                                     }
-                                    HorizontalDivider(
-                                        modifier = Modifier.padding(vertical = 4.dp),
-                                        color = DesktopDivider,
-                                    )
+                                    pinId?.let { id ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    if (isPinned) DesktopStrings["unpin", "Unpin"] else DesktopStrings["pin", "Pin"],
+                                                )
+                                            },
+                                            leadingIcon = { Icon(Icons.Rounded.PushPin, null) },
+                                            onClick = {
+                                                moreOpen = false
+                                                if (!DesktopAppUiHost.togglePinnedPlaylist(id)) {
+                                                    DesktopPlayerHost.showMessage(
+                                                        DesktopStrings.format(
+                                                            "pinned_limit",
+                                                            DesktopAppUiHost.MAX_PINNED_PLAYLISTS,
+                                                            fallback = "Unpin a playlist first (${DesktopAppUiHost.MAX_PINNED_PLAYLISTS} max)",
+                                                        ),
+                                                    )
+                                                }
+                                            },
+                                        )
+                                    }
                                     DropdownMenuItem(
                                         text = { Text(DesktopStrings["download_all", "Download all"]) },
                                         leadingIcon = { Icon(RaagaIcons.Download, null) },
@@ -9138,8 +9387,10 @@ private fun DesktopCollectionPage(
                         collectionType = collection.type,
                         liked = song.videoId in likedIds,
                         onClick = { _ ->
-                            val toPlay = if (listQuery.isNotBlank()) shownSongs.map { it.value } else sortedSongs
-                            onPlaySongs(toPlay, position)
+                            val toPlay = (if (listQuery.isNotBlank()) shownSongs.map { it.value } else sortedSongs)
+                                .filterNot { it.isUnresolvedSpotify }
+                            val indexInPlayable = toPlay.indexOf(song).coerceAtLeast(0)
+                            if (toPlay.isNotEmpty()) onPlaySongs(toPlay, indexInPlayable)
                         },
                         onToggleLike = onToggleLike,
                         onDownload = onDownload,
@@ -9197,23 +9448,30 @@ private fun DesktopCollectionSongRow(
     /** Takes this row out of the playlist being read. */
     onRemove: ((Song) -> Unit)? = null,
 ) {
+    val unresolved = song.isUnresolvedSpotify
     Row(
         Modifier
             .fillMaxWidth()
+            .alpha(if (song.isMatchMissing) 0.45f else 1f)
             .clip(RoundedCornerShape(6.dp))
             .background(if (striped) Color.White.copy(alpha = 0.04f) else Color.Transparent)
-            .clickable { onClick(song) }
+            .clickable(enabled = !unresolved) { onClick(song) }
             .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         val nowPlaying = song.isNowPlaying()
-        Text(
-            number.toString(),
-            Modifier.width(28.dp),
-            color = DesktopSecondary,
-            textAlign = TextAlign.Center,
-            style = MaterialTheme.typography.labelSmall,
-        )
+        Box(Modifier.width(28.dp), contentAlignment = Alignment.Center) {
+            if (song.isMatchPending) {
+                CircularProgressIndicator(color = DesktopSecondary, strokeWidth = 1.5.dp, modifier = Modifier.size(12.dp))
+            } else {
+                Text(
+                    number.toString(),
+                    color = DesktopSecondary,
+                    textAlign = TextAlign.Center,
+                    style = MaterialTheme.typography.labelSmall,
+                )
+            }
+        }
         Spacer(Modifier.width(12.dp))
         // No sleeve on an album's rows.
         if (collectionType != BrowseType.ALBUM) {
@@ -9256,6 +9514,7 @@ private fun DesktopCollectionSongRow(
             Modifier.width(collectionActionsWidth(onRemove != null)),
             horizontalArrangement = Arrangement.End,
         ) {
+            if (unresolved) return@Row
             onRemove?.let { remove ->
                 IconButton(onClick = { remove(song) }, modifier = Modifier.size(34.dp)) {
                     Icon(
@@ -10000,13 +10259,15 @@ private fun SettingsToggle(
     title: String,
     subtitle: String = "",
     checked: Boolean,
+    enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit,
 ) {
     if (!settingsRowVisible(title, subtitle)) return
     Row(
         Modifier
             .fillMaxWidth()
-            .desktopRowClickable { onCheckedChange(!checked) }
+            .alpha(if (enabled) 1f else 0.55f)
+            .desktopRowClickable(enabled = enabled) { onCheckedChange(!checked) }
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -10033,6 +10294,7 @@ private fun SettingsToggle(
         Spacer(Modifier.width(14.dp))
         Switch(
             checked = checked,
+            enabled = enabled,
             onCheckedChange = onCheckedChange,
             colors = desktopSwitchColors(),
         )
@@ -10045,12 +10307,14 @@ private fun SettingsToggle(
     title: String,
     subtitle: String,
     checked: Boolean,
+    enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit,
 ) = SettingsToggle(
     glyphIcon = null,
     title = title,
     subtitle = subtitle,
     checked = checked,
+    enabled = enabled,
     onCheckedChange = onCheckedChange,
 )
 
@@ -10191,3 +10455,53 @@ private fun formatCollectionDuration(totalSeconds: Long): String {
 }
 
 private fun formatSleepTimer(ms: Long): String = formatTime(ms)
+
+/**
+ * The phone's sort menu on a collection header: Date added toggles newest first / oldest first and leaves the
+ * menu up; the other options pick and close. Saved per page via [DesktopAppUiHost].
+ */
+@Composable
+private fun DesktopSongSortButton(browseId: String, selected: SongSort) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        DesktopCircleButton(
+            Icons.Rounded.Sort,
+            DesktopStrings["sort_songs", "Sort songs"],
+            onClick = { open = true },
+        )
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            val dateActive = selected == SongSort.DATE_ADDED_ASC || selected == SongSort.DATE_ADDED_DESC
+            DropdownMenuItem(
+                text = { Text(DesktopStrings["sort_date_added_toggle", "Date added"]) },
+                trailingIcon = if (dateActive) ({
+                    Icon(
+                        Icons.Rounded.ArrowUpward,
+                        null,
+                        tint = DesktopAccent,
+                        modifier = Modifier.rotate(if (selected == SongSort.DATE_ADDED_ASC) 180f else 0f),
+                    )
+                }) else null,
+                onClick = {
+                    DesktopAppUiHost.setDetailSongSort(
+                        browseId,
+                        if (selected == SongSort.DATE_ADDED_DESC) SongSort.DATE_ADDED_ASC else SongSort.DATE_ADDED_DESC,
+                    )
+                },
+            )
+            listOf(
+                SongSort.DEFAULT to DesktopStrings["sort_default", "Default order"],
+                SongSort.TITLE_ASC to DesktopStrings["sort_title_ascending", "Alphabetical (A to Z)"],
+                SongSort.TITLE_DESC to DesktopStrings["sort_title_descending", "Alphabetical (Z to A)"],
+            ).forEach { (option, label) ->
+                DropdownMenuItem(
+                    text = { Text(label) },
+                    trailingIcon = if (option == selected) ({ Icon(Icons.Rounded.Check, null, tint = DesktopAccent) }) else null,
+                    onClick = {
+                        DesktopAppUiHost.setDetailSongSort(browseId, option)
+                        open = false
+                    },
+                )
+            }
+        }
+    }
+}
