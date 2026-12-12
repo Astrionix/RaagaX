@@ -24,6 +24,9 @@ import java.util.Base64
 import java.util.UUID
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Spotify's Canvas: the short looping clip shown behind a track in their own app.
@@ -337,17 +340,19 @@ internal object DesktopSpotifyToken {
     @Volatile private var cachedClientId: String? = null
     @Volatile private var cachedClientToken: String? = null
     @Volatile private var clientTokenExpiresAtMs = 0L
-    @Volatile private var retryAfterMs = 0L
     @Volatile private var session: Pair<String, String>? = null
+    private val _cookieFlow = MutableStateFlow(cookie())
+    val cookieFlow: StateFlow<String> = _cookieFlow.asStateFlow()
 
     /** The listener's `sp_dc` cookie. Nothing here works without it. */
     fun cookie(): String = DesktopPersistence().string(KEY_SPDC).trim()
 
     fun setCookie(value: String) {
-        DesktopPersistence().saveString(KEY_SPDC, value.trim())
+        val clean = value.trim()
+        DesktopPersistence().saveString(KEY_SPDC, clean)
         cachedAccessToken = null
         accessTokenExpiresAtMs = 0L
-        retryAfterMs = 0L
+        _cookieFlow.value = clean
     }
 
     @Synchronized
@@ -355,7 +360,6 @@ internal object DesktopSpotifyToken {
         val cookie = cookie().ifBlank { return null }
         val now = System.currentTimeMillis()
         cachedAccessToken?.let { if (now < accessTokenExpiresAtMs - 30_000) return it }
-        if (now < retryAfterMs) return null
 
         val secret = TOTP_SECRETS.maxByOrNull { it.key }
         val code = secret?.let { totp(it.value, now / 1000) }
@@ -380,9 +384,6 @@ internal object DesktopSpotifyToken {
         val root = body?.let { runCatching { json.parseToJsonElement(it).jsonObject }.getOrNull() }
         val token = root?.get("accessToken")?.jsonPrimitive?.contentOrNull
         if (token.isNullOrBlank()) {
-            // Backed off rather than retried per track: if Spotify has changed the shape, asking on
-            // every skip fixes nothing and makes every canvas lookup pay for the round trip.
-            retryAfterMs = now + RETRY_MS
             DesktopTrackLog.log("canvas: Spotify would not mint an access token")
             return null
         }
@@ -488,8 +489,6 @@ internal object DesktopSpotifyToken {
     private val TOTP_SECRETS: Map<Int, IntArray> = mapOf(
         12 to intArrayOf(107, 81, 49, 57, 67, 93, 87, 81, 69, 67, 40, 93, 48, 50, 46, 91, 94, 113, 41, 47),
     )
-
-    private const val RETRY_MS = 30L * 60 * 1000
 
     internal const val KEY_SPDC = "spotify_spdc_token"
 }
