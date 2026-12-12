@@ -136,6 +136,8 @@ internal fun bitExactVerdict(
     loudnessActive: Boolean,
     eqActive: Boolean,
     spatialActive: Boolean,
+    reverbActive: Boolean = false,
+    karaokeActive: Boolean = false,
     bluetooth: Boolean = false,
     bluetoothCodec: String? = null,
 ): String = when {
@@ -151,6 +153,8 @@ internal fun bitExactVerdict(
     loudnessActive -> "No — loudness normalization"
     eqActive -> "No — equalizer"
     spatialActive -> "No — spatial audio"
+    reverbActive -> "No — reverb"
+    karaokeActive -> "No — karaoke"
     // aptX Lossless is the one bit-exact A2DP codec; calling it a
     // lossy re-encode here would be wrong. LDAC/LHDC pass the addon gate but are lossy.
     bluetooth && bluetoothCodec?.let(LosslessOutput::isBitExactBluetoothCodec) != true ->
@@ -180,6 +184,9 @@ fun AudioPipelineDialog(
 
     val eqEnabled by AppSettings.equalizerEnabled.collectAsStateWithLifecycle()
     val eqPreset by AppSettings.equalizerPreset.collectAsStateWithLifecycle()
+    val reverbEnabled by AppSettings.reverbEnabled.collectAsStateWithLifecycle()
+    val reverb by AppSettings.reverb.collectAsStateWithLifecycle()
+    val karaokeEnabled by com.music.raaga.playback.Karaoke.enabled.collectAsStateWithLifecycle()
     val spatialAudio by AppSettings.spatialAudio.collectAsStateWithLifecycle()
     val loudnessNormalization by AppSettings.loudnessNormalization.collectAsStateWithLifecycle()
     val diagSnapshot by AudioDiagnostics.snapshot.collectAsStateWithLifecycle()
@@ -367,7 +374,7 @@ fun AudioPipelineDialog(
                     )
 
                     // Pipeline Summary Data Calculations
-                    val dspActive = (loudnessNormalization && outputStatus.loudnessGainDb != null) || eqEnabled || spatialAudio
+                    val dspActive = (loudnessNormalization && outputStatus.loudnessGainDb != null) || eqEnabled || reverbEnabled || karaokeEnabled || spatialAudio
                     val isDirectUsb = outputStatus.transportType == TransportType.DIRECT_USB || outputStatus.isUsb
                     val isDirectTrack = outputStatus.directPlaybackActual
                     val inRate = nerdStats?.sampleRateHz ?: 44100
@@ -509,6 +516,10 @@ fun AudioPipelineDialog(
                         val presetName = eqPreset.name.lowercase().replace('_', ' ').replaceFirstChar { it.uppercase() }
                         activeEffectsList.add("Equalizer ($presetName)")
                     }
+                    if (reverbEnabled) {
+                        val room = reverb.preset?.name?.lowercase()?.replaceFirstChar { it.uppercase() } ?: "Custom"
+                        activeEffectsList.add("Reverb ($room · ${(reverb.mix * 100).roundToInt()}%)")
+                    }
                     if (spatialAudio) {
                         activeEffectsList.add("Bauer Spatial Audio")
                     }
@@ -586,6 +597,8 @@ fun AudioPipelineDialog(
                         loudnessActive = loudnessNormalization && outputStatus.loudnessGainDb != null,
                         eqActive = eqEnabled,
                         spatialActive = spatialAudio,
+                        reverbActive = reverbEnabled,
+                        karaokeActive = karaokeEnabled,
                         bluetooth = outputStatus.routeKind == AudioRouting.Kind.BLUETOOTH,
                         bluetoothCodec = outputStatus.bluetoothTelemetry?.codecName,
                     )
