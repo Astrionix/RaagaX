@@ -208,8 +208,10 @@ object StreamValidationInterceptor {
         val clean = decomposed.replace(Regex("\\p{M}"), "").lowercase(Locale.ROOT)
         val tokens = clean.split(Regex("[^a-zA-Z0-9]+"))
             .map { it.trim() }
-            .filter { it.isNotBlank() && it !in NOISE_TOKENS }
-        return tokens.joinToString(" ")
+            .filter { it.isNotBlank() }
+        // Don't strip everything when the track title itself consists solely of generic words (e.g. "Music", "Song").
+        val stripped = tokens.filterNot { it in NOISE_TOKENS }
+        return stripped.ifEmpty { tokens }.joinToString(" ")
     }
 
     fun levenshteinSimilarity(s1: String, s2: String): Double {
