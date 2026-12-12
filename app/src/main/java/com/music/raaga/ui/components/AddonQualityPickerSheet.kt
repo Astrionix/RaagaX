@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.raaga.R
 import com.music.raaga.data.NerdStats
+import com.music.raaga.data.listentogether.ListenTogether
 import com.music.raaga.data.settings.AppSettings
 import com.music.raaga.data.sources.StreamQualityTier
 
@@ -68,6 +69,7 @@ fun AddonQualityPickerSheet(
     val preferMusicOnly by AppSettings.preferMusicOnly.collectAsStateWithLifecycle()
     val strictMatching by AppSettings.strictTrackMatching.collectAsStateWithLifecycle()
     val directSource by AppSettings.directSourceStream.collectAsStateWithLifecycle()
+    val party by ListenTogether.state.collectAsStateWithLifecycle()
     val nerdStats by NerdStats.current.collectAsStateWithLifecycle()
 
     ModalBottomSheet(
@@ -311,20 +313,24 @@ fun AddonQualityPickerSheet(
                     Spacer(Modifier.width(12.dp))
                     Column {
                         Text(
-                            text = "Direct Source Stream",
+                            text = stringResource(R.string.direct_source_stream),
                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         Text(
-                            text = "Play directly without mid-song quality fallback",
+                            text = stringResource(
+                                if (party.inParty) R.string.direct_source_stream_in_party
+                                else R.string.direct_source_stream_subtitle,
+                            ),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
                 Switch(
-                    checked = directSource,
+                    checked = directSource && !party.inParty,
                     onCheckedChange = AppSettings::setDirectSourceStream,
+                    enabled = !party.inParty,
                     colors = SwitchDefaults.colors(checkedThumbColor = MaterialTheme.colorScheme.primary),
                 )
             }
