@@ -29,9 +29,12 @@ import com.music.raaga.ui.replay.ReplayCreditCard
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import com.music.raaga.data.YtMusicRepository
+import com.music.raaga.data.aifilter.AiSongs
 import com.music.raaga.data.model.EntityType
 import com.music.raaga.data.model.SearchHistoryEntity
 import com.music.raaga.ui.LocalPullToRefreshEnabled
+import com.music.raaga.ui.addsongs.AddSongsDialog
+import com.music.raaga.ui.components.SourceBadge
 import com.music.raaga.ui.screens.ExploreScreen
 import com.music.raaga.ui.screens.HomeScreen
 import com.music.raaga.ui.screens.CompactTrackRow
@@ -40,6 +43,8 @@ import com.music.raaga.ui.screens.LibraryLink
 import com.music.raaga.ui.screens.LibraryScreen
 import com.music.raaga.ui.screens.MoodGenrePlaylistsScreen
 import com.music.raaga.ui.screens.SearchScreen
+import com.music.raaga.ui.screens.liveLibraryShelf
+import com.music.raaga.ui.screens.spotifyShelfItems
 import com.music.raaga.data.NerdStats
 import com.music.raaga.playback.PlaybackPosition
 import com.music.raaga.playback.QueueSource
@@ -143,12 +148,15 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeDown
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Delete
@@ -175,9 +183,11 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.RemoveCircleOutline
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Sort
 import androidx.compose.material.icons.rounded.Tune
@@ -291,7 +301,12 @@ import raaga.desktopapp.generated.resources.logo
 import raaga.desktopapp.generated.resources.logo_mark
 import raaga.desktopapp.generated.resources.ic_logo
 import raaga.desktopapp.generated.resources.header_icon
+import com.music.raaga.sharedui.resources.Res as SharedRes
+import com.music.raaga.sharedui.resources.ic_youtube_music
+import com.music.raaga.sharedui.resources.spotify_logo
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.rotate
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import raaga.desktopapp.generated.resources.sf_pro_display_bold
@@ -323,13 +338,25 @@ import com.music.raaga.data.model.UserPlaylist
 import com.music.raaga.data.model.artworkAt
 import com.music.raaga.data.model.durationMillis
 import com.music.raaga.data.model.isSameTrackAs
+import com.music.raaga.data.DetailFilter
+import com.music.raaga.data.detailOrder
+import com.music.raaga.data.model.isMatchMissing
+import com.music.raaga.data.model.isMatchPending
+import com.music.raaga.data.model.isUnresolvedSpotify
 import com.music.raaga.data.model.withoutRepeatsOf
 import com.music.raaga.data.settings.AutomixPerformanceMode
 import com.music.raaga.data.settings.LastPlayerScreen
 import com.music.raaga.data.settings.PlayerTheme
 import com.music.raaga.data.settings.SmartAnalysis
+import com.music.raaga.data.settings.SongSort
 import com.music.raaga.data.settings.TrackAnalysisState
 import com.music.raaga.data.settings.TransitionWindow
+import com.music.raaga.data.spotify.SPOTIFY_PAGE_PREFIX
+import com.music.raaga.data.spotify.SpotifyAccount
+import com.music.raaga.data.spotify.SpotifyLibrary
+import com.music.raaga.data.spotify.SpotifyPlaylist
+import com.music.raaga.data.spotify.libraryPlaylists
+import com.music.raaga.data.spotify.releaseShareUrl
 import com.music.raaga.ui.icons.RaagaIcons
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeTint
@@ -730,6 +757,11 @@ fun RaagaDesktopApp() {
     var searchTyping by remember { mutableStateOf(false) }
     var searchLoading by remember { mutableStateOf(false) }
     var searchError by remember { mutableStateOf<String?>(null) }
+    // The Addons tab: every enabled addon's and verified Tidal/Qobuz catalogue's rows instead of YouTube's.
+    var searchAddons by remember { mutableStateOf(false) }
+    var addonResults by remember { mutableStateOf<UiState<List<Song>>?>(null) }
+    var addonSearchJob by remember { mutableStateOf<Job?>(null) }
+    val addonSearchHistory by DesktopAddonSearchHistory.recent.collectAsState()
     var homeState by remember { mutableStateOf<UiState<List<HomeShelf>>>(UiState.Loading) }
     // The home feed is paged: `FEmusic_home` answers with a couple of shelves and a token, and
     // everything else arrives by following it.
@@ -747,6 +779,8 @@ fun RaagaDesktopApp() {
     val libraryGridState = rememberLazyGridState()
     /** A Library shelf's "Show all", open as a grid in place of the page. */
     var libraryShowAll by remember { mutableStateOf<HomeShelf?>(null) }
+    var addingSongs by remember { mutableStateOf(false) }
+    var spotifyLibraryStatus by remember { mutableStateOf<String?>(null) }
     /** Where the one back button in the top bar goes: every place visited, oldest first. */
     val navHistory = remember { mutableStateListOf<DesktopNavEntry>() }
     /** Set while [goBack] puts a place back, so that move is not itself recorded as a visit. */
@@ -862,6 +896,19 @@ fun RaagaDesktopApp() {
     var legacyMeshGradient by remember { mutableStateOf(persistence.boolean("legacy_mesh_gradient", false)) }
     var animatedCanvas by remember { mutableStateOf(persistence.boolean("animated_canvas", true)) }
     var spotifyCanvasCookie by remember { mutableStateOf(DesktopSpotifyToken.cookie()) }
+    val spotifyTokenCookie by DesktopSpotifyToken.cookieFlow.collectAsState()
+    LaunchedEffect(spotifyTokenCookie) { spotifyCanvasCookie = spotifyTokenCookie }
+    val spotifyProfile by SpotifyAccount.profile.collectAsState()
+    val spotifySignedIn by SpotifyAccount.connected.collectAsState()
+    val spotifyPlaylists by SpotifyAccount.playlists.collectAsState()
+    LaunchedEffect(spotifyCanvasCookie) { SpotifyAccount.refresh(spotifyCanvasCookie.isNotBlank()) }
+    val spotifyLikes = spotifyCanvasCookie.isNotBlank() && spotifyProfile != null &&
+        DesktopAppUiHost.spotifyLikeSync.collectAsState().value
+    LaunchedEffect(liveQueue.current?.videoId, spotifyLikes) {
+        if (spotifyLikes) liveQueue.current?.takeIf { it.localPath == null }?.let { SpotifyAccount.checkLiked(it) }
+    }
+    val likedOnSpotify by SpotifyAccount.likedOnSpotify.collectAsState()
+    LaunchedEffect(likedOnSpotify) { (likedOnSpotify - likedIds).takeIf { it.isNotEmpty() }?.let { likedIds = likedIds + it } }
     var showNerdStats by remember { mutableStateOf(persistence.boolean("show_nerd_stats", false)) }
     var syncedLyrics by remember {
         mutableStateOf(persistence.boolean(DesktopLyricsClient.KEY_SYNCED_LYRICS, true))
@@ -905,17 +952,18 @@ fun RaagaDesktopApp() {
     // The add-to-playlist dialog intentionally keeps only playlists owned by the account. The
     // sidebar is a library browser instead, so it shows the complete paged shelf: owned, saved,
     // and YouTube's built-in playlists such as Liked Music.
-    val sidebarAccountPlaylists = remember(libraryState) {
+    val sidebarAccountPlaylists = remember(libraryState, spotifyPlaylists) {
         (libraryState as? UiState.Success)?.data?.shelves
             ?.firstOrNull { it.title == PLAYLISTS_SHELF }
             ?.items
             ?.filter { it.browseId != null }
-            .orEmpty()
+            .orEmpty() + spotifyShelfItems(spotifyPlaylists)
     }
 
     fun reloadLibrary() {
         libraryState = UiState.Loading
         sessionRevision++
+        scope.launch { SpotifyAccount.refresh(spotifyCanvasCookie.isNotBlank()) }
     }
 
     /** Edits the Playlists shelf in place, without re-fetching it. */
@@ -944,6 +992,33 @@ fun RaagaDesktopApp() {
     }
     var audioQuality by remember { mutableStateOf(persistence.audioQuality()) }
     var sourceConfigs by remember { mutableStateOf(persistence.sourceConfigs()) }
+    // A lost Tidal/Qobuz session switches its source off at once; the notice waits for Lossless quality.
+    LaunchedEffect(Unit) {
+        DesktopLossless.watchExpiry(
+            scope = this,
+            inUse = snapshotFlow { audioQuality == DesktopAudioQuality.LOSSLESS },
+            switchOff = { provider ->
+                val kind = if (provider == DesktopLossless.provider(DesktopSourceKind.QOBUZ)) DesktopSourceKind.QOBUZ else DesktopSourceKind.TIDAL
+                val current = persistence.sourceConfigs()
+                current.any { it.kind == kind && it.enabled }.also { wasOn ->
+                    if (wasOn) {
+                        persistence.saveSourceConfigs(current.map { if (it.kind == kind) it.copy(enabled = false) else it })
+                        sourceConfigs = persistence.sourceConfigs()
+                        DesktopModuleSource.reload()
+                    }
+                }
+            },
+        ) { provider ->
+            DesktopPlayerHost.showMessage(
+                DesktopStrings.format(
+                    "lossless_verify_expired_notice",
+                    provider.label,
+                    fallback = "${provider.label} verification expired. Turn it on again in Sources to keep lossless.",
+                ),
+            )
+        }
+        DesktopLosslessReminders.install(this)
+    }
     var sourceStatus by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     val youtubeSourceEnabled = sourceConfigs.any {
         it.kind == DesktopSourceKind.YOUTUBE && it.enabled
@@ -1064,6 +1139,7 @@ fun RaagaDesktopApp() {
 
     /** A song played on its own — from a search row, a shelf card, history. */
     fun playSong(song: Song, startPlaying: Boolean = true, source: DesktopQueueSource? = null) {
+        if (song.isUnresolvedSpotify) return
         if (partyTrackChangeBlocked()) return
         DesktopConnect.disconnectController()
         val tapped = canonicalSong(song).withSource(source)
@@ -1109,9 +1185,10 @@ fun RaagaDesktopApp() {
     }
 
     fun playSongs(songs: List<Song>, startIndex: Int = 0, source: DesktopQueueSource? = null) {
-        if (songs.isEmpty()) return
+        val resolved = songs.filterNot { it.isUnresolvedSpotify }
+        if (resolved.isEmpty()) return
         if (partyTrackChangeBlocked()) return
-        val playable = songs.map(::canonicalSong).map { it.withSource(source) }
+        val playable = resolved.map(::canonicalSong).map { it.withSource(source) }
         val at = startIndex.coerceIn(playable.indices)
         if (DesktopListenTogether.state.value.inParty) {
             liveQueue = DesktopQueue(partyPlaybackQueue(playable[at]), index = 0)
@@ -1161,6 +1238,20 @@ fun RaagaDesktopApp() {
 
     /** Applies a rating locally and carries it to the account. */
     fun rate(song: Song, status: LikeStatus) {
+        val wasLiked = song.videoId in likedIds
+        if (status == LikeStatus.LIKE || (status == LikeStatus.INDIFFERENT && wasLiked)) {
+            scope.launch {
+                when (SpotifyAccount.syncLike(song.videoId, status == LikeStatus.LIKE, song)) {
+                    SpotifyAccount.LikeSync.NO_MATCH -> DesktopPlayerHost.showMessage(
+                        DesktopStrings["spotify_like_no_match", "Liked on YouTube Music only: no Spotify match"],
+                    )
+                    SpotifyAccount.LikeSync.FAILED -> DesktopPlayerHost.showMessage(
+                        DesktopStrings["spotify_like_failed", "Could not update Spotify Liked Songs"],
+                    )
+                    else -> Unit
+                }
+            }
+        }
         likedIds = if (status == LikeStatus.LIKE) likedIds + song.videoId else likedIds - song.videoId
         dislikedIds = if (status == LikeStatus.DISLIKE) {
             dislikedIds + song.videoId
@@ -1252,6 +1343,7 @@ fun RaagaDesktopApp() {
      * over it, which is how an album opened from an artist once went nowhere.
      */
     fun showCollection(collection: DesktopCollection) {
+        addingSongs = false
         openedArtist = null
         overlays.replay = false
         overlays.settingsPage = null
@@ -1287,7 +1379,9 @@ fun RaagaDesktopApp() {
     // Keyed on the id, so a second page opened before the first answered cancels the first rather
     // than racing it; and a loading page restored by Back fetches again.
     LaunchedEffect(openedCollection?.browseId, openedCollection?.loading, collectionReloads) {
-        val pending = openedCollection?.takeIf { it.loading } ?: return@LaunchedEffect
+        val pending = openedCollection
+            ?.takeIf { it.loading && !it.browseId.startsWith(SPOTIFY_PAGE_PREFIX) }
+            ?: return@LaunchedEffect
         collectionError = null
         DesktopSearchClient.browse(
             browseId = pending.browseId,
@@ -1306,6 +1400,24 @@ fun RaagaDesktopApp() {
         )
     }
 
+    // A Spotify playlist: its tracks, then each one's YouTube Music match.
+    LaunchedEffect(openedCollection?.browseId, collectionReloads) {
+        val page = openedCollection?.takeIf { it.browseId.startsWith(SPOTIFY_PAGE_PREFIX) }
+            ?: return@LaunchedEffect
+        if (!page.loading && page.songs.none { it.isMatchPending }) return@LaunchedEffect
+        collectionError = null
+        fun update(change: (DesktopCollection) -> DesktopCollection) {
+            openedCollection?.takeIf { it.browseId == page.browseId }?.let { openedCollection = change(it) }
+        }
+        runCatching { loadSpotifyPlaylist(page.browseId.removePrefix(SPOTIFY_PAGE_PREFIX), ::update) }
+            .onFailure { failure ->
+                if (failure is CancellationException) throw failure
+                DesktopTrackLog.log("spotify: playlist ${page.title} failed: ${failure.message}")
+                collectionError = failure.message ?: "Could not open ${page.title}"
+                update { if (it.songs.isEmpty()) it.copy(loading = true) else it }
+            }
+    }
+
     fun openAlbum(browseId: String) = openCollection(browseId)
 
     /** Copies the track's YouTube Music link. */
@@ -1319,13 +1431,13 @@ fun RaagaDesktopApp() {
      * than fetched — nothing about it depends on the tracks or the account. Albums and playlists
      * only: an artist's is a channel link, not a release.
      */
+    fun isLocalPlaylist(collection: DesktopCollection) = playlists.any { it.id == collection.browseId }
+
     fun shareCollection(collection: DesktopCollection) {
+        if (isLocalPlaylist(collection)) return
         val id = collection.browseId
-        val url = when (collection.type) {
-            BrowseType.PLAYLIST -> "https://music.youtube.com/playlist?list=${id.removePrefix("VL")}"
-            BrowseType.ALBUM -> "https://music.youtube.com/browse/$id"
-            else -> return
-        }
+        if (collection.type != BrowseType.PLAYLIST && collection.type != BrowseType.ALBUM) return
+        val url = releaseShareUrl(id, collection.type == BrowseType.PLAYLIST) ?: return
         DesktopExternalLinks.copy(url)
         DesktopTrackLog.log("copied a link to '${collection.title}'")
     }
@@ -1587,6 +1699,7 @@ fun RaagaDesktopApp() {
     fun closePlaylistDialogs() {
         overlays.playlistDialog = false
         playlistTarget = null
+        addingSongs = false
         overlays.rename = false
         overlays.delete = false
         playlistError = null
@@ -1669,6 +1782,59 @@ fun RaagaDesktopApp() {
                     DesktopTrackLog.log("playlist: could not add ${song.videoId}: ${it.message}")
                     playlistBusy = false
                     playlistError = it.message ?: "Could not add to ${playlist.title}"
+                }
+        }
+    }
+
+    /** A playlist on the Spotify account, seeded with what's being added and given [cover] as its photo. */
+    fun createSpotifyPlaylist(title: String, public: Boolean, cover: ByteArray?) {
+        val name = title.trim()
+        if (name.isBlank()) return
+        val seeds = listOfNotNull(playlistTarget)
+        playlistBusy = true
+        playlistError = null
+        scope.launch {
+            val made = runCatching { SpotifyAccount.create(name, public, seeds) }.getOrElse {
+                DesktopTrackLog.log("spotify: could not create '$name': ${it.message}")
+                playlistBusy = false
+                playlistError = DesktopStrings["spotify_playlist_failed", "Couldn't create the Spotify playlist"]
+                return@launch
+            }
+            val coverFailure = cover?.let { jpeg -> runCatching { SpotifyAccount.setCover(made.id, jpeg) }.exceptionOrNull() }
+            openCollection(SPOTIFY_PAGE_PREFIX + made.id, BrowseItem(SPOTIFY_PAGE_PREFIX + made.id, made.name, made.owner.orEmpty(), null, BrowseType.PLAYLIST))
+            if (coverFailure != null) {
+                DesktopTrackLog.log("spotify: '$name' made, but its cover was refused: ${coverFailure.message}")
+                playlistBusy = false
+                playlistError = DesktopStrings["spotify_cover_failed", "Playlist created, but Spotify didn't take the photo"]
+                return@launch
+            }
+            closePlaylistDialogs()
+        }
+    }
+
+    fun addToSpotifyPlaylist(playlist: SpotifyPlaylist) {
+        val added = listOfNotNull(playlistTarget)
+        if (added.isEmpty()) return
+        playlistBusy = true
+        playlistError = null
+        scope.launch {
+            runCatching { SpotifyAccount.add(playlist.id, added) }
+                .onSuccess { result ->
+                    if (result.unmatched.isEmpty()) {
+                        closePlaylistDialogs()
+                    } else {
+                        playlistBusy = false
+                        playlistError = DesktopStrings.format(
+                            "spotify_no_match",
+                            result.unmatched.size,
+                            fallback = "${result.unmatched.size} songs had no Spotify match",
+                        )
+                    }
+                }
+                .onFailure {
+                    DesktopTrackLog.log("spotify: could not add ${added.size} track(s): ${it.message}")
+                    playlistBusy = false
+                    playlistError = it.message ?: "Could not add to ${playlist.name}"
                 }
         }
     }
@@ -1889,6 +2055,16 @@ fun RaagaDesktopApp() {
     val eqBands by DesktopEqualizerSettings.bands.collectAsState()
     LaunchedEffect(eqEnabled, eqMode, eqToneX, eqToneY, eqFocused, eqBalance, eqBands) {
         playbackEngine.setEqualizer(eqEnabled, DesktopEqualizerSettings.curve(), eqBalance)
+    }
+    val reverbEnabled by DesktopReverbSettings.enabled.collectAsState()
+    val reverbSettings by DesktopReverbSettings.settings.collectAsState()
+    LaunchedEffect(reverbEnabled, reverbSettings) {
+        playbackEngine.setReverb(reverbEnabled, reverbSettings)
+    }
+    val karaokeEnabled by com.music.raaga.playback.Karaoke.enabled.collectAsState()
+    val karaokeWarm by com.music.raaga.playback.Karaoke.warm.collectAsState()
+    LaunchedEffect(karaokeEnabled, karaokeWarm) {
+        playbackEngine.setKaraoke(karaokeEnabled)
     }
     LaunchedEffect(spatialAudio, skipSilence, outputPrecision) {
         playbackEngine.setSpatialAudio(spatialAudio)
@@ -2378,10 +2554,37 @@ fun RaagaDesktopApp() {
             searchCommitted = false
             searchRows = emptyList()
             searchError = null
+            addonSearchJob?.cancel()
+            addonResults = null
+        }
+    }
+
+    /** Asks every enabled addon and verified lossless catalogue at once. */
+    fun searchAddonSources() {
+        val q = query.trim()
+        if (q.isEmpty()) return
+        overlays.settingsPage = null
+        if (destination != DesktopDestination.SEARCH) destination = DesktopDestination.SEARCH
+        searchTyping = false
+        searchSuggestions = emptyList()
+        searchScrollReset++
+        addonSearchJob?.cancel()
+        if (!DesktopMusicSources.hasAddonSearch()) {
+            addonResults = UiState.Error(
+                DesktopStrings["search_addons_none", "No addons are enabled. Add one in Settings → Sources."],
+            )
+            return
+        }
+        DesktopAddonSearchHistory.record(q)
+        addonResults = UiState.Loading
+        addonSearchJob = scope.launch {
+            addonResults = runCatching { DesktopMusicSources.searchAddons(q) }
+                .fold({ UiState.Success(it) }, { UiState.Error(it.message ?: "Search failed") })
         }
     }
 
     fun search() {
+        if (searchAddons) return searchAddonSources()
         if (query.isBlank() || searchLoading) return
         overlays.settingsPage = null
         destination = DesktopDestination.SEARCH
@@ -2498,9 +2701,9 @@ fun RaagaDesktopApp() {
         overlays.settingsPage = DesktopSettingsPage.MAIN
     }
 
-    /** The Library's folder rows: the two folders this computer has. */
-    val libraryLinks = remember {
-        listOf(
+    /** The Library's folder rows: the two folders this computer has, plus Spotify when signed in. */
+    val libraryLinks = remember(spotifyCanvasCookie.isNotBlank()) {
+        listOfNotNull(
             LibraryLink(
                 item = ShelfItem(
                     title = DesktopStrings["downloads", "Downloads"],
@@ -2521,8 +2724,43 @@ fun RaagaDesktopApp() {
                 ),
                 icon = Icons.Rounded.Folder,
             ),
+            LibraryLink(
+                item = ShelfItem(
+                    title = SPOTIFY_SHELF,
+                    subtitle = DesktopStrings["spotify_library_subtitle", "Your playlists and Liked Songs"],
+                    thumbnailUrl = null,
+                    videoId = null,
+                    browseId = SPOTIFY_LIBRARY_ID,
+                ),
+                icon = Icons.Rounded.Cloud,
+                logo = SharedRes.drawable.spotify_logo,
+            ).takeIf { spotifyCanvasCookie.isNotBlank() },
         )
     }
+
+    /** The Spotify account's playlists, as a Library grid; Liked Songs first, as on the phone. */
+    fun openSpotifyLibrary() {
+        libraryShowAll = HomeShelf(SPOTIFY_SHELF, emptyList())
+        spotifyLibraryStatus = "Loading your Spotify playlists…"
+        scope.launch {
+            runCatching { SpotifyLibrary.playlists() }
+                .onSuccess { found ->
+                    spotifyLibraryStatus = null
+                    if (libraryShowAll?.title == SPOTIFY_SHELF) {
+                        libraryShowAll = HomeShelf(SPOTIFY_SHELF, spotifyShelfItems(found))
+                    }
+                }
+                .onFailure {
+                    DesktopTrackLog.log("spotify: playlists failed: ${it.message}")
+                    spotifyLibraryStatus = "Could not load your Spotify playlists: ${it.message}"
+                }
+        }
+    }
+
+    val ownsSpotifyPage = spotifyPlaylists.isNotEmpty() &&
+        openedCollection?.browseId?.let(SpotifyAccount::ownsPage) == true
+    val ownsSpotifyPlaylist = ownsSpotifyPage &&
+        openedCollection?.browseId != SPOTIFY_PAGE_PREFIX + SpotifyLibrary.LIKED_ID
 
     /**
      * The Library's "On device" shelf: the playlists kept on this computer rather than on the
@@ -2547,6 +2785,17 @@ fun RaagaDesktopApp() {
         when {
             browseId == LOCAL_DOWNLOADS_ID -> selectDestination(DesktopDestination.DOWNLOADS)
             browseId == LOCAL_MUSIC_ID -> selectDestination(DesktopDestination.LOCAL_MUSIC)
+            browseId == SPOTIFY_LIBRARY_ID -> openSpotifyLibrary()
+            browseId.startsWith(SPOTIFY_PAGE_PREFIX) -> openCollection(
+                browseId = browseId,
+                fallback = BrowseItem(
+                    browseId = browseId,
+                    title = item.title,
+                    subtitle = item.subtitle,
+                    thumbnailUrl = item.thumbnailUrl,
+                    type = BrowseType.PLAYLIST,
+                ),
+            )
             browseId.startsWith(LOCAL_PLAYLIST_PREFIX) ->
                 playlists.firstOrNull { it.id == browseId.removePrefix(LOCAL_PLAYLIST_PREFIX) }?.let(::openPlaylist)
             else -> openShelfItem(item)
@@ -2875,10 +3124,10 @@ fun RaagaDesktopApp() {
         playlistBusy = true
         playlistError = null
         scope.launch {
-            DesktopSearchClient.renamePlaylist(collection.playlistId, title)
+            val spotifyId = collection.browseId.takeIf { it.startsWith(SPOTIFY_PAGE_PREFIX) }?.removePrefix(SPOTIFY_PAGE_PREFIX)
+            (spotifyId?.let { runCatching { SpotifyAccount.rename(it, title) } }
+                ?: DesktopSearchClient.renamePlaylist(collection.playlistId, title))
                 .onSuccess {
-                    // Renamed in place as well as re-fetched: the page that ordered it is still on
-                    // screen showing the old name, and the library reload behind it takes a moment.
                     openedCollection = openedCollection
                         ?.takeIf { it.browseId == collection.browseId }
                         ?.copy(title = title)
@@ -2887,7 +3136,7 @@ fun RaagaDesktopApp() {
                         items.map { if (it.browseId == collection.browseId) it.copy(title = title) else it }
                     }
                     closePlaylistDialogs()
-                    libraryStale = true
+                    if (spotifyId == null) libraryStale = true
                 }
                 .onFailure {
                     playlistBusy = false
@@ -2901,13 +3150,14 @@ fun RaagaDesktopApp() {
         playlistBusy = true
         playlistError = null
         scope.launch {
-            DesktopSearchClient.deletePlaylist(collection.playlistId)
+            val spotifyId = collection.browseId.takeIf { it.startsWith(SPOTIFY_PAGE_PREFIX) }?.removePrefix(SPOTIFY_PAGE_PREFIX)
+            (spotifyId?.let { runCatching { SpotifyAccount.delete(it) } }
+                ?: DesktopSearchClient.deletePlaylist(collection.playlistId))
                 .onSuccess {
                     closePlaylistDialogs()
-                    // Its page is the one open, and a deleted playlist has nothing left to show.
                     if (openedCollection?.browseId == collection.browseId) openedCollection = null
                     editPlaylistShelf { items -> items.filterNot { it.browseId == collection.browseId } }
-                    libraryStale = true
+                    if (spotifyId == null) libraryStale = true
                 }
                 .onFailure {
                     playlistBusy = false
@@ -2921,10 +3171,12 @@ fun RaagaDesktopApp() {
         val collection = openedCollection ?: return
         val setVideoId = song.setVideoId ?: return
         scope.launch {
-            DesktopSearchClient.removeFromPlaylist(
-                collection.playlistId,
-                listOf(setVideoId to song.videoId),
-            ).onSuccess {
+            val spotifyId = collection.browseId.takeIf { it.startsWith(SPOTIFY_PAGE_PREFIX) }?.removePrefix(SPOTIFY_PAGE_PREFIX)
+            (spotifyId?.let { runCatching { SpotifyAccount.remove(it, listOf(setVideoId)) } }
+                ?: DesktopSearchClient.removeFromPlaylist(
+                    collection.playlistId,
+                    listOf(setVideoId to song.videoId),
+                )).onSuccess {
                 val current = openedCollection
                 if (current != null && current.browseId == collection.browseId) {
                     openedCollection = current.copy(
@@ -3061,6 +3313,23 @@ fun RaagaDesktopApp() {
             },
             onFailure = { moodGenreShelves = UiState.Error(it.message ?: "Could not load this category") },
         )
+    }
+
+    // AI songs radio/AutoPlay queued before their lookup landed leave the queue once flagged
+    // (YtMusicRepository.radio filters what it can up front). The listener's own picks stay.
+    val aiFlagged by AiSongs.flagged.collectAsState()
+    val hideAi by AiSongs.hide.collectAsState()
+    LaunchedEffect(liveQueue.songs, liveQueue.index) {
+        AiSongs.request(liveQueue.songs.drop(liveQueue.index + 1).filter { it.fromAutoplay }.map { it.videoId })
+    }
+    LaunchedEffect(aiFlagged, hideAi, liveQueue.songs) {
+        if (!hideAi || aiFlagged.isEmpty() || DesktopListenTogether.state.value.controlsLocked) return@LaunchedEffect
+        val q = liveQueue
+        val kept = q.songs.filterIndexed { i, song -> i <= q.index || !(song.fromAutoplay && song.videoId in aiFlagged) }
+        if (kept.size != q.songs.size) {
+            liveQueue = q.copy(songs = kept)
+            saveQueue()
+        }
     }
 
     // The menu the shared player's "…" opens.
@@ -3362,7 +3631,8 @@ fun RaagaDesktopApp() {
                         canGoBack = navHistory.isNotEmpty(),
                         onBack = ::goBack,
                         accountAvatar = activeAccount?.avatar
-                            ?: activeAccount?.profiles?.firstOrNull()?.avatar,
+                            ?: activeAccount?.profiles?.firstOrNull()?.avatar
+                            ?: spotifyProfile?.imageUrl,
                         onOpenAccounts = { DesktopTrackLog.log("accounts: opening the switcher"); overlays.accounts = true },
                         onOpenSettings = ::openSettings,
                         onNavigateHistory = { selectDestination(DesktopDestination.HISTORY) },
