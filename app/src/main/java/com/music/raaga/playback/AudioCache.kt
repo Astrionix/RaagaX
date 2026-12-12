@@ -2,6 +2,8 @@ package com.music.raaga.playback
 
 import android.content.Context
 import android.media.MediaDataSource
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.SystemClock
 import com.music.raaga.data.TrackLog
@@ -185,6 +187,7 @@ object AudioCache {
     /** How many upcoming tracks are worth gathering for [prefetchQueue] — the caller doesn't need to know why. */
     const val QUEUE_DEPTH = QUEUE_LOOKAHEAD + 1
 
+    private lateinit var appContext: Context
     private lateinit var cache: SimpleCache
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
@@ -196,6 +199,7 @@ object AudioCache {
      * dropping the spans that named them.
      */
     fun init(context: Context) {
+        appContext = context.applicationContext
         evictor.maxBytes = AppSettings.audioCacheLimitBytes.value
         cache = SimpleCache(
             File(context.cacheDir, "audio"),
@@ -434,6 +438,76 @@ object AudioCache {
     private fun atmosKeySuffix(): String =
         if (DeviceCodecs.playsDolbyAtmos && AppSettings.dolbyAtmos.value) "" else "-noatmos"
 
+    /** Which kind of server filled a cache entry, recorded at resolver handoff. */
+    enum class Origin { YOUTUBE, JIOSAAVN, OTHER }
+
+    /** Whether [key] already holds bytes from YouTube's own stream. */
+    fun heldByYouTube(key: String?): Boolean {
+        if (key == null || !::cache.isInitialized) return false
+        return runCatching {
+            cache.getCachedSpans(key).isNotEmpty() &&
+                cache.getContentMetadata(key).get(META_ORIGIN, null as String?) == Origin.YOUTUBE.name
+        }.getOrDefault(false)
+    }
+
+    /** Tags [spec]'s resolved cache entry with which source supplied the bytes. */
+    fun recordServed(spec: DataSpec, servedUrl: String) {
+        if (!::cache.isInitialized) return
+        val key = keyFactory.buildCacheKey(spec)
+        val origin = originOf(spec.uri, mediaIdIn(spec.uri).orEmpty(), servedUrl)
+        runCatching {
+            val existing = cache.getContentMetadata(key).get(META_ORIGIN, null as String?)
+            if (existing == origin.name) return
+            cache.applyContentMetadataMutations(
+                key,
+                ContentMetadataMutations().apply { set(META_ORIGIN, origin.name) },
+            )
+        }
+    }
+
+    private fun originOf(uri: Uri, mediaId: String, servedUrl: String): Origin {
+        val host = runCatching { Uri.parse(servedUrl).host }.getOrNull()?.lowercase(java.util.Locale.ROOT).orEmpty()
+        if (host.endsWith("googlevideo.com") || host.endsWith("youtube.com")) return Origin.YOUTUBE
+        if (host.endsWith("saavncdn.com") || host.endsWith("jiosaavn.com")) return Origin.JIOSAAVN
+        val upgrade = QualityUpgrade.forcedStream(uri)
+        val configId = when {
+            upgrade != null -> upgrade.sourceConfigId
+            uri.getQueryParameter("s") != null -> uri.getQueryParameter("s")
+            else -> StreamChoice.of(mediaId)?.sourceConfigId
+        }
+        val kind = configId?.let { SourceRegistry.config(it)?.kind }
+        return if (kind == com.music.raaga.data.sources.SourceKind.JIOSAAVN) Origin.JIOSAAVN else Origin.OTHER
+    }
+
+    /** Whether the device currently lacks internet connectivity. */
+    fun isOffline(): Boolean {
+        if (!::appContext.isInitialized) return false
+        val connectivity = appContext.getSystemService(ConnectivityManager::class.java) ?: return false
+        val capabilities = runCatching { connectivity.getNetworkCapabilities(connectivity.activeNetwork) }.getOrNull()
+        return capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) != true
+    }
+
+    /**
+     * Direct Source Stream's half of [heldByYouTube]: skip cache when the entry already holds
+     * YouTube's Opus from an earlier play so the resolver can serve a higher-ranked source instead.
+     */
+    private fun skipsCacheForDirect(uri: Uri): Boolean {
+        if (uri.scheme != "raaga" || uri.authority != "watch") return false
+        val videoId = uri.getQueryParameter("v") ?: return false
+        if (QualityUpgrade.cacheTag(uri) != null ||
+            uri.getQueryParameter(WATCH_READ_PARAM) != null ||
+            AutomixAnalysisSource.requestsYouTubeOpus(
+                uri.getQueryParameter(AutomixAnalysisSource.OPUS_QUERY_PARAMETER),
+            )
+        ) {
+            return false
+        }
+        if (!DirectSourceGate.isActive()) return false
+        if (StreamChoice.of(videoId) != null && !StreamChoice.isSubstitute(videoId)) return false
+        return heldByYouTube(cacheKeyOf(uri)) && !isOffline()
+    }
+
+    private const val META_ORIGIN = "bc_origin"
     private const val CACHE_STATE_PREFS = "audio_cache_state"
     private const val KEY_MATCHING_SCHEMA = "matching_schema"
     private const val MATCHING_SCHEMA = 2
@@ -457,7 +531,10 @@ object AudioCache {
 
             override fun open(dataSpec: DataSpec): Long {
                 val scheme = dataSpec.uri.scheme
-                activeDs = if (scheme == "file" || scheme == "content") {
+                val manifestOpen = dataSpec.uri.getQueryParameter("manifest_reopen") != null
+                activeDs = if (scheme == "file" || scheme == "content" || manifestOpen) {
+                    upstreamDs
+                } else if (skipsCacheForDirect(dataSpec.uri)) {
                     upstreamDs
                 } else {
                     cacheDs
@@ -639,7 +716,13 @@ object AudioCache {
                 // URL-only warm-up it did before — YouTube resolves the track at
                 // playback time as usual.
                 val warmed = if (substitutable && target != null && !pinnedToYouTube) {
-                    runCatching { SourceResolver.prefetchSubstitute(target) }
+                    runCatching {
+                        if (DirectSourceGate.isActive()) {
+                            DirectSourceGate.lookup(next, target)
+                        } else {
+                            SourceResolver.prefetchSubstitute(target)
+                        }
+                    }
                         .onFailure { TrackLog.d(TAG, "warm-up substitute failed for $next: ${it.message}", about = next) }
                         .getOrNull()
                         ?.also { StreamChoice.remember(next, it, substituted = true) }
@@ -649,7 +732,9 @@ object AudioCache {
                 // Safe to fill for the same reason in both cases: either nothing
                 // outranks YouTube and read-ahead is the only writer, or a
                 // source has been pinned and every writer now resolves to it.
-                val cacheBytes = (!substitutable || warmed != null) && !pinnedToYouTube
+                val cacheBytes = (!substitutable || warmed != null) && !pinnedToYouTube &&
+                    warmed?.let { StreamContainer.isManifest(it.url) } != true &&
+                    !(DirectSourceGate.isActive() && heldByYouTube(cacheKeyOf(Uri.parse("raaga://watch?v=$next"))))
                 if (cacheBytes) {
                     launch(TrackLog.about(next)) {
                         delay(PREFETCH_DELAY_MS)
