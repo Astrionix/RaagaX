@@ -34,8 +34,8 @@ data class SourceConfig(
     /** What the user called it. Blank falls back to the server's host, or the kind's own label. */
     val label: String = "",
     val baseUrl: String = "",
-    /** JioSaavn is opt-in because catalogue matches can select the wrong recording. */
-    val enabled: Boolean = kind != SourceKind.JIOSAAVN,
+    /** JioSaavn is opt-in; Tidal and Qobuz stay off until verified. */
+    val enabled: Boolean = kind != SourceKind.JIOSAAVN && !kind.isLossless,
 ) {
     /** What the sources screen and the player show. Never blank. */
     val displayName: String
@@ -185,6 +185,10 @@ object SourceRegistry {
         val ceiling = AppSettings.effectiveAudioQuality
         return active().filter { ceiling.permits(it.kind) }
     }
+
+    /** What Search's Addons tab asks: the enabled addons and lossless sources (Tidal, Qobuz). */
+    fun activeForAddonSearch(): List<MusicSource> =
+        active().filter { it is AddonSource || it is LosslessSource }
 
     fun instance(configId: String): MusicSource? = instances[configId]
 
@@ -397,6 +401,7 @@ object SourceRegistry {
         // Same protocol, same implementation — the kinds differ only in rank.
         SourceKind.CUSTOM_MODULE -> ModuleSource(config)
         SourceKind.MODULE -> ModuleSource(config)
+        SourceKind.TIDAL, SourceKind.QOBUZ -> LosslessSource(config)
         SourceKind.JIOSAAVN -> JioSaavnSource(config)
         SourceKind.YOUTUBE -> YouTubeSource(config)
     }
@@ -447,7 +452,7 @@ object SourceRegistry {
             .build()
             .toString()
 
-    private val BUILT_IN_KINDS = listOf(SourceKind.JIOSAAVN, SourceKind.YOUTUBE)
+    private val BUILT_IN_KINDS = listOf(SourceKind.TIDAL, SourceKind.QOBUZ, SourceKind.JIOSAAVN, SourceKind.YOUTUBE)
 
     private const val KEY_SOURCES = "sources"
     /** One-shot migration: existing users must explicitly opt in again. */
