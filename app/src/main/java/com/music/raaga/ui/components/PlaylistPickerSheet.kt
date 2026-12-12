@@ -1,14 +1,32 @@
 package com.music.raaga.ui.components
 
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import com.music.raaga.ui.components.SourceBadge
+import com.music.raaga.ui.components.loadCoverPhoto
 import com.music.raaga.ui.components.optimizedHazeEffect
+import com.music.raaga.ui.components.playlistSourceLogo
+import com.music.raaga.ui.crop.CoverCropDialog
+import com.music.raaga.ui.pageId
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
@@ -34,6 +52,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Lock
@@ -103,6 +122,7 @@ fun PlaylistPickerSheet(
     songs: List<Song>? = null,
     startCreating: Boolean = false,
     onImportSpotify: (() -> Unit)? = null,
+    onCreateSpotify: ((String, Boolean, ImageBitmap?) -> Unit)? = null,
 ) {
     var creating by remember { mutableStateOf(startCreating) }
     // Find a playlist: narrows the list as it is typed while preserving pinned order.
@@ -183,6 +203,7 @@ fun PlaylistPickerSheet(
                 // form; the sheet's own dismiss is the way out.
                 onBack = if (startCreating) null else ({ creating = false }),
                 onCreate = onCreate,
+                onCreateSpotify = onCreateSpotify,
             )
         } else {
             Column(Modifier.fillMaxWidth()) {
@@ -323,6 +344,10 @@ private fun PlaylistRow(
                     )
                     Spacer(Modifier.width(6.dp))
                 }
+                playlistSourceLogo(playlist.pageId)?.let {
+                    SourceBadge(it)
+                    Spacer(Modifier.width(6.dp))
+                }
                 Text(
                     text = playlist.title,
                     style = MaterialTheme.typography.bodyLarge,
@@ -402,10 +427,19 @@ private fun PlaylistSearchField(query: String, onQueryChange: (String) -> Unit) 
 private fun NewPlaylistForm(
     onBack: (() -> Unit)?,
     onCreate: (String, PlaylistPrivacy) -> Unit,
+    onCreateSpotify: ((String, Boolean, ImageBitmap?) -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     var name by remember { mutableStateOf("") }
     var privacy by remember { mutableStateOf(PlaylistPrivacy.PRIVATE) }
+    var toSpotify by remember { mutableStateOf(false) }
+    var cover by remember { mutableStateOf<ImageBitmap?>(null) }
+    var cropping by remember { mutableStateOf<ImageBitmap?>(null) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val pickCover = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { picked ->
+        if (picked != null) scope.launch { cropping = withContext(Dispatchers.IO) { loadCoverPhoto(context, picked) } }
+    }
     val focusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
 
@@ -416,7 +450,11 @@ private fun NewPlaylistForm(
     val submit: () -> Unit = {
         if (name.isNotBlank()) {
             focusManager.clearFocus()
-            onCreate(name, privacy)
+            if (toSpotify && onCreateSpotify != null) {
+                onCreateSpotify(name, privacy == PlaylistPrivacy.PUBLIC, cover)
+            } else {
+                onCreate(name, privacy)
+            }
         }
     }
 
@@ -449,7 +487,9 @@ private fun NewPlaylistForm(
                     color = MaterialTheme.colorScheme.onBackground,
                 )
                 Text(
-                    text = stringResource(R.string.saved_to_youtube_music_account),
+                    text = stringResource(
+                        if (toSpotify) R.string.saved_to_spotify_account else R.string.saved_to_youtube_music_account,
+                    ),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -506,6 +546,32 @@ private fun NewPlaylistForm(
             }
         }
 
+        if (onCreateSpotify != null) {
+            SheetHeading(stringResource(R.string.save_to).uppercase(Locale.getDefault()))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 22.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                PrivacyPill(
+                    icon = painterResource(R.drawable.ic_youtube_music),
+                    label = stringResource(R.string.youtube_music),
+                    selected = !toSpotify,
+                    onClick = { toSpotify = false },
+                )
+                PrivacyPill(
+                    icon = painterResource(R.drawable.ic_spotify_logo),
+                    label = stringResource(R.string.spotify),
+                    selected = toSpotify,
+                    onClick = {
+                        toSpotify = true
+                        if (privacy == PlaylistPrivacy.UNLISTED) privacy = PlaylistPrivacy.PRIVATE
+                    },
+                )
+            }
+        }
+
         SheetHeading(stringResource(R.string.who_can_see_it).uppercase(Locale.getDefault()))
         Row(
             modifier = Modifier
@@ -513,13 +579,76 @@ private fun NewPlaylistForm(
                 .padding(horizontal = 22.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            PlaylistPrivacy.entries.forEach { option ->
-                PrivacyPill(
-                    icon = option.icon,
-                    label = option.label,
-                    selected = option == privacy,
-                    onClick = { privacy = option },
+            PlaylistPrivacy.entries
+                .filter { !toSpotify || it != PlaylistPrivacy.UNLISTED }
+                .forEach { option ->
+                    PrivacyPill(
+                        icon = rememberVectorPainter(option.icon),
+                        label = option.label,
+                        selected = option == privacy,
+                        onClick = { privacy = option },
+                    )
+                }
+        }
+
+        cropping?.let { picked ->
+            CoverCropDialog(
+                image = picked,
+                title = stringResource(R.string.crop_photo),
+                cancelLabel = stringResource(R.string.cancel),
+                doneLabel = stringResource(R.string.done),
+                onCancel = { cropping = null },
+                onDone = { cropped, _ -> cover = cropped; cropping = null },
+            )
+        }
+
+        if (toSpotify) {
+            SheetHeading(stringResource(R.string.cover_photo).uppercase(Locale.getDefault()))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        pickCover.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    }
+                    .padding(horizontal = 22.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    cover?.let { bitmap ->
+                        Image(
+                            bitmap = bitmap,
+                            contentDescription = stringResource(R.string.cover_photo),
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.size(64.dp),
+                        )
+                    } ?: Icon(
+                        Icons.Rounded.AddPhotoAlternate,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.width(14.dp))
+                Text(
+                    text = stringResource(R.string.add_photo),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.weight(1f),
                 )
+                if (cover != null) {
+                    IconButton(onClick = { cover = null }) {
+                        Icon(
+                            Icons.Rounded.Close,
+                            contentDescription = stringResource(R.string.clear),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
             }
         }
 
@@ -642,7 +771,7 @@ private val PlaylistPrivacy.icon: ImageVector
 /** The search filters' pill, carrying an icon ahead of its label. */
 @Composable
 private fun PrivacyPill(
-    icon: ImageVector,
+    icon: Painter,
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
@@ -667,7 +796,7 @@ private fun PrivacyPill(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
-            imageVector = icon,
+            painter = icon,
             contentDescription = null,
             tint = content,
             modifier = Modifier.size(16.dp),
