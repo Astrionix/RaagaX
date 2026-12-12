@@ -89,6 +89,12 @@ object AppleArtistArtRepository {
         return synchronized(cache) { cache[key] }?.art
     }
 
+    /** Drops cached lookups so the next artist visit fetches fresh art and motion clips. */
+    fun clear() {
+        synchronized(cache) { cache.clear() }
+        _updates.value++
+    }
+
     /** The header art for [artistName], or null when Apple has none. Never throws. */
     suspend fun artFor(artistName: String): AppleArtistArt? {
         val key = artistName.normalized()
