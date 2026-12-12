@@ -13,6 +13,9 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /** What playback got to start with, and what is still being looked for. */
 internal class DesktopLiveResolution(
@@ -36,12 +39,37 @@ internal data class DesktopSourceDescriptor(
     val skippedByQuality: Boolean = false,
 )
 
+/**
+ * Marks a lookup that a source *failed* rather than answered, so Direct Source Stream can tell
+ * "nobody has this" from "somebody errored". Rides in the coroutine context the searches inherit.
+ */
+internal class DesktopSourceFailures : kotlin.coroutines.AbstractCoroutineContextElement(DesktopSourceFailures) {
+    companion object Key : kotlin.coroutines.CoroutineContext.Key<DesktopSourceFailures>
+
+    @Volatile
+    var any = false
+}
+
+/** Flags the lookup this runs inside, if it is a Direct Source Stream one, as having hit an error. */
+internal suspend fun noteSourceFailure() {
+    currentCoroutineContext()[DesktopSourceFailures]?.any = true
+}
+
 /** Desktop counterpart of Android's SourceRegistry. */
 internal object DesktopSourceRegistry {
+    private val _directSourceStream = MutableStateFlow(DesktopPersistence().directSourceStream())
+    val directSourceStream: StateFlow<Boolean> = _directSourceStream.asStateFlow()
+
+    fun setDirectSourceStream(enabled: Boolean) {
+        _directSourceStream.value = enabled
+    }
+
     private interface SourceAdapter {
         val config: DesktopSourceConfig
         val descriptor: DesktopSourceDescriptor
         suspend fun resolve(song: Song, quality: String?): Result<DesktopStream?>
+        /** [resolve] for a row this source owns, played as itself rather than as a match. */
+        suspend fun resolveOwned(song: Song, quality: String?): Result<DesktopStream?> = resolve(song, quality)
         /** Every copy this source holds of [song], most confident first. */
         suspend fun matches(song: Song): List<Song> = emptyList()
 
@@ -60,6 +88,9 @@ internal object DesktopSourceRegistry {
 
         override suspend fun resolve(song: Song, quality: String?): Result<DesktopStream?> =
             DesktopAddonSource.stream(config, song, quality)
+
+        override suspend fun resolveOwned(song: Song, quality: String?): Result<DesktopStream?> =
+            DesktopAddonSource.stream(config, song, quality, picked = true)
 
         override suspend fun matches(song: Song): List<Song> = DesktopAddonSource.matches(config, song)
     }
@@ -95,6 +126,20 @@ internal object DesktopSourceRegistry {
         override suspend fun matches(song: Song): List<Song> = DesktopJioSaavn.matches(song)
     }
 
+    private class LosslessAdapter(
+        override val config: DesktopSourceConfig,
+    ) : SourceAdapter {
+        override val descriptor: DesktopSourceDescriptor
+            get() = config.descriptor()
+
+        override fun owns(song: Song): Boolean = DesktopLossless.owns(config.kind, song)
+
+        override suspend fun resolve(song: Song, quality: String?): Result<DesktopStream?> =
+            DesktopLossless.stream(config, song)
+
+        override suspend fun matches(song: Song): List<Song> = DesktopLossless.matches(config.kind, song)
+    }
+
     private class YouTubeAdapter(
         override val config: DesktopSourceConfig,
     ) : SourceAdapter {
@@ -125,19 +170,16 @@ internal object DesktopSourceRegistry {
      * YouTube Music match for an addon, module or JioSaavn row. Android's
      * `TrackAnalyzer.analysisUriFor` does the same.
      */
-    suspend fun youTubeIdentity(song: Song): Song? =
-        if (hasYouTubeOriginal(song)) song else youTubeMatches(song).firstOrNull()
+    suspend fun youTubeIdentity(song: Song): Song? = when {
+        hasYouTubeOriginal(song) -> song
+        // A row picked from the Addons search is that addon's or nothing — no YouTube search and
+        // Opus fetch behind it just to measure it.
+        DesktopAddonSource.parseTrack(song.videoId) != null -> null
+        else -> youTubeMatches(song).firstOrNull()
+    }
 
-    /**
-     * Whether resolving [song] could ask an addon for it — an addon's own row, or a YouTube row
-     * with an addon ranked above YouTube to substitute it.
-     *
-     * Such a track is not read ahead: an addon is only asked for a stream once the track is about
-     * to play, as on Android, whose read-ahead only warms sources that are
-     * `worthPrefetching`.
-     */
     fun mayServeFromAddon(song: Song): Boolean {
-        val addons = playbackAdapters(null).filterIsInstance<AddonAdapter>()
+        val addons = if (directActive()) directSources(null) else playbackAdapters(null).filterIsInstance<AddonAdapter>()
         if (addons.isEmpty()) return false
         if (DesktopAddonSource.parseTrack(song.videoId) != null) return true
         return hasYouTubeOriginal(song) && !song.isVideo && !DesktopOriginalVersion.isPinned(song.videoId)
@@ -181,6 +223,7 @@ internal object DesktopSourceRegistry {
                     DesktopSourceKind.MODULE,
                     -> ModuleAdapter(config)
                     DesktopSourceKind.JIOSAAVN -> JioAdapter(config)
+                    DesktopSourceKind.TIDAL, DesktopSourceKind.QOBUZ -> LosslessAdapter(config)
                     DesktopSourceKind.YOUTUBE -> YouTubeAdapter(config)
                 }
             }
@@ -212,15 +255,17 @@ internal object DesktopSourceRegistry {
                 it.config.kind == DesktopSourceKind.CUSTOM_MODULE || it.config.kind == DesktopSourceKind.MODULE
             }
             song.videoId.startsWith("jiosaavn:") -> available.firstOrNull { it.config.kind == DesktopSourceKind.JIOSAAVN }
-            else -> null
+            // A Tidal/Qobuz row picked from the Addons search.
+            else -> available.firstOrNull { it is LosslessAdapter && it.owns(song) }
         }
+        val losslessRow = owned is LosslessAdapter
 
         // A row from an addon that is out of the walk only for policy — a download from one whose
         // manifest says `allowDownloads: 0` — is looked up elsewhere, like any other track, rather
         // than refused the way a disabled source's row is.
         val heldBack = addonReference != null && owned == null &&
             configs().any { it.id == addonReference.sourceId && it.enabled && it.isComplete }
-        if (!heldBack && (addonReference != null || moduleReference != null || song.videoId.startsWith("jiosaavn:"))) {
+        if (!heldBack && (addonReference != null || moduleReference != null || losslessRow || song.videoId.startsWith("jiosaavn:"))) {
             if (owned == null) error("The source for this track is disabled or no longer configured")
             // This path has nothing to race.
             DesktopTrackLog.log(
@@ -228,7 +273,7 @@ internal object DesktopSourceRegistry {
                     ", asking at the ${(quality ?: DesktopPersistence().audioQuality().name).lowercase()} rung",
             )
             if (owned.config.id != excludedSourceId) {
-                owned.resolve(song, quality).getOrNull()
+                owned.resolveOwned(song, quality).getOrNull()
                     ?.takeIf { playableHere(owned, it) }
                     ?.let {
                         DesktopTrackLog.log(
@@ -240,8 +285,11 @@ internal object DesktopSourceRegistry {
                 DesktopTrackLog.log("  ${owned.descriptor.name} had no usable stream for it")
             }
             // Android walks on to other active sources when the pinned source cannot produce a
-            // stream.
-            for (fallback in available.filter { it !== owned && it.config.id != excludedSourceId }) {
+            // stream. Never YouTube under an addon's own row: its Opus is not the copy that was picked.
+            for (fallback in available.filter {
+                it !== owned && it.config.id != excludedSourceId &&
+                    !(addonReference != null && it.config.kind == DesktopSourceKind.YOUTUBE)
+            }) {
                 val matched = fallback.match(song) ?: continue
                 fallback.resolve(matched, quality).getOrNull()
                     ?.takeIf { playableHere(fallback, it) }
