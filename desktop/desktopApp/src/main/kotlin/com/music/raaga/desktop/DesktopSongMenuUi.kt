@@ -42,6 +42,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,9 +63,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
+import com.music.raaga.data.aifilter.AiSongs
 import com.music.raaga.data.model.LikeStatus
 import com.music.raaga.data.model.Song
+import com.music.raaga.playback.Karaoke
+import com.music.raaga.ui.components.AiBadge
 import com.music.raaga.ui.icons.RaagaIcons
+import kotlin.math.roundToInt
 
 /** The verbs the song menu needs that the player does not otherwise know about. */
 internal data class DesktopSongActions(
@@ -195,6 +201,8 @@ internal fun DesktopSongMenu(
     // A local file or a finished download has no YouTube identity behind it to rate, queue into a
     // playlist, fetch again, or share a link for.
     val isOffline = song.localUri != null
+    LaunchedEffect(song.videoId) { if (!isOffline) AiSongs.request(listOf(song.videoId)) }
+    val aiFlagged by AiSongs.flagged.collectAsState()
 
     DesktopMenuSurface(onDismiss = onDismiss) {
         if (pickingSleepTimer) {
@@ -218,6 +226,22 @@ internal fun DesktopSongMenu(
                 DesktopMenuRow(Icons.Rounded.Bedtime, DesktopStrings["d_turn_off", "Turn off"]) { onSleepTimer(null) }
             }
             return@DesktopMenuSurface
+        }
+
+        if (song.videoId in aiFlagged) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AiBadge(DesktopSecondary)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    DesktopStrings["ai_generated_note", "AI-generated, per the AiSList list"],
+                    color = DesktopSecondary,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            DesktopMenuDivider()
         }
 
         // The two are never both offered.
@@ -275,6 +299,21 @@ internal fun DesktopSongMenu(
         DesktopMenuRow(Icons.Rounded.Radio, DesktopStrings["start_radio", "Start radio"], onClick = onStartRadio)
         DesktopMenuRow(Icons.AutoMirrored.Rounded.PlaylistPlay, DesktopStrings["play_next", "Play next"], onClick = onPlayNext)
         DesktopMenuRow(Icons.AutoMirrored.Rounded.QueueMusic, DesktopStrings["add_to_queue", "Add to queue"], onClick = onAddToQueue)
+        DesktopMenuDivider()
+        val karaokeOn by Karaoke.enabled.collectAsState()
+        val karaokeMono by Karaoke.unavailable.collectAsState()
+        val karaokeLevel by Karaoke.level.collectAsState()
+        DesktopMenuRow(
+            icon = RaagaIcons.KaraokeMic,
+            label = DesktopStrings["sing_along", "Sing along"],
+            value = when {
+                karaokeMono -> DesktopStrings["karaoke_mono_short", "Mono track"]
+                karaokeOn -> "${(karaokeLevel * 100).roundToInt()}%"
+                else -> ""
+            },
+            selected = karaokeOn,
+            onClick = { Karaoke.setEnabled(!karaokeOn) },
+        )
 
         val albumId = song.albumId
         val artistId = song.artistId
