@@ -220,8 +220,10 @@ object LibrarySongAggregator {
                         }
                     }
 
-                    // 6. Include offline tracks as imported songs
+                    // 6. Include offline tracks not already represented in Recently Added.
+                    val existingKeys = recentList.mapTo(HashSet()) { canonicalSongKey(it.song) }
                     _offlineSongs.value.forEach { track ->
+                        if (!existingKeys.add(canonicalSongKey(track))) return@forEach
                         val importAddedTime = track.localDateAddedSeconds?.takeIf { it > 0 }
                             ?: track.localDateModifiedSeconds?.takeIf { it > 0 }
                             ?: (now - 3600L)
@@ -278,27 +280,30 @@ object LibrarySongAggregator {
                     }
 
                     val deviceLocal = localDef.await()
-                    val combined = (raagaDownloads + deviceLocal).distinctBy { it.localUri ?: it.videoId }
+                    val combined = deduplicateOfflineSongs(raagaDownloads + deviceLocal)
                     _offlineSongs.value = combined
 
-                    // Replace previous IMPORT entries cleanly so repeated refreshes never duplicate rows.
+                    // Replace previous IMPORT entries cleanly and avoid duplicating tracks already in Favorites/Playlists.
                     val now = System.currentTimeMillis() / 1000L
-                    val importTracks = combined.map { track ->
-                        val importAddedTime = track.localDateAddedSeconds?.takeIf { it > 0 }
-                            ?: track.localDateModifiedSeconds?.takeIf { it > 0 }
-                            ?: (now - 3600L)
-                        RecentlyAddedTrack(
-                            song = track,
-                            addedAtEpochSeconds = importAddedTime,
-                            sourceType = AdditionSourceType.IMPORT,
-                            sourceTitle = "Device Audio",
-                        )
-                    }
                     val nonImportRecent = _recentlyAddedTracks.value.filterNot {
                         it.sourceType == AdditionSourceType.IMPORT
                     }
+                    val nonImportKeys = nonImportRecent.mapTo(HashSet()) { canonicalSongKey(it.song) }
+                    val importTracks = combined
+                        .filter { canonicalSongKey(it) !in nonImportKeys }
+                        .map { track ->
+                            val importAddedTime = track.localDateAddedSeconds?.takeIf { it > 0 }
+                                ?: track.localDateModifiedSeconds?.takeIf { it > 0 }
+                                ?: (now - 3600L)
+                            RecentlyAddedTrack(
+                                song = track,
+                                addedAtEpochSeconds = importAddedTime,
+                                sourceType = AdditionSourceType.IMPORT,
+                                sourceTitle = "Device Audio",
+                            )
+                        }
                     _recentlyAddedTracks.value = (nonImportRecent + importTracks)
-                        .distinctBy { "${it.sourceType}:${it.song.localUri ?: it.song.videoId}" }
+                        .distinctBy { "${it.sourceType}:${canonicalSongKey(it.song)}" }
                         .sortedByDescending { it.addedAtEpochSeconds }
                 } catch (e: Exception) {
                     DebugLog.e("Raaga", "Error syncing offline songs", e)
@@ -421,4 +426,51 @@ object LibrarySongAggregator {
         currentRecent.addAll(0, newTracks)
         _recentlyAddedTracks.value = currentRecent
     }
+}
+
+internal fun Song.normalizedLocalDiskPath(): String? {
+    val raw = localPath?.takeIf { it.isNotBlank() }
+        ?: localUri?.takeIf { it.startsWith("file://") }?.let { uriStr ->
+            runCatching { java.net.URI(uriStr).path }.getOrNull()
+        }
+        ?: return null
+    return raw.replace('\\', '/').trimEnd('/').lowercase()
+}
+
+internal fun canonicalMediaUriString(uri: String): String =
+    uri.replace("://media/external_primary/", "://media/external/")
+
+internal fun canonicalSongKey(song: Song): String {
+    val id = song.videoId.trim()
+    val synthetic = id.isEmpty() ||
+        id.startsWith("content://") ||
+        id.startsWith("file://") ||
+        id.startsWith("local:") ||
+        id.startsWith("album_seed_")
+    if (!synthetic) return "id:$id"
+    song.normalizedLocalDiskPath()?.let { return "path:$it" }
+    song.localUri?.takeIf { it.isNotBlank() }?.let { return "uri:${canonicalMediaUriString(it)}" }
+    return "id:$id"
+}
+
+/**
+ * Deduplicates offline/downloaded tracks across URI representations (`Downloads` SAF or
+ * `file://` URIs vs Android `MediaStore` `content://` URIs, disk paths, and canonical track IDs),
+ * preserving earlier entries first so `Downloads`-backed records take precedence.
+ */
+internal fun deduplicateOfflineSongs(songs: List<Song>): List<Song> {
+    if (songs.size <= 1) return songs
+    val seenKeys = HashSet<String>(songs.size * 2)
+    val result = ArrayList<Song>(songs.size)
+    for (song in songs) {
+        val keys = buildList {
+            add(canonicalSongKey(song))
+            song.localUri?.takeIf { it.isNotBlank() }?.let { add("uri:${canonicalMediaUriString(it)}") }
+            song.normalizedLocalDiskPath()?.let { add("path:$it") }
+        }
+        if (keys.any { it in seenKeys }) continue
+        seenKeys.addAll(keys)
+        result.add(song)
+    }
+    return result
 }

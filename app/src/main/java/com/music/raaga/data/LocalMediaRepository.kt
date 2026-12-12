@@ -71,10 +71,34 @@ object LocalMediaRepository {
      */
     suspend fun getDownloadedSongs(context: Context): List<Song> = withContext(Dispatchers.IO) {
         val appDownloads = Downloads.getDownloadedSongs(context)
-        val knownUris = appDownloads.mapNotNull { it.localUri }.toMutableSet()
+        val knownUris = HashSet<String>()
+        val knownPaths = HashSet<String>()
+        val canonicalUriToDownloadUri = HashMap<String, String>()
+
+        appDownloads.forEach { song ->
+            val rawUri = song.localUri ?: return@forEach
+            knownUris.add(rawUri)
+            knownUris.add(canonicalMediaUriString(rawUri))
+            canonicalUriToDownloadUri[rawUri] = rawUri
+            canonicalUriToDownloadUri[canonicalMediaUriString(rawUri)] = rawUri
+            song.normalizedLocalDiskPath()?.let { knownPaths.add(it) }
+
+            val parsed = Uri.parse(rawUri)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                DocumentsContract.isDocumentUri(context, parsed)
+            ) {
+                runCatching { MediaStore.getMediaUri(context, parsed) }.getOrNull()?.toString()?.let { mediaUri ->
+                    knownUris.add(mediaUri)
+                    knownUris.add(canonicalMediaUriString(mediaUri))
+                    canonicalUriToDownloadUri[mediaUri] = rawUri
+                    canonicalUriToDownloadUri[canonicalMediaUriString(mediaUri)] = rawUri
+                }
+            }
+        }
+
         val extraSongs = mutableListOf<Song>()
 
-        /** uri to what the media scanner read off that file. */
+        /** uri (or resolved download uri) to what the media scanner read off that file. */
         val scanned = mutableMapOf<String, ScannedTags>()
 
         runCatching {
@@ -86,6 +110,7 @@ object LocalMediaRepository {
                     MediaStore.Audio.Media.ALBUM,
                     MediaStore.Audio.Media.DATE_ADDED,
                     MediaStore.Audio.Media.DATE_MODIFIED,
+                    MediaStore.Audio.Media.DATA,
                 )
                 val selection = "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?"
                 val selectionArgs = arrayOf("%${DownloadStore.FOLDER}%")
@@ -103,21 +128,29 @@ object LocalMediaRepository {
                     val albumCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
                     val dateAddedCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED)
                     val dateModifiedCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_MODIFIED)
+                    val dataCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
 
                     while (cursor.moveToNext()) {
                         val id = cursor.getLong(idCol)
                         val name = cursor.getString(nameCol) ?: continue
                         val relPath = if (relCol >= 0) cursor.getString(relCol) else null
+                        val diskPath = if (dataCol >= 0 && !cursor.isNull(dataCol)) cursor.getString(dataCol) else null
+                        val normalizedPath = diskPath?.replace('\\', '/')?.trimEnd('/')?.lowercase(Locale.ROOT)
                         val contentUri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id).toString()
+                        val canonicalContent = canonicalMediaUriString(contentUri)
                         val tags = ScannedTags(
                             albumName = cursor.getString(albumCol).cleanTag(),
                             artworkUrl = trackArtworkUrl(contentUri),
                             dateAddedSeconds = cursor.getLong(dateAddedCol),
                             dateModifiedSeconds = cursor.getLong(dateModifiedCol),
-                            localPath = relPath?.let { "/${it.trim('/')}/$name" },
+                            localPath = diskPath ?: relPath?.let { "/${it.trim('/')}/$name" },
                         )
                         scanned[contentUri] = tags
-                        if (knownUris.add(contentUri) && isAudioFileName(name)) {
+                        canonicalUriToDownloadUri[canonicalContent]?.let { dlUri -> scanned[dlUri] = tags }
+                        val uriAlreadyKnown = !knownUris.add(canonicalContent)
+                        val pathAlreadyKnown = normalizedPath != null && !knownPaths.add(normalizedPath)
+                        knownUris.add(contentUri)
+                        if (!uriAlreadyKnown && !pathAlreadyKnown && isAudioFileName(name)) {
                             extraSongs.add(buildSongFromUri(context, contentUri, name, tags))
                         }
                     }
@@ -134,7 +167,10 @@ object LocalMediaRepository {
                     folder.listFiles()?.forEach { file ->
                         if (file.isFile && isAudioFileName(file.name)) {
                             val uriStr = Uri.fromFile(file).toString()
-                            if (knownUris.add(uriStr)) {
+                            val normPath = file.absolutePath.replace('\\', '/').trimEnd('/').lowercase(Locale.ROOT)
+                            val uriKnown = !knownUris.add(uriStr)
+                            val pathKnown = !knownPaths.add(normPath)
+                            if (!uriKnown && !pathKnown) {
                                 val modified = file.lastModified().takeIf { it > 0 }?.div(1_000)
                                 extraSongs.add(
                                     buildSongFromUri(
@@ -154,26 +190,28 @@ object LocalMediaRepository {
         // Scan user's custom SAF download folder as well if configured.
         val customDownloadUri = AppSettings.downloadFolderUri.value
         if (AppSettings.exportDownloads.value && customDownloadUri.isNotBlank()) {
-            extraSongs += scanSafFolder(context, customDownloadUri, knownUris)
+            extraSongs += scanSafFolder(context, customDownloadUri, knownUris, knownPaths)
         }
 
         val filled = appDownloads.map { song ->
             val uri = song.localUri ?: return@map song
-            val tags = scanned[uri] ?: return@map song
+            val tags = scanned[uri] ?: scanned[canonicalMediaUriString(uri)] ?: return@map song
             song.copy(
                 albumName = song.albumName ?: tags.albumName,
+                localPath = song.localPath ?: tags.localPath,
                 localDateAddedSeconds = tags.dateAddedSeconds?.takeIf { it > 0 } ?: song.localDateAddedSeconds,
                 localDateModifiedSeconds = tags.dateModifiedSeconds?.takeIf { it > 0 } ?: song.localDateModifiedSeconds,
             )
         }
 
-        (filled + extraSongs).distinctBy { it.localUri ?: it.videoId }
+        deduplicateOfflineSongs(filled + extraSongs)
     }
 
     private fun scanSafFolder(
         context: Context,
         treeUriStr: String,
         knownUris: MutableSet<String>,
+        knownPaths: MutableSet<String>,
     ): List<Song> {
         val found = mutableListOf<Song>()
         runCatching {
@@ -201,8 +239,18 @@ object LocalMediaRepository {
                     val isAudio = mime?.startsWith("audio/") == true || isAudioFileName(name)
                     if (!isAudio) continue
 
-                    val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId).toString()
-                    if (!knownUris.add(docUri)) continue
+                    val docUriObj = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                    val docUri = docUriObj.toString()
+                    val resolvedDiskPath = folderDiskPath?.let { "$it/$name" }
+                    val normPath = resolvedDiskPath?.replace('\\', '/')?.trimEnd('/')?.lowercase(Locale.ROOT)
+                    val mediaUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        runCatching { MediaStore.getMediaUri(context, docUriObj) }.getOrNull()?.toString()
+                    } else null
+
+                    val alreadyByUri = !knownUris.add(docUri)
+                    val alreadyByMediaUri = mediaUri != null && !knownUris.add(canonicalMediaUriString(mediaUri))
+                    val alreadyByPath = normPath != null && !knownPaths.add(normPath)
+                    if (alreadyByUri || alreadyByMediaUri || alreadyByPath) continue
 
                     val modifiedSec = if (modifiedCol >= 0 && !cursor.isNull(modifiedCol)) {
                         cursor.getLong(modifiedCol).takeIf { it > 0 }?.div(1_000)
@@ -219,7 +267,7 @@ object LocalMediaRepository {
                                 null,
                                 modifiedSec,
                                 modifiedSec,
-                                folderDiskPath?.let { "$it/$name" },
+                                resolvedDiskPath,
                             ),
                         ),
                     )

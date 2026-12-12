@@ -133,4 +133,72 @@ class RecentlyAddedAggregationTest {
         assertFalse(LibrarySongAggregator.recentlyAddedTracks.value.any { it.song.videoId == "rm2" })
         assertTrue(LibrarySongAggregator.recentlyAddedTracks.value.any { it.song.videoId == "keep" })
     }
+
+    @Test
+    fun deduplicatesDownloadedCopyWithLocalUriAgainstLibrarySong() {
+        val online = RecentlyAddedTrack(
+            song = Song(videoId = "yt_song_1", title = "Song One", artist = "Artist", thumbnailUrl = null),
+            addedAtEpochSeconds = 1_000L,
+            sourceType = AdditionSourceType.SONG,
+            sourceTitle = "Favorite Music",
+        )
+        val offline = RecentlyAddedTrack(
+            song = Song(
+                videoId = "yt_song_1",
+                title = "Song One",
+                artist = "Artist",
+                thumbnailUrl = null,
+                localUri = "content://media/external/audio/media/42",
+                localPath = "/storage/emulated/0/Music/Raaga/Artist - Song One.m4a",
+            ),
+            addedAtEpochSeconds = 2_000L,
+            sourceType = AdditionSourceType.IMPORT,
+            sourceTitle = "Device Audio",
+        )
+
+        val items = listOf(offline, online).toRecentlyAddedItems(maxItems = 10, filterCategory = AdditionSourceType.ALL)
+        assertEquals(1, items.size)
+        assertTrue(items[0] is RecentlyAddedItem.SingleSong)
+        assertEquals("yt_song_1", (items[0] as RecentlyAddedItem.SingleSong).song.videoId)
+
+        val songTabItems = listOf(offline, online).toRecentlyAddedItems(maxItems = 10, filterCategory = AdditionSourceType.SONG)
+        assertEquals(1, songTabItems.size)
+    }
+
+    @Test
+    fun mergesOfflineAlbumTrackWithoutAlbumIdWithOnlineAlbumRegardlessOfOrder() {
+        val offlineAlbumTrack = RecentlyAddedTrack(
+            song = Song(
+                videoId = "yt_alb_1",
+                title = "Track One",
+                artist = "Artist A",
+                thumbnailUrl = null,
+                albumName = "Same Album",
+                localUri = "content://media/external/audio/media/55",
+            ),
+            addedAtEpochSeconds = 2_000L,
+            sourceType = AdditionSourceType.IMPORT,
+            sourceTitle = "Device Audio",
+        )
+        val onlineAlbumTrack = RecentlyAddedTrack(
+            song = Song(
+                videoId = "yt_alb_1",
+                title = "Track One",
+                artist = "Artist A",
+                thumbnailUrl = null,
+                albumId = "MPREb_123",
+                albumName = "Same Album",
+            ),
+            addedAtEpochSeconds = 1_000L,
+            sourceType = AdditionSourceType.ALBUM,
+            sourceId = "MPREb_123",
+            sourceTitle = "Same Album",
+        )
+
+        val items = listOf(offlineAlbumTrack, onlineAlbumTrack).toRecentlyAddedItems(maxItems = 10)
+        assertEquals(1, items.size)
+        val album = items[0] as RecentlyAddedItem.Album
+        assertEquals("MPREb_123", album.albumBrowseId)
+        assertEquals(1, album.songs.size)
+    }
 }

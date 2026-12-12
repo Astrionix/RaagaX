@@ -14,6 +14,7 @@ import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.Color
 import com.music.raaga.R
+import com.music.raaga.data.canonicalSongKey
 import com.music.raaga.data.model.ShelfItem
 import com.music.raaga.data.model.Song
 
@@ -249,6 +250,7 @@ fun List<RecentlyAddedTrack>.toRecentlyAddedItems(
 ): List<RecentlyAddedItem> {
     val items = mutableListOf<RecentlyAddedItem>()
     val albumMap = mutableMapOf<String, RecentlyAddedItem.Album>()
+    val albumNameAlias = mutableMapOf<String, String>()
     val playlistMap = mutableMapOf<String, RecentlyAddedItem.Playlist>()
     val seenKeys = mutableSetOf<String>()
 
@@ -262,7 +264,7 @@ fun List<RecentlyAddedTrack>.toRecentlyAddedItems(
         when (filterCategory) {
             AdditionSourceType.ALBUM -> {
                 if (isExplicitAlbum || hasAlbumName || hasAlbumId) {
-                    processAlbumTrack(track, song, isExplicitAlbum, maxItems, seenKeys, albumMap, items)
+                    processAlbumTrack(track, song, isExplicitAlbum, maxItems, seenKeys, albumMap, albumNameAlias, items)
                 }
             }
             AdditionSourceType.PLAYLIST -> {
@@ -271,7 +273,7 @@ fun List<RecentlyAddedTrack>.toRecentlyAddedItems(
                 }
             }
             AdditionSourceType.SONG -> {
-                val songKey = "song:${song.localUri ?: song.videoId}"
+                val songKey = "song:${canonicalSongKey(song)}"
                 if (!seenKeys.contains(songKey)) {
                     if (items.size >= maxItems) continue
                     seenKeys.add(songKey)
@@ -289,11 +291,11 @@ fun List<RecentlyAddedTrack>.toRecentlyAddedItems(
             }
             AdditionSourceType.ALL, AdditionSourceType.IMPORT -> {
                 if (isExplicitAlbum || hasAlbumName || hasAlbumId) {
-                    processAlbumTrack(track, song, isExplicitAlbum, maxItems, seenKeys, albumMap, items)
+                    processAlbumTrack(track, song, isExplicitAlbum, maxItems, seenKeys, albumMap, albumNameAlias, items)
                 } else if (isExplicitPlaylist && !track.sourceId.isNullOrBlank()) {
                     processPlaylistTrack(track, song, maxItems, seenKeys, playlistMap, items)
                 } else {
-                    val songKey = "song:${song.localUri ?: song.videoId}"
+                    val songKey = "song:${canonicalSongKey(song)}"
                     if (!seenKeys.contains(songKey)) {
                         if (items.size >= maxItems) continue
                         seenKeys.add(songKey)
@@ -323,6 +325,7 @@ private fun processAlbumTrack(
     maxItems: Int,
     seenKeys: MutableSet<String>,
     albumMap: MutableMap<String, RecentlyAddedItem.Album>,
+    albumNameAlias: MutableMap<String, String>,
     items: MutableList<RecentlyAddedItem>,
 ) {
     val albumTitle = song.albumName?.takeIf { it.isNotBlank() }
@@ -331,15 +334,32 @@ private fun processAlbumTrack(
     val albumBrowseId = song.albumId?.takeIf { it.isNotBlank() }
         ?: (if (isExplicitAlbum) track.sourceId else null)
 
-    val albumKey = if (!albumBrowseId.isNullOrBlank()) {
-        "album:id:$albumBrowseId"
+    val nameKey = "album:name:${song.artist.trim().lowercase()}:${albumTitle.trim().lowercase()}"
+    val resolvedIdKey = if (!albumBrowseId.isNullOrBlank()) "album:id:$albumBrowseId" else null
+    val existingAliasKey = albumNameAlias[nameKey]
+    val albumKey = if (resolvedIdKey != null && existingAliasKey != null && existingAliasKey != resolvedIdKey) {
+        // Promote an earlier tag-only album card to the resolved albumBrowseId card in-place.
+        val prior = albumMap.remove(existingAliasKey)
+        if (prior != null) {
+            seenKeys.remove(existingAliasKey)
+            seenKeys.add(resolvedIdKey)
+            val promoted = prior.copy(key = resolvedIdKey, albumBrowseId = albumBrowseId)
+            albumMap[resolvedIdKey] = promoted
+            val idx = items.indexOfFirst { it.key == existingAliasKey }
+            if (idx >= 0) items[idx] = promoted
+        }
+        albumNameAlias[nameKey] = resolvedIdKey
+        resolvedIdKey
     } else {
-        "album:name:${song.artist.trim().lowercase()}:${albumTitle.trim().lowercase()}"
+        val chosen = resolvedIdKey ?: existingAliasKey ?: nameKey
+        albumNameAlias.putIfAbsent(nameKey, chosen)
+        chosen
     }
 
     if (seenKeys.contains(albumKey)) {
         albumMap[albumKey]?.let { existing ->
-            if (existing.songs.none { it.videoId == song.videoId }) {
+            val trackKey = canonicalSongKey(song)
+            if (existing.songs.none { canonicalSongKey(it) == trackKey }) {
                 val updated = existing.copy(songs = existing.songs + song)
                 albumMap[albumKey] = updated
                 val idx = items.indexOfFirst { it.key == albumKey }
@@ -382,7 +402,8 @@ private fun processPlaylistTrack(
 
     if (seenKeys.contains(plKey)) {
         playlistMap[plKey]?.let { existing ->
-            if (existing.songs.none { it.videoId == song.videoId }) {
+            val trackKey = canonicalSongKey(song)
+            if (existing.songs.none { canonicalSongKey(it) == trackKey }) {
                 val updatedSongs = existing.songs + song
                 val updated = existing.copy(
                     songs = updatedSongs,
