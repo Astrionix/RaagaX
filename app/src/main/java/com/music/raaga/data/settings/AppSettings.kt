@@ -16,6 +16,7 @@ import com.music.raaga.data.sources.SourceKind
 import com.music.raaga.playback.AutoMixVisualFeed
 import com.music.raaga.playback.EqLayout
 import com.music.raaga.playback.EqualizerPreset
+import com.music.raaga.playback.ReverbSettings
 import com.music.raaga.data.backup.BackupFrequency
 import com.music.raaga.data.backup.BackupRetentionPeriod
 import com.music.raaga.ui.player.AutoMixArtworkPreferences
@@ -544,6 +545,12 @@ object AppSettings {
      */
     val equalizerPreset = MutableStateFlow(EqualizerPreset.FLAT)
 
+    /** Algorithmic reverb; off by default so the baseline sound stays dry. */
+    val reverbEnabled = MutableStateFlow(false)
+
+    /** Room, pre-delay, damping, mix and width for [com.music.raaga.playback.ReverbProcessor]. */
+    val reverb = MutableStateFlow(ReverbSettings.DEFAULT)
+
     val playbackSpeed = MutableStateFlow(1.0f)
     val themeMode = MutableStateFlow(ThemeMode.DARK)
     val appFont = MutableStateFlow(AppFont.SF_PRO)
@@ -701,6 +708,12 @@ object AppSettings {
             emptyList()
         }
     }
+
+    /**
+     * Keeps AI-generated songs out of feeds, search and radio; on unless turned off.
+     * See [com.music.raaga.data.aifilter.AiSongs].
+     */
+    val hideAiSongs = com.music.raaga.data.aifilter.AiSongs.hide
 
     /**
      * Prefer the catalogue audio release when the selected result is a music
@@ -1127,6 +1140,12 @@ object AppSettings {
     val listenBrainzToken = MutableStateFlow("")
     val listenBrainzPrimaryArtistOnly = MutableStateFlow(false)
     val spotifySpdcToken = MutableStateFlow("")
+    /** Mirror hearts (like / unlike) to Spotify's Liked Songs when Spotify is connected. */
+    val spotifyLikeSync = MutableStateFlow(false)
+    /** Customize Home's section order (see [com.music.raaga.data.HomeShelf.homeKey]). */
+    val homeSectionOrder = MutableStateFlow<List<String>>(emptyList())
+    /** Customize Home's hidden section keys. */
+    val homeHiddenSections = MutableStateFlow<Set<String>>(com.music.raaga.data.SPOTIFY_SECTIONS)
 
     // ── Discord Rich Presence ───────────────────────────────────────────
 
@@ -1410,6 +1429,8 @@ object AppSettings {
         equalizerBalance.value = prefs.getFloat(KEY_EQ_BALANCE, 0f).coerceIn(-1f, 1f)
         equalizerBands.value = readEqualizerBands()
         equalizerPreset.value = EqualizerPreset.matching(equalizerBands.value)
+        reverbEnabled.value = prefs.getBoolean(KEY_REVERB_ENABLED, false)
+        reverb.value = ReverbSettings.decode(prefs.getString(KEY_REVERB, null))
         playbackSpeed.value = prefs.getFloat(KEY_SPEED, 1.0f)
         themeMode.value = runCatching {
             ThemeMode.valueOf(prefs.getString(KEY_THEME, null) ?: "DARK")
@@ -1435,6 +1456,7 @@ object AppSettings {
         useStarFavorite.value = prefs.getBoolean(KEY_USE_STAR_FAVORITE, false)
         dontRepeatSuggestions.value = prefs.getBoolean(KEY_DONT_REPEAT_SUGGESTIONS, false)
         blockedArtists.value = loadBlockedArtists()
+        hideAiSongs.value = prefs.getBoolean(KEY_HIDE_AI_SONGS, true)
         preferMusicOnly.value = prefs.getBoolean(KEY_PREFER_MUSIC_ONLY, false)
         smartVersionAlignment.value = prefs.getBoolean(KEY_SMART_VERSION_ALIGNMENT, true)
         reduceDynamicBlur.value = prefs.getBoolean(KEY_REDUCE_BLUR, false)
@@ -1539,6 +1561,10 @@ object AppSettings {
         listenBrainzToken.value = secret(KEY_LISTENBRAINZ_TOKEN)
         listenBrainzPrimaryArtistOnly.value = prefs.getBoolean(KEY_LISTENBRAINZ_PRIMARY_ARTIST_ONLY, false)
         spotifySpdcToken.value = secret(KEY_SPOTIFY_SPDC_TOKEN)
+        spotifyLikeSync.value = prefs.getBoolean(KEY_SPOTIFY_LIKE_SYNC, false)
+        homeSectionOrder.value = prefs.getString(KEY_HOME_SECTION_ORDER, null)?.split('\n')?.filter { it.isNotEmpty() }.orEmpty()
+        homeHiddenSections.value = prefs.getString(KEY_HOME_HIDDEN_SECTIONS, null)?.split('\n')?.filter { it.isNotEmpty() }?.toSet()
+            ?: com.music.raaga.data.SPOTIFY_SECTIONS
         replayGenres.value = prefs.getBoolean(KEY_REPLAY_GENRES, true)
         filterNonMusicAudio.value = prefs.getBoolean(KEY_FILTER_NON_MUSIC_AUDIO, true)
         localMusicSort.value = readLocalMusicSort(KEY_LOCAL_MUSIC_SORT)
@@ -1886,6 +1912,17 @@ object AppSettings {
         prefs.edit().putBoolean(KEY_EQ_ENABLED, value).apply()
     }
 
+    fun setReverbEnabled(value: Boolean) {
+        reverbEnabled.value = value
+        prefs.edit().putBoolean(KEY_REVERB_ENABLED, value).apply()
+    }
+
+    fun setReverb(value: ReverbSettings) {
+        val clamped = value.clamped()
+        reverb.value = clamped
+        prefs.edit().putString(KEY_REVERB, clamped.encode()).apply()
+    }
+
     fun setEqualizerMode(value: EqualizerMode) {
         equalizerMode.value = value
         prefs.edit().putString(KEY_EQ_MODE, value.name).apply()
@@ -2012,6 +2049,11 @@ object AppSettings {
     fun setDontRepeatSuggestions(value: Boolean) {
         dontRepeatSuggestions.value = value
         prefs.edit().putBoolean(KEY_DONT_REPEAT_SUGGESTIONS, value).apply()
+    }
+
+    fun setHideAiSongs(value: Boolean) {
+        hideAiSongs.value = value
+        prefs.edit().putBoolean(KEY_HIDE_AI_SONGS, value).apply()
     }
 
     fun setPreferMusicOnly(value: Boolean) {
@@ -2432,6 +2474,20 @@ object AppSettings {
     fun setSpotifySpdcToken(value: String) {
         spotifySpdcToken.value = value
         putSecret(KEY_SPOTIFY_SPDC_TOKEN, value)
+    }
+
+    fun setSpotifyLikeSync(value: Boolean) {
+        spotifyLikeSync.value = value
+        prefs.edit().putBoolean(KEY_SPOTIFY_LIKE_SYNC, value).apply()
+    }
+
+    fun setHomeSections(order: List<String>, hidden: Set<String>) {
+        homeSectionOrder.value = order
+        homeHiddenSections.value = hidden
+        prefs.edit()
+            .putString(KEY_HOME_SECTION_ORDER, order.joinToString("\n"))
+            .putString(KEY_HOME_HIDDEN_SECTIONS, hidden.joinToString("\n"))
+            .apply()
     }
 
     fun setLastfmScrobbleEnabled(value: Boolean) {
@@ -3180,6 +3236,8 @@ object AppSettings {
     private const val KEY_EQ_FOCUSED = "equalizer_focused"
     private const val KEY_EQ_BALANCE = "equalizer_balance"
     private const val KEY_EQ_BANDS = "equalizer_bands"
+    private const val KEY_REVERB_ENABLED = "reverb_enabled"
+    private const val KEY_REVERB = "reverb"
     private const val KEY_SPEED = "playback_speed"
     private const val KEY_THEME = "theme_mode"
     private const val KEY_APP_FONT = "app_font"
@@ -3200,6 +3258,7 @@ object AppSettings {
     private const val KEY_USE_STAR_FAVORITE = "use_star_favorite"
     private const val KEY_DONT_REPEAT_SUGGESTIONS = "dont_repeat_suggestions"
     private const val KEY_BLOCKED_ARTISTS = "blocked_artists"
+    private const val KEY_HIDE_AI_SONGS = "hide_ai_songs"
     private const val KEY_PREFER_MUSIC_ONLY = "prefer_music_only"
     private const val KEY_SMART_VERSION_ALIGNMENT = "smart_version_alignment"
     private const val KEY_REDUCE_BLUR = "reduce_dynamic_blur"
@@ -3289,6 +3348,9 @@ object AppSettings {
     private const val KEY_LISTENBRAINZ_TOKEN = "listenbrainz_token"
     private const val KEY_LISTENBRAINZ_PRIMARY_ARTIST_ONLY = "listenbrainz_primary_artist_only"
     private const val KEY_SPOTIFY_SPDC_TOKEN = "spotify_spdc_token"
+    private const val KEY_SPOTIFY_LIKE_SYNC = "spotify_like_sync"
+    private const val KEY_HOME_SECTION_ORDER = "home_section_order"
+    private const val KEY_HOME_HIDDEN_SECTIONS = "home_hidden_sections"
 
     private const val KEY_DISCORD_USERNAME = "discord_username"
     private const val KEY_DISCORD_NAME = "discord_name"
