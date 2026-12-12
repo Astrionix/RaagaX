@@ -11,6 +11,7 @@ import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.ForwardingAudioSink
 import com.music.raaga.BuildConfig
 import com.music.raaga.playback.AudioOutputStatus
+import com.music.raaga.playback.KaraokeProcessor
 import com.music.raaga.playback.audio.usb.DirectAudioOutput
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -76,7 +77,21 @@ class PrecisionAudioSink(
      * sink's to write; the spare stays quiet.
      */
     private val isAudible: () -> Boolean = { true },
+    /**
+     * Whether an effect the listener turned on (reverb, equaliser) needs decoded PCM.
+     *
+     * A Dolby stream (E-AC-3 JOC, AC-4) on a route that advertises direct playback for it — a
+     * Dolby phone's speaker, an AVR — is otherwise sent as a bitstream: [DefaultAudioSink] says
+     * it can take it as-is, the renderer skips the decoder, and not one sample passes through
+     * [dspChain]. Declining the bitstream while this is true lets the renderer decode and run
+     * the DSP chain; while false, a TV keeps passing Atmos through untouched.
+     */
+    private val requiresPcm: () -> Boolean = { false },
 ) : ForwardingAudioSink(delegate) {
+
+    /** Configured for a compressed bitstream the chain cannot touch. See [requiresPcm]. */
+    val isBitstream: Boolean
+        get() = !isPrecisionActive && activeFormat?.let { it.sampleMimeType != null && it.sampleMimeType != MimeTypes.AUDIO_RAW } == true
 
     /** Whether the precision Float32 DSP path is currently active for the configured format. */
     var isPrecisionActive: Boolean = false
@@ -136,6 +151,9 @@ class PrecisionAudioSink(
      * between the two is how far ahead of the speaker the chain is running.
      */
     private var processedEndUs: Long = C.TIME_UNSET
+
+    /** What Media3 adds to a track's own timestamps; taken off again for [DspChain.blockMediaTimeUs]. */
+    private var outputStreamOffsetUs: Long = 0L
 
     override fun configure(audioSinkConfig: AudioSink.AudioSinkConfig) {
         val format = audioSinkConfig.format
@@ -342,6 +360,12 @@ class PrecisionAudioSink(
             }
 
             // Process normalized Float32 samples through custom DSP chain
+            val blockTimeUs = advanceTimestamp(presentationTimeUs, framesEmittedForInput)
+            dspChain.blockMediaTimeUs = if (blockTimeUs == C.TIME_UNSET) {
+                KaraokeProcessor.TIME_UNKNOWN
+            } else {
+                blockTimeUs - outputStreamOffsetUs
+            }
             dspChain.process(audioBlock)
 
             // Audit live PCM peak, RMS, dBFS and clipping detection
@@ -361,7 +385,6 @@ class PrecisionAudioSink(
             )
             outputByteBuffer.flip()
 
-            val blockTimeUs = advanceTimestamp(presentationTimeUs, framesEmittedForInput)
             if (blockTimeUs != C.TIME_UNSET && configuredSampleRate > 0) {
                 processedEndUs = blockTimeUs + Util.sampleCountToDurationUs(decodedFrames.toLong(), configuredSampleRate)
             }
@@ -409,6 +432,7 @@ class PrecisionAudioSink(
      */
     override fun setOutputStreamOffsetUs(outputStreamOffsetUs: Long) {
         if (streaming) dspChain.onStreamBoundary()
+        this.outputStreamOffsetUs = outputStreamOffsetUs
         super.setOutputStreamOffsetUs(outputStreamOffsetUs)
     }
 
@@ -543,6 +567,8 @@ class PrecisionAudioSink(
                 return AudioSink.SINK_FORMAT_SUPPORTED_DIRECTLY
             }
         }
+        val mime = format.sampleMimeType
+        if (mime != null && mime != MimeTypes.AUDIO_RAW && requiresPcm()) return AudioSink.SINK_FORMAT_UNSUPPORTED
         return delegate.getFormatSupport(format)
     }
 
@@ -689,11 +715,13 @@ class PrecisionAudioSink(
         const val DEFAULT_CAPACITY_FRAMES: Int = 4096
 
         /**
-         * Widest channel layout the precision path will take on. Eight covers
-         * 7.1, which is the most any decoder here produces; the cap exists so a
-         * nonsense channel count cannot size a buffer without bound.
+         * Widest channel layout the precision path will take on: Android's own
+         * ceiling (`AudioFormat`'s FCC_24). From API 32 Media3 asks every
+         * decoder for up to 99 output channels, and Dolby's decoder answers an
+         * Atmos track with 7.1.4 — twelve. A cap of eight dropped those tracks
+         * onto the legacy path, bypassing reverb and equalizer.
          */
-        const val MAX_CHANNELS: Int = 8
+        const val MAX_CHANNELS: Int = 24
 
         /** Human-readable name for a Media3 PCM encoding constant. */
         fun encodingLabel(pcmEncoding: Int): String = when (pcmEncoding) {
