@@ -43,6 +43,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import coil3.compose.AsyncImage
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextFieldDefaults
@@ -62,7 +63,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil3.compose.AsyncImage
+import com.music.raaga.data.spotify.SPOTIFY_PAGE_PREFIX
+import com.music.raaga.data.spotify.SpotifyAccount
+import com.music.raaga.ui.components.SourceBadge
+import com.music.raaga.ui.components.playlistSourceLogo
 import com.music.raaga.R
 import com.music.raaga.data.YtMusicRepository
 import com.music.raaga.data.model.ShelfItem
@@ -393,13 +397,19 @@ fun PlaylistsSubScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = playlist.title,
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = Color.White,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    playlistSourceLogo(playlist.browseId)?.let {
+                                        SourceBadge(it)
+                                        Spacer(Modifier.width(5.dp))
+                                    }
+                                    Text(
+                                        text = playlist.title,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                                 if (playlist.subtitle.isNotBlank()) {
                                     Text(
                                         text = playlist.subtitle,
@@ -651,13 +661,19 @@ fun PlaylistsSubScreen(
                             }
                             Spacer(Modifier.width(16.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = playlist.title,
-                                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                                    color = Color.White,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    playlistSourceLogo(playlist.browseId)?.let {
+                                        SourceBadge(it)
+                                        Spacer(Modifier.width(6.dp))
+                                    }
+                                    Text(
+                                        text = playlist.title,
+                                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                                 if (playlist.subtitle.isNotBlank()) {
                                     Text(
                                         text = playlist.subtitle,
