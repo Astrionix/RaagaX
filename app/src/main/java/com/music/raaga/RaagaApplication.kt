@@ -55,7 +55,28 @@ class RaagaApplication : Application(), SingletonImageLoader.Factory {
         // threads racing to create it. Joined before onCreate returns, so
         // nothing that runs after startup can see any of them half open.
         val backgroundInit = thread(name = "startup-init") {
+            // Tidal/Qobuz broker sessions use encrypted storage and must be ready before SourceRegistry.init.
+            com.music.raaga.auth.EncryptedPrefs.open(this, "raaga_lossless", "raaga_lossless_plain").let { prefs ->
+                com.music.raaga.data.sources.lossless.LosslessStore.read = { prefs.getString(it, null) }
+                com.music.raaga.data.sources.lossless.LosslessStore.write = { key, value -> prefs.edit().putString(key, value).apply() }
+            }
+            com.music.raaga.data.sources.lossless.LosslessProvider.all.forEach { it.session.reload() }
+            java.io.File(cacheDir, "lossless-manifests").let { dir ->
+                dir.deleteRecursively()
+                com.music.raaga.data.sources.lossless.LosslessStore.manifestFile = { name, mpd ->
+                    dir.mkdirs()
+                    android.net.Uri.fromFile(java.io.File(dir, name).apply { writeText(mpd) }).toString()
+                }
+            }
             SourceRegistry.init(this)
+            com.music.raaga.data.sources.LosslessSource.watchExpiry(CoroutineScope(Dispatchers.Main)) { provider ->
+                android.widget.Toast.makeText(
+                    this,
+                    getString(R.string.lossless_verify_expired_notice, provider.label),
+                    android.widget.Toast.LENGTH_LONG,
+                ).show()
+            }
+            com.music.raaga.data.sources.LosslessReminderAlarms.install(this, CoroutineScope(Dispatchers.IO))
             InnerTubeXResolver.init(this)
             // Its own directory: canvas clips are looping video, not audio, and
             // belong in a cache AudioCache's own limit and eviction policy were
@@ -86,6 +107,20 @@ class RaagaApplication : Application(), SingletonImageLoader.Factory {
             CoroutineScope(Dispatchers.IO).launch { Innertube.ensureSessionScope() }
         }
         AppSettings.init(this, authStore)
+        com.music.raaga.data.aifilter.AiSongs.cacheDir = cacheDir
+        com.music.raaga.data.aifilter.AiSongs.warmUp()
+        // Karaoke's vocal model ships in the assets; ONNX Runtime wants a file,
+        // so it is copied out the first time karaoke runs.
+        java.io.File(filesDir, "models").deleteRecursively()
+        com.music.raaga.playback.karaoke.KaraokeModel.install {
+            unpackAsset(com.music.raaga.playback.karaoke.KaraokeModel.ASSET)
+        }
+        com.music.raaga.playback.karaoke.KaraokeStems.install(java.io.File(cacheDir, "karaoke"))
+        if (BuildConfig.DEBUG) {
+            com.music.raaga.playback.smart.AnalysisLog.install { message, error ->
+                android.util.Log.w("RaagaAnalysis", message, error)
+            }
+        }
         // The durable scrobble queue: it has to be open before the first listen
         // can be accepted, and delivery starts from the flush below.
         ScrobbleRetry.install(this)
@@ -114,6 +149,10 @@ class RaagaApplication : Application(), SingletonImageLoader.Factory {
             AudioCache.init(this@RaagaApplication)
             com.music.raaga.playback.audio.LosslessOutput.init(this@RaagaApplication)
             SpotifyToken.init(this@RaagaApplication)
+            com.music.raaga.data.spotify.SpotifyLibrary.auth = com.music.raaga.data.spotify.SpotifyLibrary.Auth {
+                val bearer = SpotifyToken.accessToken() ?: return@Auth null
+                com.music.raaga.data.spotify.SpotifyLibrary.Tokens(bearer, SpotifyToken.clientToken())
+            }
             com.music.raaga.data.spotify.SpotifyAuthManager.init(this@RaagaApplication)
             com.music.raaga.data.spotify.LocalPlaylistStore.init(this@RaagaApplication)
             if (AppSettings.consumeVersionUpdate(BuildConfig.VERSION_CODE)) {
@@ -202,6 +241,21 @@ class RaagaApplication : Application(), SingletonImageLoader.Factory {
             secret = secret,
             sessionKey = sessionKey,
         )
+    }
+
+    /**
+     * [name] from the assets as a file, copied once. Written beside and then
+     * renamed, so a copy cut short by the process dying is never taken for the
+     * whole one.
+     */
+    private fun unpackAsset(name: String): String {
+        val file = java.io.File(filesDir, name)
+        val expected = runCatching { assets.openFd(name).use { it.length } }.getOrDefault(-1L)
+        if (file.exists() && (expected < 0 || file.length() == expected)) return file.path
+        val partial = java.io.File(filesDir, "$name.partial")
+        assets.open(name).use { input -> partial.outputStream().use { input.copyTo(it) } }
+        partial.renameTo(file)
+        return file.path
     }
 
     companion object {
