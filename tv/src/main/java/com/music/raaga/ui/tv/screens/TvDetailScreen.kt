@@ -4,6 +4,7 @@ import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -43,13 +44,22 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.session.MediaController
+import com.music.raaga.R
 import com.music.raaga.data.model.BrowseType
 import com.music.raaga.data.model.DetailPage
 import com.music.raaga.data.model.Song
 import com.music.raaga.data.model.UiState
+import com.music.raaga.data.model.isUnresolvedSpotify
+import com.music.raaga.data.settings.AppSettings
+import com.music.raaga.data.settings.SongSort
+import com.music.raaga.data.sortedDetailRows
 import com.music.raaga.playback.PlayerState
 import com.music.raaga.playback.playSongs
 import com.music.raaga.ui.MainViewModel
+import com.music.raaga.ui.components.SourceBadge
+import com.music.raaga.ui.components.playlistSourceLogo
+import com.music.raaga.ui.tv.dialogs.TvPlaylistMenuDialog
+import com.music.raaga.ui.tv.dialogs.TvSongSortDialog
 import com.music.raaga.ui.tv.components.ProvideTvComfortScrolling
 import com.music.raaga.ui.tv.components.TvActivityIndicator
 import com.music.raaga.ui.tv.components.TvArtwork
@@ -87,6 +97,8 @@ fun TvDetailScreen(
     val page = detailStack.lastOrNull { it.browseId == browseId }
     val scope = rememberCoroutineScope()
     var menuSong by remember { mutableStateOf<Song?>(null) }
+    var sortOpen by remember { mutableStateOf(false) }
+    var menuOpen by remember { mutableStateOf(false) }
 
     val permissions = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         arrayOf(Manifest.permission.READ_MEDIA_AUDIO)
@@ -100,9 +112,15 @@ fun TvDetailScreen(
 
     LaunchedEffect(browseId) { if (page == null) reopen() }
 
-    val play: (List<Song>, Int) -> Unit = { songs, index ->
-        scope.launch { mediaController?.playSongs(songs, index) }
-        onNavigateToNowPlaying()
+    val play: (List<Song>, Int) -> Unit = { allSongs, allIndex ->
+        if (allSongs.getOrNull(allIndex)?.isUnresolvedSpotify != true) {
+            val playable = allSongs.filterNot { it.isUnresolvedSpotify }
+            val targetIndex = playable.indexOf(allSongs.getOrNull(allIndex)).coerceAtLeast(0)
+            if (playable.isNotEmpty()) {
+                scope.launch { mediaController?.playSongs(playable, targetIndex) }
+                onNavigateToNowPlaying()
+            }
+        }
     }
     val shuffle: (List<Song>) -> Unit = { songs -> if (songs.isNotEmpty()) play(songs.shuffled(), 0) }
 
@@ -122,12 +140,18 @@ fun TvDetailScreen(
             modifier = modifier,
         )
     } else {
+        val releaseType = page?.type ?: type
+        val sortable = releaseType == BrowseType.PLAYLIST && !browseId.startsWith("local:")
+        val sorts by AppSettings.detailSongSorts.collectAsState()
         TvReleaseContent(
+            songSort = if (sortable) sorts[browseId] ?: SongSort.DEFAULT else SongSort.DEFAULT,
+            onSort = if (sortable) ({ sortOpen = true }) else null,
+            onMore = { menuOpen = true },
             page = page,
             title = page?.title ?: initialTitle,
             subtitle = page?.subtitle ?: initialSubtitle,
             artworkUrl = page?.thumbnailUrl ?: initialThumbnailUrl,
-            type = page?.type ?: type,
+            type = releaseType,
             playingId = playerState.song?.videoId,
             isPlaying = playerState.isPlaying,
             onPlay = play,
@@ -149,6 +173,18 @@ fun TvDetailScreen(
             onDismiss = { menuSong = null },
         )
     }
+    if (sortOpen) TvSongSortDialog(browseId = browseId, onDismiss = { sortOpen = false })
+    if (menuOpen) {
+        TvPlaylistMenuDialog(
+            title = page?.title ?: initialTitle,
+            songs = (page?.songs as? UiState.Success)?.data.orEmpty(),
+            editable = viewModel.editablePlaylist(browseId),
+            viewModel = viewModel,
+            mediaController = mediaController,
+            onDismiss = { menuOpen = false },
+            onDeleted = onBack,
+        )
+    }
 }
 
 /**
@@ -160,6 +196,9 @@ fun TvDetailScreen(
  */
 @Composable
 private fun TvReleaseContent(
+    songSort: SongSort,
+    onSort: (() -> Unit)?,
+    onMore: () -> Unit,
     page: DetailPage?,
     title: String,
     subtitle: String,
@@ -176,7 +215,9 @@ private fun TvReleaseContent(
     modifier: Modifier = Modifier,
 ) {
     val songsState = page?.songs
-    val songs = (songsState as? UiState.Success)?.data.orEmpty()
+    val songs = remember(songsState, songSort) {
+        (songsState as? UiState.Success)?.data.orEmpty().sortedDetailRows(songSort, page?.browseId)
+    }
     val suggested = page?.suggestedSongs.orEmpty()
     val numbered = type == BrowseType.ALBUM
     val listState = rememberLazyListState()
@@ -216,6 +257,9 @@ private fun TvReleaseContent(
                     onPlay = { onPlay(songs, 0) },
                     onShuffle = { onShuffle(songs) },
                     onActionsFocused = { scope.launch { listState.animateScrollToItem(0) } },
+                    onSort = onSort,
+                    onMore = onMore.takeIf { page != null },
+                    source = playlistSourceLogo(page?.browseId).takeIf { type == BrowseType.PLAYLIST },
                 )
             }
 
@@ -315,6 +359,9 @@ private fun TvReleaseHeader(
     onPlay: () -> Unit,
     onShuffle: () -> Unit,
     onActionsFocused: () -> Unit,
+    onSort: (() -> Unit)?,
+    onMore: (() -> Unit)?,
+    @DrawableRes source: Int?,
 ) {
     Row(
         modifier = Modifier
@@ -341,15 +388,18 @@ private fun TvReleaseHeader(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (subtitle.isNotBlank()) {
+            if (subtitle.isNotBlank() || source != null) {
                 Spacer(Modifier.height(5.dp))
-                Text(
-                    text = subtitle,
-                    style = TvType.Body.copy(fontSize = 16.sp, fontWeight = FontWeight.W600),
-                    color = TvGlass.AppleRed,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (source != null) SourceBadge(source, size = 16.dp, tint = TvGlass.TextSecondary)
+                    Text(
+                        text = subtitle,
+                        style = TvType.Body.copy(fontSize = 16.sp, fontWeight = FontWeight.W600),
+                        color = TvGlass.AppleRed,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             if (!summary.isNullOrBlank()) {
                 Spacer(Modifier.height(3.dp))
@@ -372,6 +422,8 @@ private fun TvReleaseHeader(
                 onPlay = onPlay,
                 onShuffle = onShuffle,
                 onFocused = onActionsFocused,
+                onSort = onSort,
+                onMore = onMore,
             )
         }
     }
