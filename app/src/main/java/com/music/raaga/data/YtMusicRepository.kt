@@ -1,6 +1,7 @@
 package com.music.raaga.data
 
 import com.music.raaga.data.DebugLog as Log
+import com.music.raaga.data.aifilter.AiSongs
 import com.music.raaga.data.innertube.Innertube
 import com.music.raaga.data.innertube.InnertubeParser
 import com.music.raaga.data.model.Account
@@ -61,7 +62,7 @@ object YtMusicRepository {
      */
     suspend fun home(): Result<HomeFeed> = call("home") {
         val home = Innertube.browse("FEmusic_home")
-        HomeFeed(InnertubeParser.parseHome(home), InnertubeParser.continuationToken(home))
+        HomeFeed(InnertubeParser.parseHome(home).withoutAi(), InnertubeParser.continuationToken(home))
     }
 
     /** Recently played is rendered independently, at the top of the Play page. */
@@ -69,7 +70,7 @@ object YtMusicRepository {
 
     /** Extra Play shelves are independently fetchable so each can appear as soon as it arrives. */
     suspend fun homeSupplement(browseId: String): Result<List<HomeShelf>> = call("home:$browseId") {
-        shelvesOf(browseId)
+        shelvesOf(browseId).withoutAi()
     }
 
     val HOME_SUPPLEMENT_BROWSE_IDS = listOf(
@@ -86,7 +87,7 @@ object YtMusicRepository {
     suspend fun moreHome(token: String): Result<HomeFeed> = call("home:more") {
         val response = Innertube.browseContinuation(token)
         HomeFeed(
-            shelves = InnertubeParser.parseHomeContinuation(response),
+            shelves = InnertubeParser.parseHomeContinuation(response).withoutAi(),
             continuation = InnertubeParser.continuationToken(response),
         )
     }
@@ -137,8 +138,28 @@ object YtMusicRepository {
      * under Today and Yesterday headings that the shelf parser doesn't carry
      * through either.
      */
-    private suspend fun fetchHistory(): List<Song> =
-        InnertubeParser.collectSongsDeep(Innertube.browse(HISTORY)).distinctBy { it.videoId }
+    private val historyLock = Any()
+    private var historyTokens: Map<String, List<String>> = emptyMap()
+
+    /** Whether [videoId] can be taken off the account's history: it was on the page last loaded. */
+    fun canRemoveFromHistory(videoId: String): Boolean =
+        synchronized(historyLock) { historyTokens[videoId] }?.isNotEmpty() == true
+
+    /**
+     * Takes [videoIds] off the account's listening history, every play of each, in one request.
+     */
+    suspend fun removeFromHistory(videoIds: Collection<String>): Result<Unit> = call("history:remove") {
+        val tokens = synchronized(historyLock) { videoIds.flatMap { historyTokens[it].orEmpty() } }
+        require(tokens.isNotEmpty()) { "Nothing to remove from history" }
+        Innertube.sendFeedback(tokens)
+        synchronized(historyLock) { historyTokens = historyTokens - videoIds.toSet() }
+    }
+
+    private suspend fun fetchHistory(): List<Song> {
+        val page = Innertube.browse(HISTORY)
+        synchronized(historyLock) { historyTokens = InnertubeParser.historyRemovalTokens(page) }
+        return InnertubeParser.collectSongsDeep(page).distinctBy { it.videoId }
+    }
 
     /**
      * The account's listening history, in the order YouTube Music keeps it.
@@ -161,7 +182,10 @@ object YtMusicRepository {
     /**
      * Recommended discovery tracks for Quick Picks, strictly excluding listening history and recents.
      */
-    suspend fun quickPicks(excludeSongIds: Set<String> = emptySet()): Result<List<Song>> = call("quickPicks") {
+    suspend fun quickPicks(excludeSongIds: Set<String> = emptySet()): Result<List<Song>> =
+        quickPicksUnfiltered(excludeSongIds).map { songs -> AiSongs.keep(songs) { it.videoId } }
+
+    private suspend fun quickPicksUnfiltered(excludeSongIds: Set<String>): Result<List<Song>> = call("quickPicks") {
         val homeRaw = runCatching { Innertube.browse("FEmusic_home") }.getOrNull()
         val shelves = if (homeRaw != null) InnertubeParser.parseHome(homeRaw) else emptyList()
 
@@ -365,7 +389,7 @@ object YtMusicRepository {
                     Innertube.search(query, filter.params),
                     includeVideos = filter == SearchFilter.VIDEOS,
                 ).let { page ->
-                    SearchPage(page.rows.distinctBy { it.identityKey() }, page.continuation)
+                    SearchPage(page.rows.distinctBy { it.identityKey() }.withoutAi(), page.continuation)
                 }
             }
         }
@@ -462,7 +486,7 @@ object YtMusicRepository {
                 }
             }
 
-            SearchPage(resultRows, ytPage?.continuation)
+            SearchPage(resultRows.withoutAi(), ytPage?.continuation)
         }
     }
 
@@ -472,7 +496,7 @@ object YtMusicRepository {
             Innertube.searchContinuation(token),
             includeVideos = filter == SearchFilter.VIDEOS,
         ).let { page ->
-            SearchPage(page.rows.distinctBy { it.identityKey() }, page.continuation)
+            SearchPage(page.rows.distinctBy { it.identityKey() }.withoutAi(), page.continuation)
         }
     }
 
@@ -482,6 +506,24 @@ object YtMusicRepository {
      */
     suspend fun search(query: String, filter: SearchFilter): Result<List<SearchResult>> =
         searchPage(query, filter).map { it.rows }
+
+    private suspend fun List<SearchResult>.withoutAi(waitMs: Long? = null): List<SearchResult> {
+        val songOf = { row: SearchResult ->
+            when (row) {
+                is SearchResult.TopTrack -> row.song.videoId
+                is SearchResult.Track -> row.song.videoId
+                is SearchResult.Browse -> null
+            }
+        }
+        return if (waitMs == null) AiSongs.keep(this, videoId = songOf) else AiSongs.keep(this, waitMs, songOf)
+    }
+
+    /** These shelves without their AI songs, and without a shelf left empty by that. */
+    private suspend fun List<HomeShelf>.withoutAi(): List<HomeShelf> {
+        if (!AiSongs.hide.value) return this
+        val kept = AiSongs.keep(flatMap { it.items }) { it.videoId }.toHashSet()
+        return map { shelf -> shelf.copy(items = shelf.items.filter { it in kept }) }.filter { it.items.isNotEmpty() }
+    }
 
     private fun SearchResult.identityKey(): String = when (this) {
         is SearchResult.TopTrack -> "v:${song.videoId}"
@@ -524,12 +566,14 @@ object YtMusicRepository {
         call("typeahead:$input") {
             val cards = InnertubeParser.parseSearchSuggestionEntities(Innertube.searchSuggestions(input))
                 .distinctBy { it.identityKey() }
+                .withoutAi(waitMs = 0)
             if (cards.isNotEmpty()) return@call SearchPage(cards, continuation = null)
             InnertubeParser.parseSearchPage(
                 Innertube.searchTypeahead(input),
                 includeVideos = false,
             ).let { page ->
-                SearchPage(page.rows.distinctBy { it.identityKey() }, page.continuation)
+                // Per keystroke: only what is already known, never a wait.
+                SearchPage(page.rows.distinctBy { it.identityKey() }.withoutAi(waitMs = 0), page.continuation)
             }
         }
 
@@ -727,7 +771,12 @@ object YtMusicRepository {
      * seed track itself comes back first, so callers filter what they have.
      */
     suspend fun radio(videoId: String): Result<List<Song>> = call("radio:$videoId") {
-        InnertubeParser.parseWatchQueue(Innertube.next(videoId))
+        // The seed stays: it is the song the listener chose; only what radio adds after it is filtered.
+        // A longer wait than a feed's: radio is mostly fetched ahead of need, and a song let
+        // through unchecked is one the player then has to take back out of the queue.
+        AiSongs.keep(InnertubeParser.parseWatchQueue(Innertube.next(videoId)), waitMs = 12_000) { song ->
+            song.videoId.takeUnless { it == videoId }
+        }
     }
 
     /**
@@ -1075,6 +1124,15 @@ object YtMusicRepository {
      */
     suspend fun artistPage(browseId: String): Result<ArtistPage> = call("artist:$browseId") {
         val page = InnertubeParser.parseArtistPage(Innertube.browse(browseId))
+        // Albums / Singles & EPs (discography, MPAD…) also list label compilations the artist is only on,
+        // billed to someone else. Keep the artist's own releases where cards name one.
+        val ownIds = setOfNotNull(browseId, page.subscription?.channelId)
+        fun HomeShelf.ownReleases(): HomeShelf =
+            if (moreBrowseId?.startsWith("MPAD") != true) this
+            else items.filter { it.artistId == null || it.artistId in ownIds }
+                // None left: the page sits under an alias id the cards don't use, so filtering can't tell.
+                .ifEmpty { items }
+                .let { copy(items = it) }
         coroutineScope {
             val fullSongsDeferred = async {
                 page.moreSongsBrowseId?.let { playlistId ->
@@ -1098,7 +1156,7 @@ object YtMusicRepository {
                 }
             }
             val fullSongs = fullSongsDeferred.await()
-            val fullShelves = shelvesDeferred.awaitAll()
+            val fullShelves = shelvesDeferred.awaitAll().map { it.ownReleases() }
             val resolvedSongs = if (!fullSongs.isNullOrEmpty()) fullSongs else page.songs
             page.copy(songs = resolvedSongs, sections = fullShelves)
         }
