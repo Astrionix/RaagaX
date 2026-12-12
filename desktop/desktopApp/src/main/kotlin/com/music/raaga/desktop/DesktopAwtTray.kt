@@ -73,6 +73,25 @@ internal object DesktopAwtTray {
         }
     }
 
+    /** Shows a system tray balloon if present, or falls back to the in-window message banner. */
+    fun showNotification(title: String, body: String, onClick: () -> Unit) {
+        EventQueue.invokeLater {
+            val current = synchronized(lock) { icon }
+            if (current == null) {
+                DesktopPlayerHost.showMessage("$title — $body")
+                return@invokeLater
+            }
+            var listener: java.awt.event.ActionListener? = null
+            listener = java.awt.event.ActionListener {
+                current.removeActionListener(listener)
+                DesktopWindowVisibility.show()
+                onClick()
+            }
+            current.addActionListener(listener)
+            current.displayMessage(title, body, TrayIcon.MessageType.INFO)
+        }
+    }
+
     /** PNG bytes to an image AWT can hand the tray. */
     fun decode(png: ByteArray): BufferedImage? =
         runCatching { ImageIO.read(ByteArrayInputStream(png)) }.getOrNull()
