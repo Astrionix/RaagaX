@@ -8,6 +8,7 @@ import android.media.audiofx.AudioEffect
 import android.net.Uri
 import android.provider.Settings
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -54,6 +55,7 @@ import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.viewinterop.AndroidView
 import com.music.raaga.AppIcon
+import com.music.raaga.ui.components.ReverbControls
 import androidx.compose.material.icons.rounded.Animation
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -61,6 +63,7 @@ import androidx.compose.material.icons.rounded.BlurOff
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.Brightness4
+import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Cloud
@@ -326,6 +329,8 @@ fun SettingsScreen(
     // which caches the codec-list walk for the life of the process.
     val dolbyAtmosSupported = DeviceCodecs.playsDolbyAtmos
     val spatialAudio by AppSettings.spatialAudio.collectAsStateWithLifecycle()
+    val reverbEnabled by AppSettings.reverbEnabled.collectAsStateWithLifecycle()
+    val reverb by AppSettings.reverb.collectAsStateWithLifecycle()
     val autoPlayRecognizedSong by AppSettings.autoPlayRecognizedSong.collectAsStateWithLifecycle()
     val nerdStats by AppSettings.showNerdStats.collectAsStateWithLifecycle()
     val bestPart by AppSettings.showBestPart.collectAsStateWithLifecycle()
@@ -389,6 +394,7 @@ fun SettingsScreen(
     val hideSongStatus by AppSettings.hideSongStatus.collectAsStateWithLifecycle()
     val swipeToPlayNext by AppSettings.swipeToPlayNext.collectAsStateWithLifecycle()
     val useStarFavorite by AppSettings.useStarFavorite.collectAsStateWithLifecycle()
+    val hideAiSongs by AppSettings.hideAiSongs.collectAsStateWithLifecycle()
     val dontRepeatSuggestions by AppSettings.dontRepeatSuggestions.collectAsStateWithLifecycle()
     val preferMusicOnly by AppSettings.preferMusicOnly.collectAsStateWithLifecycle()
     val smartVersionAlignment by AppSettings.smartVersionAlignment.collectAsStateWithLifecycle()
@@ -1285,6 +1291,31 @@ fun SettingsScreen(
                     },
                 )
             }
+            val reverbTitle = stringResource(R.string.reverb)
+            row(reverbTitle, "room", "hall", "plate", "cathedral", "ambience") {
+                BypassedByBitPerfect(bitPerfectReady) {
+                    SettingsRow(
+                        icon = Icons.Rounded.Waves,
+                        title = reverbTitle,
+                        subtitle = stringResource(R.string.reverb_subtitle),
+                        trailing = {
+                            Switch(
+                                checked = reverbEnabled,
+                                onCheckedChange = AppSettings::setReverbEnabled,
+                                colors = settingsSwitchColors(),
+                            )
+                        },
+                        onClick = { AppSettings.setReverbEnabled(!reverbEnabled) },
+                    )
+                    AnimatedVisibility(visible = reverbEnabled) {
+                        ReverbControls(
+                            settings = reverb,
+                            onChange = AppSettings::setReverb,
+                            modifier = Modifier.padding(start = ROW_INSET, end = ROW_INSET, bottom = 14.dp),
+                        )
+                    }
+                }
+            }
             val equalizerTitle = stringResource(R.string.equalizer)
             row(equalizerTitle, "eq", "bass", "treble") {
                 BypassedByBitPerfect(bitPerfectReady) {
@@ -2096,6 +2127,30 @@ fun SettingsScreen(
                     },
                 )
             }
+            val clearAllCacheTitle = stringResource(R.string.clear_all_cache)
+            row(clearAllCacheTitle, "cache", "free space", "clean") {
+                SettingsRow(
+                    icon = Icons.Rounded.DeleteSweep,
+                    title = clearAllCacheTitle,
+                    subtitle = stringResource(R.string.clear_all_cache_subtitle),
+                    onClick = {
+                        val loader = SingletonImageLoader.get(context)
+                        loader.memoryCache?.clear()
+                        AudioCache.clear {
+                            Thread {
+                                com.music.raaga.data.canvas.CanvasCache.clear()
+                                loader.diskCache?.clear()
+                                com.music.raaga.data.canvas.AppleArtistArtRepository.clear()
+                                com.music.raaga.data.canvas.ArtistSignatureRepository.clear()
+                                listOf("remote_art", "shared").forEach {
+                                    java.io.File(context.cacheDir, it).deleteRecursively()
+                                }
+                            }.start()
+                            Toast.makeText(context, context.getString(R.string.all_cache_cleared), Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                )
+            }
         }
     }
 
@@ -2240,6 +2295,22 @@ fun SettingsScreen(
                         )
                     },
                     onClick = { AppSettings.setUseStarFavorite(!useStarFavorite) },
+                )
+            }
+            val hideAiSongsTitle = stringResource(R.string.hide_ai_songs)
+            row(hideAiSongsTitle, "ai", "generated", "slop", "filter") {
+                SettingsRow(
+                    icon = Icons.Rounded.SmartToy,
+                    title = hideAiSongsTitle,
+                    subtitle = stringResource(R.string.hide_ai_songs_subtitle),
+                    trailing = {
+                        Switch(
+                            checked = hideAiSongs,
+                            onCheckedChange = AppSettings::setHideAiSongs,
+                            colors = settingsSwitchColors(),
+                        )
+                    },
+                    onClick = { AppSettings.setHideAiSongs(!hideAiSongs) },
                 )
             }
             val dontRepeatSongsTitle = stringResource(R.string.dont_repeat_songs)
@@ -2452,15 +2523,17 @@ fun SettingsScreen(
                 SettingsRow(
                     icon = Icons.Rounded.Tune,
                     title = directSourceTitle,
-                    subtitle = stringResource(R.string.direct_source_stream_subtitle),
+                    subtitle = stringResource(
+                        if (party.inParty) R.string.direct_source_stream_in_party else R.string.direct_source_stream_subtitle,
+                    ),
                     trailing = {
                         Switch(
-                            checked = directSourceStream,
-                            onCheckedChange = AppSettings::setDirectSourceStream,
+                            checked = directSourceStream && !party.inParty,
+                            onCheckedChange = { if (!party.inParty) AppSettings.setDirectSourceStream(it) },
                             colors = settingsSwitchColors(),
                         )
                     },
-                    onClick = { AppSettings.setDirectSourceStream(!directSourceStream) },
+                    onClick = { if (!party.inParty) AppSettings.setDirectSourceStream(!directSourceStream) },
                 )
             }
             val strictMatchingTitle = stringResource(R.string.strict_track_matching)
