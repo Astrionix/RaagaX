@@ -550,6 +550,7 @@ fun TopBarAccountButton(
     onClick: () -> Unit,
     onSwipeProfile: ((forward: Boolean) -> Boolean)? = null,
     modifier: Modifier = Modifier,
+    fallbackPhoto: String? = null,
 ) {
     val translation = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
@@ -574,7 +575,7 @@ fun TopBarAccountButton(
                 )
             },
     ) {
-        val photo = account?.thumbnailUrl
+        val photo = account?.thumbnailUrl ?: fallbackPhoto
         if (photo != null) {
             AsyncImage(
                 model = photo,
