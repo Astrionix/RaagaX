@@ -1,5 +1,6 @@
 package com.music.raaga.ui.tv.components
 
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateDpAsState
@@ -44,8 +45,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.ui.draw.alpha
+import com.music.raaga.data.model.isMatchMissing
+import com.music.raaga.data.model.isMatchPending
+import com.music.raaga.ui.components.SourceBadge
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -433,6 +439,7 @@ fun TvLockup(
     aspectRatio: Float = 1f,
     onLongClick: (() -> Unit)? = null,
     overlay: (@Composable BoxScope.() -> Unit)? = null,
+    @DrawableRes source: Int? = null,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
@@ -465,14 +472,20 @@ fun TvLockup(
                 .padding(top = 8.dp),
             horizontalAlignment = if (circle) Alignment.CenterHorizontally else Alignment.Start,
         ) {
-            Text(
-                text = title,
-                style = TvType.CardTitle,
-                color = if (focused) TvGlass.TextPrimary else TvGlass.TextPrimary.copy(alpha = 0.86f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = if (circle) TextAlign.Center else TextAlign.Start,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (source != null) {
+                    SourceBadge(source, size = 12.dp, tint = TvGlass.TextSecondary)
+                    Spacer(Modifier.width(5.dp))
+                }
+                Text(
+                    text = title,
+                    style = TvType.CardTitle,
+                    color = if (focused) TvGlass.TextPrimary else TvGlass.TextPrimary.copy(alpha = 0.86f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = if (circle) TextAlign.Center else TextAlign.Start,
+                )
+            }
             if (!subtitle.isNullOrBlank()) {
                 Text(
                     text = subtitle,
@@ -775,14 +788,17 @@ fun TvSongRow(
     val focused by interaction.collectIsFocusedAsState()
     val primary = if (focused) TvGlass.OnPlatter else TvGlass.TextPrimary
     val secondary = if (focused) TvGlass.OnPlatterSecondary else TvGlass.TextSecondary
+    val matching = song.isMatchPending
+    val unavailable = song.isMatchMissing
 
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .alpha(if (unavailable) 0.45f else 1f)
             .height(if (showArtwork) 48.dp else 42.dp)
             .tvLift(interaction, RoundedCornerShape(10.dp), focusedScale = 1.025f, elevation = 10.dp)
             .tvPlatter(interaction, resting = Color.Transparent)
-            .tvClick(interaction, onLongClick = onLongClick, onClick = onClick)
+            .tvClick(interaction, onLongClick = onLongClick.takeUnless { matching || unavailable }, onClick = onClick)
             .padding(horizontal = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(11.dp),
@@ -824,9 +840,17 @@ fun TvSongRow(
                 )
             }
         }
-        val duration = song.durationText
-        if (!duration.isNullOrBlank()) {
-            Text(text = duration, style = TvType.Caption, color = secondary)
+        if (matching) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(14.dp),
+                strokeWidth = 2.dp,
+                color = secondary,
+            )
+        } else {
+            val duration = song.durationText
+            if (!duration.isNullOrBlank()) {
+                Text(text = duration, style = TvType.Caption, color = secondary)
+            }
         }
     }
 }
