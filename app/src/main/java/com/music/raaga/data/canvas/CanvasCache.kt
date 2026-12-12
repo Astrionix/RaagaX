@@ -63,4 +63,12 @@ object CanvasCache {
             .setCache(cache)
             .setUpstreamDataSourceFactory(upstream)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+
+    /** Removes every cached canvas clip; safe to call when already initialized. */
+    fun clear() {
+        if (!::cache.isInitialized) return
+        runCatching {
+            cache.keys.toList().forEach { key -> cache.removeResource(key) }
+        }
+    }
 }
