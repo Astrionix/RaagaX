@@ -21,7 +21,11 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.PlaylistPlay
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.ui.draw.alpha
+import com.music.raaga.data.model.isMatchMissing
+import com.music.raaga.data.model.isMatchPending
 import androidx.compose.material3.Icon
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
@@ -44,7 +48,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.raaga.data.LibrarySongAggregator
 import com.music.raaga.data.LocalMediaRepository
+import com.music.raaga.data.aifilter.AiSongs
 import com.music.raaga.data.settings.AppSettings
+import com.music.raaga.ui.player.ExplicitBadge
 import com.music.raaga.data.podcast.PodcastEpisodeStore
 import com.music.raaga.download.Downloads
 import com.music.raaga.ui.haptics.Haptic
@@ -194,8 +200,50 @@ fun ExplicitSongTitle(
                 color = color,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f, fill = false),
             )
+        }
+        val aiFlagged by AiSongs.flagged.collectAsStateWithLifecycle()
+        if (song.videoId in aiFlagged) {
+            Spacer(Modifier.width(6.dp))
+            AiBadge(badgeColor)
+        }
+    }
+}
+
+/**
+ * The AI-generated mark: "AI" in a hairline pill, after the title. Only says what
+ * [AiSongs] already knows; the queue and the player menu ask it to look songs up.
+ */
+@Composable
+fun AiBadge(color: Color, modifier: Modifier = Modifier) {
+    Text(
+        text = "AI",
+        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+        color = color,
+        maxLines = 1,
+        modifier = modifier
+            .border(1.dp, color.copy(alpha = 0.6f), RoundedCornerShape(4.dp))
+            .padding(horizontal = 4.dp),
+    )
+}
+
+/**
+ * What goes before a title in the player: the explicit mark, then the "AI" one; null when the
+ * song carries neither. Has the playing song looked up, so its badge appears without the queue open.
+ */
+@Composable
+fun titleBadges(song: Song, color: Color): (@Composable () -> Unit)? {
+    LaunchedEffect(song.videoId) { AiSongs.request(listOf(song.videoId)) }
+    val aiFlagged by AiSongs.flagged.collectAsStateWithLifecycle()
+    val ai = song.videoId in aiFlagged
+    val explicit = song.isExplicit == true
+    if (!ai && !explicit) return null
+    return {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (explicit) ExplicitBadge(color)
+            if (explicit && ai) Spacer(Modifier.width(6.dp))
+            if (ai) AiBadge(color)
         }
     }
 }
@@ -405,6 +453,8 @@ fun SongRow(
     swipeDeleteLabel: String? = null,
     /** Whether to render track duration beside the actions button. */
     showDuration: Boolean = true,
+    /** When true (addons search), leads the subtitle with any source quality badge. */
+    showSourceQuality: Boolean = false,
 ) {
     val haptics = rememberHaptics()
     val swipeStateHolder = remember { mutableStateOf<SwipeToDismissBoxState?>(null) }
@@ -447,6 +497,7 @@ fun SongRow(
             activeTint = activeTint,
             selected = selected,
             showDuration = showDuration,
+            showSourceQuality = showSourceQuality,
         )
         return
     }
@@ -504,6 +555,7 @@ fun SongRow(
             activeTint = activeTint,
             selected = selected,
             showDuration = showDuration,
+            showSourceQuality = showSourceQuality,
         )
     }
 }
@@ -710,6 +762,7 @@ private fun SongRowContent(
     activeTint: Color = MaterialTheme.colorScheme.primary,
     selected: Boolean = false,
     showDuration: Boolean = true,
+    showSourceQuality: Boolean = false,
 ) {
     val titleColor by animateColorAsState(
         targetValue = if (isCurrent) activeTint else MaterialTheme.colorScheme.onBackground,
@@ -719,9 +772,12 @@ private fun SongRowContent(
         targetValue = if (isCurrent || selected) activeTint.copy(alpha = 0.14f) else Color.Transparent,
         label = "song row background",
     )
+    val matching = song.isMatchPending
+    val unavailable = song.isMatchMissing
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .alpha(if (unavailable) 0.45f else 1f)
             .background(activeBackground)
             .combinedClickable(onClick = onClick, onLongClick = onLongPress)
             .padding(horizontal = PAGE_GUTTER, vertical = 4.dp),
@@ -765,16 +821,27 @@ private fun SongRowContent(
                 color = titleColor,
             )
             Spacer(Modifier.height(2.dp))
-            Text(
-                text = listOfNotNull(
-                    song.artist.takeIf { it.isNotBlank() },
-                    song.downloadFormat,
-                ).joinToString(" · "),
-                style = MaterialTheme.typography.bodyMedium,
-                color = subtitleColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            val subtitle = listOfNotNull(
+                song.artist.takeIf { it.isNotBlank() },
+                song.downloadFormat,
+            ).joinToString(" · ")
+            val quality = if (showSourceQuality) song.sourceQualityBadge() else null
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (quality != null) {
+                    SourceQualityBadge(
+                        quality = quality,
+                        color = subtitleColor,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+                Text(
+                    text = if (quality != null && subtitle.isNotEmpty()) " · $subtitle" else subtitle,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = subtitleColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             if (!song.lyricsSnippet.isNullOrBlank()) {
                 Spacer(Modifier.height(2.dp))
                 Text(
@@ -830,7 +897,14 @@ private fun SongRowContent(
                 )
             }
         }
-        if (showDuration) {
+        if (matching) {
+            Spacer(Modifier.width(8.dp))
+            CircularProgressIndicator(
+                modifier = Modifier.size(16.dp),
+                strokeWidth = 2.dp,
+                color = subtitleColor,
+            )
+        } else if (showDuration) {
             song.durationText?.let {
                 Spacer(Modifier.width(8.dp))
                 Text(
@@ -841,7 +915,7 @@ private fun SongRowContent(
             }
         }
         // Same sheet the long-press opens, for anyone who doesn't think to hold.
-        if (onMore != null) {
+        if (onMore != null && !matching && !unavailable) {
             Box(
                 modifier = Modifier
                     .size(36.dp)
