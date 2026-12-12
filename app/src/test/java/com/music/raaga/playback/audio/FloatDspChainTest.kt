@@ -459,4 +459,68 @@ class FloatDspChainTest {
             assertTrue("Array reference must be preserved across iterations", block.samples === arrayRef)
         }
     }
+
+    @Test
+    fun `reverb tail is added when enabled and bypassed in bit-perfect mode`() {
+        val reverbChain = DspChain()
+        reverbChain.configure(sampleRate, 2)
+        reverbChain.reverb.setTarget(true, com.music.raaga.playback.ReverbSettings(preDelayMs = 0, mix = 1f))
+        val warmup = AudioBlock(channelCount = 2, capacityFrames = 24_000).apply { reset(24_000) }
+        reverbChain.process(warmup)
+
+        val frames = 4096
+        val block = AudioBlock(channelCount = 2, capacityFrames = frames)
+        block.samples[0] = 1f
+        block.samples[1] = 1f
+        block.reset(frames)
+        reverbChain.process(block)
+        assertTrue((2 until frames * 2).any { abs(block.samples[it]) > 1e-4f })
+
+        val bitPerfectChain = DspChain(bitPerfect = true)
+        bitPerfectChain.configure(sampleRate, 2)
+        bitPerfectChain.reverb.setTarget(true, com.music.raaga.playback.ReverbSettings(preDelayMs = 0, mix = 1f))
+        val exactBlock = AudioBlock(channelCount = 2, capacityFrames = 512)
+        exactBlock.samples[0] = 1f
+        exactBlock.samples[1] = 1f
+        exactBlock.reset(512)
+        bitPerfectChain.process(exactBlock)
+        assertEquals(1f, exactBlock.samples[0], 0f)
+        assertEquals(0f, exactBlock.samples[10], 0f)
+    }
+
+    @Test
+    fun `karaoke takes a centred voice out live and leaves the chain bit-exact once off`() {
+        val chain = DspChain()
+        chain.configure(sampleRate, 2)
+        chain.transition.open()
+        val frames = 1024
+        var at = 0
+        fun voice(): AudioBlock {
+            val block = AudioBlock(channelCount = 2, capacityFrames = frames)
+            for (f in 0 until frames) {
+                val v = (0.3 * sin(2 * PI * 440.0 * (at + f) / sampleRate)).toFloat()
+                block.samples[f * 2] = v
+                block.samples[f * 2 + 1] = v
+            }
+            at += frames
+            block.reset(frames)
+            return block
+        }
+
+        chain.karaoke.setEnabled(true)
+        repeat(8) { chain.process(voice()) }
+        val sung = voice()
+        chain.process(sung)
+        val level = sung.samples.maxOf { kotlin.math.abs(it) }
+        assertTrue("centred 440 Hz must be mostly gone, peak $level", level < 0.01f)
+        assertTrue(chain.karaoke.isActive)
+
+        chain.karaoke.setEnabled(false)
+        repeat(10) { chain.process(voice()) }
+        assertFalse(chain.karaoke.isActive)
+        val after = voice()
+        val reference = after.samples.copyOf()
+        chain.process(after)
+        assertTrue("chain must be bit-exact again once karaoke is off", reference.contentEquals(after.samples))
+    }
 }
