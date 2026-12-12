@@ -41,13 +41,16 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import com.music.raaga.data.SPOTIFY_SECTIONS
 import com.music.raaga.data.model.SearchHistoryEntity
 import com.music.raaga.data.settings.LibrarySort
 import com.music.raaga.data.settings.LibraryViewType
+import com.music.raaga.data.settings.SongSort
 import com.music.raaga.ui.AppUiHost
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import kotlin.math.roundToInt
 
@@ -73,8 +76,28 @@ internal object DesktopAppUiHost : AppUiHost {
         _homeRecentsViewType.value = value
     }
 
-    /** Nothing is pinned here: the desktop has no pin action to put anything first. */
-    override val pinnedPlaylists: StateFlow<List<String>> = MutableStateFlow(emptyList())
+    const val MAX_PINNED_PLAYLISTS = 8
+
+    private val _pinnedPlaylists = MutableStateFlow(
+        persistence.string(KEY_PINNED_PLAYLISTS, "")
+            .split('\n')
+            .filter(String::isNotBlank),
+    )
+    override val pinnedPlaylists: StateFlow<List<String>> = _pinnedPlaylists
+
+    /** Pinned/unpinned toggle; returns false only when pinning would exceed [MAX_PINNED_PLAYLISTS]. */
+    fun togglePinnedPlaylist(browseId: String): Boolean {
+        val current = _pinnedPlaylists.value
+        val next = if (browseId in current) {
+            current - browseId
+        } else {
+            if (current.size >= MAX_PINNED_PLAYLISTS) return false
+            current + browseId
+        }
+        _pinnedPlaylists.value = next
+        persistence.saveString(KEY_PINNED_PLAYLISTS, next.joinToString("\n"))
+        return true
+    }
 
     private val _librarySort = MutableStateFlow(
         runCatching { LibrarySort.valueOf(persistence.string(KEY_LIBRARY_SORT, LibrarySort.DEFAULT.name)) }
@@ -85,6 +108,60 @@ internal object DesktopAppUiHost : AppUiHost {
     fun setLibrarySort(value: LibrarySort) {
         persistence.saveString(KEY_LIBRARY_SORT, value.name)
         _librarySort.value = value
+    }
+
+    private val _homeSectionOrder = MutableStateFlow(
+        persistence.string(KEY_HOME_SECTION_ORDER, "")
+            .split('\n')
+            .filter(String::isNotEmpty),
+    )
+    override val homeSectionOrder: StateFlow<List<String>> = _homeSectionOrder
+
+    private val _homeHiddenSections = MutableStateFlow(
+        persistence.stringOrNull(KEY_HOME_HIDDEN_SECTIONS)
+            ?.split('\n')
+            ?.filter(String::isNotEmpty)
+            ?.toSet()
+            ?: SPOTIFY_SECTIONS,
+    )
+    override val homeHiddenSections: StateFlow<Set<String>> = _homeHiddenSections
+
+    override fun setHomeSections(order: List<String>, hidden: Set<String>) {
+        _homeSectionOrder.value = order
+        _homeHiddenSections.value = hidden
+        persistence.saveString(KEY_HOME_SECTION_ORDER, order.joinToString("\n"))
+        persistence.saveString(KEY_HOME_HIDDEN_SECTIONS, hidden.joinToString("\n"))
+    }
+
+    private val _detailSongSorts = MutableStateFlow(readDetailSongSorts())
+    override val detailSongSorts: StateFlow<Map<String, SongSort>> = _detailSongSorts
+
+    override fun setDetailSongSort(browseId: String, sort: SongSort) {
+        val next = _detailSongSorts.value + (browseId to sort)
+        _detailSongSorts.value = next
+        persistence.saveString(
+            KEY_DETAIL_SONG_SORTS,
+            next.entries.joinToString(",") { (id, s) -> "$id=${s.name}" },
+        )
+    }
+
+    private fun readDetailSongSorts(): Map<String, SongSort> =
+        persistence.string(KEY_DETAIL_SONG_SORTS, "")
+            .split(',')
+            .mapNotNull { entry ->
+                val id = entry.substringBefore('=', "").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val sort = SongSort.entries.firstOrNull { it.name == entry.substringAfter('=', "") }
+                    ?: return@mapNotNull null
+                id to sort
+            }
+            .toMap()
+
+    private val _spotifyLikeSync = MutableStateFlow(persistence.boolean(KEY_SPOTIFY_LIKE_SYNC, false))
+    val spotifyLikeSync: StateFlow<Boolean> = _spotifyLikeSync
+
+    fun setSpotifyLikeSync(enabled: Boolean) {
+        _spotifyLikeSync.value = enabled
+        persistence.saveBoolean(KEY_SPOTIFY_LIKE_SYNC, enabled)
     }
 
     /** Kept current by the app, which owns the download list — see `RaagaDesktopApp`. */
@@ -98,6 +175,11 @@ internal object DesktopAppUiHost : AppUiHost {
 
     private const val KEY_SWIPE_PLAY_NEXT = "swipe_play_next"
     private const val KEY_HOME_RECENTS_VIEW = "home_recents_view"
+    private const val KEY_PINNED_PLAYLISTS = "pinned_playlists"
+    private const val KEY_HOME_SECTION_ORDER = "home_section_order"
+    private const val KEY_HOME_HIDDEN_SECTIONS = "home_hidden_sections"
+    private const val KEY_DETAIL_SONG_SORTS = "detail_song_sorts"
+    private const val KEY_SPOTIFY_LIKE_SYNC = "spotify_like_sync"
 }
 
 /**
@@ -133,6 +215,37 @@ internal object DesktopSearchHistory {
         runCatching { json.decodeFromString(serializer, persistence.string(KEY, "[]")) }.getOrDefault(emptyList())
 
     private const val KEY = "search_entities"
+    private const val MAX_ENTRIES = 20
+}
+
+/** Addons search recent queries (desktop parity with Android [SearchHistory.recentAddon]). */
+internal object DesktopAddonSearchHistory {
+    private val persistence = DesktopPersistence()
+    private val json = Json { ignoreUnknownKeys = true }
+    private val serializer = ListSerializer(String.serializer())
+
+    private val _recent = MutableStateFlow(load())
+    val recent: StateFlow<List<String>> = _recent
+
+    fun record(query: String) {
+        val q = query.trim()
+        if (q.isEmpty()) return
+        save((listOf(q) + _recent.value.filterNot { it.equals(q, ignoreCase = true) }).take(MAX_ENTRIES))
+    }
+
+    fun remove(query: String) = save(_recent.value.filterNot { it == query })
+
+    fun clear() = save(emptyList())
+
+    private fun save(value: List<String>) {
+        _recent.value = value
+        persistence.saveString(KEY, json.encodeToString(serializer, value))
+    }
+
+    private fun load(): List<String> =
+        runCatching { json.decodeFromString(serializer, persistence.string(KEY, "[]")) }.getOrDefault(emptyList())
+
+    private const val KEY = "addon_search_queries"
     private const val MAX_ENTRIES = 20
 }
 
