@@ -27,6 +27,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material.icons.rounded.Waves
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.semantics.Role
+import com.music.raaga.data.settings.AppSettings
+import com.music.raaga.playback.audio.bitperfect.BitPerfectOutput
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -180,6 +188,8 @@ internal fun AudioOutputSheet(
 
                 VolumeRow(manager, routeKey = outputs)
 
+                ReverbRow()
+
                 AudioPipelineRow(onClick = onOpenPipeline)
             }
         }
@@ -276,6 +286,93 @@ private fun AudioPipelineRow(onClick: () -> Unit) {
             contentDescription = null,
             tint = Color.White.copy(alpha = 0.35f),
             modifier = Modifier.size(20.dp),
+        )
+    }
+}
+
+/**
+ * Quick toggle for [AppSettings.reverbEnabled] inside the audio-output sheet so it stays in sync
+ * with Settings -> Playback -> Reverb and takes effect on the next audio block.
+ */
+@Composable
+private fun ReverbRow() {
+    val haptics = rememberHaptics()
+    val enabled by AppSettings.reverbEnabled.collectAsStateWithLifecycle()
+    val locked by BitPerfectOutput.ready.collectAsStateWithLifecycle()
+    val interactionSource = remember { MutableInteractionSource() }
+    val toggle = { on: Boolean ->
+        haptics.play(if (on) Haptic.ToggleOn else Haptic.ToggleOff)
+        AppSettings.setReverbEnabled(on)
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .alpha(if (locked) 0.38f else 1f)
+            .liquidGlassCard(active = enabled)
+            .toggleable(
+                value = enabled,
+                enabled = !locked,
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Switch,
+                onValueChange = toggle,
+            )
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(
+                    Brush.radialGradient(
+                        listOf(
+                            Color.White.copy(alpha = if (enabled) 0.22f else 0.14f),
+                            Color.White.copy(alpha = 0.04f),
+                        )
+                    )
+                )
+                .border(1.dp, Color.White.copy(alpha = if (enabled) 0.28f else 0.18f), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Waves,
+                contentDescription = null,
+                tint = Color.White.copy(alpha = if (enabled) 1f else 0.75f),
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        Spacer(Modifier.width(13.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = stringResource(R.string.reverb),
+                style = MaterialTheme.typography.bodyLarge.copy(
+                    fontWeight = if (enabled) FontWeight.SemiBold else FontWeight.Normal,
+                ),
+                color = Color.White.copy(alpha = if (enabled) 1f else 0.85f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = stringResource(if (locked) R.string.bit_perfect_effect_locked else R.string.reverb_subtitle),
+                style = MaterialTheme.typography.labelMedium,
+                color = Color.White.copy(alpha = 0.55f),
+                maxLines = if (locked) 2 else 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Switch(
+            checked = enabled,
+            onCheckedChange = null,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.Black,
+                checkedTrackColor = Color.White,
+                checkedBorderColor = Color.White,
+                uncheckedThumbColor = Color.White.copy(alpha = 0.7f),
+                uncheckedTrackColor = Color.White.copy(alpha = 0.08f),
+                uncheckedBorderColor = Color.White.copy(alpha = 0.35f),
+            ),
         )
     }
 }
