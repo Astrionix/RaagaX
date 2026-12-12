@@ -1,5 +1,6 @@
 package com.music.raaga.playback
 
+import com.music.raaga.data.aifilter.AiSongs
 import com.music.raaga.playback.audio.AudioDiagnostics
 
 import android.app.PendingIntent
@@ -208,6 +209,13 @@ const val ACTION_COMMIT_RADIO_QUEUE = "com.music.raaga.action.COMMIT_RADIO_QUEUE
 
 /** Session command behind the player menu's "Upgrade quality". */
 const val ACTION_UPGRADE_QUALITY = "com.music.raaga.action.UPGRADE_QUALITY"
+
+/** How often [PlaybackService] checks whether the next track's Direct Source window has opened. */
+private const val DIRECT_WINDOW_STEP_MS = 500L
+/** How long the playhead must run on its own after a seek before the direct window may open. */
+private const val DIRECT_SEEK_SETTLE_MS = 2_000L
+/** Closer than this to the blend, the direct window opens without waiting for a seek to settle. */
+private const val DIRECT_URGENT_MS = 10_000L
 
 /**
  * App-side gate for explicit quality retries.
@@ -601,6 +609,16 @@ class PlaybackService : MediaLibraryService() {
     private val spatialAudioProcessorB = SpatialAudioProcessor()
     private val equalizerProcessorA = EqualizerProcessor()
     private val equalizerProcessorB = EqualizerProcessor()
+    private val reverbProcessorA = ReverbProcessor()
+    private val reverbProcessorB = ReverbProcessor()
+
+    /** Karaoke, one per player: its transform is ~40 ms of per-sink history. */
+    private val karaokeProcessorA = KaraokeProcessor(Karaoke::reportUnavailable, Karaoke::reportNeural)
+    private val karaokeProcessorB = KaraokeProcessor(Karaoke::reportUnavailable, Karaoke::reportNeural)
+
+    /** Which karaoke stage each live player feeds, for binding its track's stems. */
+    private val karaokeOf = java.util.WeakHashMap<ExoPlayer, KaraokeProcessor>()
+
     private val transitionFilterA = TransitionFilterProcessor()
     private val transitionFilterB = TransitionFilterProcessor()
 
@@ -627,6 +645,8 @@ class PlaybackService : MediaLibraryService() {
     private var activeTrackIsDolbyAtmos = false
 
     private var activeFilter: TransitionFilterProcessor = transitionFilterA
+    /** Each player's sink, by its transition filter — follows the player through every handoff. */
+    private val sinkOf = java.util.concurrent.ConcurrentHashMap<TransitionFilterProcessor, PrecisionAudioSink>()
     private var spareFilter: TransitionFilterProcessor = transitionFilterB
     private var activeDspChain: DspChain? = null
     private var spareDspChain: DspChain? = null
@@ -728,7 +748,7 @@ class PlaybackService : MediaLibraryService() {
         val uri = item.localConfiguration?.uri ?: return@withContext null
         val resolver = streamResolver ?: return@withContext null
         val resolved = try {
-            resolver.resolveDataSpec(DataSpec(uri)).uri
+            DirectSourceGate.ungated { resolver.resolveDataSpec(DataSpec(uri)) }.uri
         } catch (_: Exception) {
             uri
         }
@@ -966,6 +986,7 @@ class PlaybackService : MediaLibraryService() {
         ) {
             val exoPlayer = player ?: return
             if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                lastSeekAt = SystemClock.elapsedRealtime()
                 if (exoPlayer.isPlaying) pushDiscordPresence(exoPlayer)
                 updateLyricSubtitle()
             }
@@ -1131,7 +1152,29 @@ class PlaybackService : MediaLibraryService() {
                 // its old seed memoized. Detect that state at its source and
                 // make the current track eligible for a fresh load.
                 refreshAutoplayIfQueueEmpty()
+                checkQueuedAutoplayForAi()
             }
+        }
+    }
+
+    /**
+     * Has what radio and AutoPlay lined up looked up, and drops any already known to be
+     * AI-generated. [YtMusicRepository.radio] filters what it can before handing songs over;
+     * this catches the ones whose lookup was still in flight then. The listener's own picks stay.
+     */
+    private fun checkQueuedAutoplayForAi() {
+        val queue = mediaSession?.player ?: return
+        val upcoming = (queue.currentMediaItemIndex + 1 until queue.mediaItemCount).map(queue::getMediaItemAt)
+        AiSongs.request(upcoming.filter { it.fromAutoplay }.map { it.mediaId })
+        dropAiAutoplay(AiSongs.flagged.value)
+    }
+
+    private fun dropAiAutoplay(flagged: Set<String>) {
+        if (!AiSongs.hide.value || flagged.isEmpty()) return
+        val queue = mediaSession?.player ?: return
+        for (index in queue.mediaItemCount - 1 downTo queue.currentMediaItemIndex + 1) {
+            val item = queue.getMediaItemAt(index)
+            if (item.fromAutoplay && item.mediaId in flagged) queue.removeMediaItem(index)
         }
     }
 
@@ -1373,6 +1416,8 @@ class PlaybackService : MediaLibraryService() {
             if (dataSpec.uri.authority == "source") {
                 val directYouTube =
                     dataSpec.uri.getQueryParameter(DIRECT_YOUTUBE_PARAMETER) == "1"
+                val sourceMediaId = mediaIdIn(dataSpec.uri)
+                sourceMediaId?.let { id -> runBlocking(about) { DirectSourceGate.awaitOpen(id) } }
                 val stream = runBlocking(about) {
                     withTimeout(RESOLVE_TIMEOUT_MS) {
                         if (directYouTube) {
@@ -1457,6 +1502,8 @@ class PlaybackService : MediaLibraryService() {
                     .setHttpRequestHeaders(headers)
                     .build()
             }
+            // Direct Source Stream holds reads for tracks neither playing nor inside the transition window.
+            runBlocking(about) { DirectSourceGate.awaitOpen(videoId) }
             // An upgraded item carries a marker and its stream has already
             // been found — see [QualityUpgrade]. Answered before anything
             // else, and without re-resolving: this exact URL is what the
@@ -1631,20 +1678,15 @@ class PlaybackService : MediaLibraryService() {
         // factory's agent after the request's, and the fetch would go out
         // carrying two contradictory User-Agent headers.
         val resolvingFactory = ResolvingDataSource.Factory(
-            // Innermost, so it chunks the real googlevideo URL the resolver
-            // above has already substituted in — see [ChunkedDataSource] for
-            // why an open-ended read of one is worth avoiding.
-            ChunkedDataSource.Factory(OkHttpDataSource.Factory(Http.client), STREAM_CHUNK_BYTES),
+            // Wrapped behind DefaultDataSource so local file:// Tidal DASH manifests open without OkHttp rejecting file schemes.
+            DefaultDataSource.Factory(
+                this,
+                ChunkedDataSource.Factory(OkHttpDataSource.Factory(Http.client), STREAM_CHUNK_BYTES),
+            ),
         ) { dataSpec ->
-            // Wrapped rather than folded into the resolver above so the record
-            // is made in one place for every branch of it, and made from what
-            // the resolver *returned* rather than from what each branch meant
-            // to return. Nothing above this line knows what is really on the
-            // end of a `raaga://` URI and nothing below it knows which
-            // track's bytes it is fetching; this is the seam where both are in
-            // hand. See [StreamContainer].
             streamResolver.resolveDataSpec(dataSpec).also { resolved ->
                 mediaIdIn(dataSpec.uri)?.let { StreamContainer.served(it, resolved.uri.toString()) }
+                AudioCache.recordServed(dataSpec, resolved.uri.toString())
             }
         }
         // Read-ahead resolves streams through the same chain the player does.
@@ -1662,13 +1704,17 @@ class PlaybackService : MediaLibraryService() {
         val exoPlayer = buildPlayer(
             spatialAudioProcessorA,
             equalizerProcessorA,
+            reverbProcessorA,
             transitionFilterA,
+            karaokeProcessorA,
             ownsSession = true,
         )
         val sparePlayer = buildPlayer(
             spatialAudioProcessorB,
             equalizerProcessorB,
+            reverbProcessorB,
             transitionFilterB,
+            karaokeProcessorB,
             ownsSession = false,
         )
         player = exoPlayer
@@ -1745,6 +1791,7 @@ class PlaybackService : MediaLibraryService() {
         exoPlayer.addAnalyticsListener(formatListener)
 
         reportProgress()
+        watchDirectWindow()
 
         val controller = createCrossfadeController()
         crossfade = controller
@@ -2836,10 +2883,12 @@ class PlaybackService : MediaLibraryService() {
     private fun buildPlayer(
         spatial: SpatialAudioProcessor,
         equalizer: EqualizerProcessor,
+        reverb: ReverbProcessor,
         filter: TransitionFilterProcessor,
+        karaoke: KaraokeProcessor,
         ownsSession: Boolean,
     ): ExoPlayer = ExoPlayer.Builder(this)
-        .setRenderersFactory(silenceSkippingRenderers(spatial, equalizer, filter))
+        .setRenderersFactory(silenceSkippingRenderers(spatial, equalizer, reverb, filter, karaoke))
         .setMediaSourceFactory(requireNotNull(mediaSourceFactory))
         .setLoadControl(farBufferingLoadControl())
         .setAudioAttributes(AUDIO_ATTRIBUTES, /* handleAudioFocus = */ ownsSession)
