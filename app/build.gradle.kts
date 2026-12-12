@@ -70,6 +70,12 @@ val supabaseAnonKey: String = (
         ?: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InFicW5sbWZkbWZheWV6dGFndmtqIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODYyMDAzNDksImV4cCI6MjEwMTc3NjM0OX0.Xjj4PQmu1LLYu7Yk0XiijVEDqzd4PqSsZzACaKkWLXk"
     ).trim()
 
+val losslessUserAgent: String = (
+    localProps.getProperty("LOSSLESS_USER_AGENT")
+        ?: System.getenv("LOSSLESS_USER_AGENT")
+        ?: ""
+    ).trim().ifEmpty { "Mornye/5.4.0" }
+
 /*
  * Bump this by hand before cutting each sideloaded test build ("beta2",
  * "beta3", ...) and blank it out before cutting the real release. Marks the
@@ -130,6 +136,11 @@ android {
             "String",
             "SUPABASE_ANON_KEY",
             "\"${supabaseAnonKey.replace("\\", "\\\\").replace("\"", "\\\"")}\"",
+        )
+        buildConfigField(
+            "String",
+            "LOSSLESS_USER_AGENT",
+            "\"${losslessUserAgent.replace("\\", "\\\\").replace("\"", "\\\"")}\"",
         )
     }
 
