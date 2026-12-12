@@ -10,6 +10,7 @@ import com.music.raaga.data.sources.addon.AddonStream
 import com.music.raaga.data.sources.addon.AddonTrack
 import com.music.raaga.playback.StreamContainer
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
 import java.util.Collections
 import java.util.Locale
@@ -156,6 +157,7 @@ class AddonSource(
             val tier = request?.tier ?: AddonClient.TIER_LOSSLESS
             val tracks = client.search(query, tier).getOrElse { failure ->
                 TrackLog.w(TAG, "${config.displayName}: search failed — ${failure.message}")
+                currentCoroutineContext()[SourceResolver.SourceFailures]?.any = true
                 return@withContext emptyList()
             }
             tracks.asSequence()
