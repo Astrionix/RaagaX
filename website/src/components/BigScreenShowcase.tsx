@@ -159,7 +159,7 @@ export const BigScreenShowcase: React.FC = () => {
                     Raaga Desktop — {currentScreen.label}
                   </span>
                   <span className="hidden sm:inline text-[10px] font-mono text-cyan-400 px-2 py-0.5 rounded-full bg-cyan-950/50 border border-cyan-500/30">
-                    {RAAGAX_CONFIG.versionName}
+                    {RAAGAX_CONFIG.desktop.version}
                   </span>
                 </div>
 

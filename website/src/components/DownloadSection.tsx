@@ -80,7 +80,7 @@ export const DownloadSection: React.FC = () => {
             <div className="pt-6 flex flex-wrap items-center justify-center gap-3 sm:gap-4 text-xs font-mono text-white/40">
               <span className="flex items-center gap-1.5 text-white/60">
                 <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-                Signed Release Build ({RAAGAX_CONFIG.versionName})
+                Android {RAAGAX_CONFIG.versionName} • TV &amp; Desktop {RAAGAX_CONFIG.desktop.version}
               </span>
               <span>•</span>
               <span>Mobile, Tablet &amp; Desktop</span>

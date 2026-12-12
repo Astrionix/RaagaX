@@ -32,7 +32,7 @@ export const AllApksModal: React.FC<AllApksModalProps> = ({ isOpen, onClose }) =
       recommended: true,
       tag: "Modern 64-bit Phones (Recommended · v8a)",
       arch: "arm64-v8a (NDK 27 NEON SIMD)",
-      size: "67.5 MB",
+      size: "94.3 MB",
       url: RAAGAX_CONFIG.directApkUrl,
       requirements: "Android 8.0+ (64-bit v8a)",
       desc: "Optimized package tailored exclusively for 64-bit devices. Maximum audio DSP efficiency and smaller footprint.",
@@ -43,7 +43,7 @@ export const AllApksModal: React.FC<AllApksModalProps> = ({ isOpen, onClose }) =
       recommended: false,
       tag: "All Android Devices Bundle",
       arch: "universal (arm64, armeabi-v7a)",
-      size: "168 MB",
+      size: "195 MB",
       url: RAAGAX_CONFIG.universalApkUrl,
       requirements: RAAGAX_CONFIG.minAndroid,
       desc: "Single package that runs natively on all Android smartphones, tablets, TV boxes, and car head units.",
@@ -54,7 +54,7 @@ export const AllApksModal: React.FC<AllApksModalProps> = ({ isOpen, onClose }) =
       recommended: false,
       tag: "For Upgrading Previous Dev Builds",
       arch: "universal (arm64, armeabi-v7a)",
-      size: "199 MB",
+      size: "227 MB",
       url: RAAGAX_CONFIG.devUniversalApkUrl,
       requirements: "Android 8.0+ (com.dev.raaga)",
       desc: "Updates existing installs from earlier pre-release builds in-place without creating a duplicate app icon.",
@@ -146,7 +146,7 @@ export const AllApksModal: React.FC<AllApksModalProps> = ({ isOpen, onClose }) =
                 All Raaga Downloads &amp; Packages
               </h3>
               <p className="text-xs text-white/50 font-mono">
-                Version {RAAGAX_CONFIG.versionName} • Free &amp; Open Source (GPLv3)
+                Mobile {RAAGAX_CONFIG.versionName} • TV &amp; Desktop {RAAGAX_CONFIG.tv.version} • Free &amp; Open Source (GPLv3)
               </p>
             </div>
           </div>
@@ -187,7 +187,7 @@ export const AllApksModal: React.FC<AllApksModalProps> = ({ isOpen, onClose }) =
           <div className="mt-6 space-y-3">
             <h4 className="text-xs font-mono font-bold text-amber-400 uppercase tracking-wider flex items-center gap-2">
               <Tv className="w-3.5 h-3.5" />
-              <span>Android TV &amp; Google TV APKs (Leanback 10-ft UI)</span>
+              <span>Android TV &amp; Google TV APKs (Leanback 10-ft UI · {RAAGAX_CONFIG.tv.version})</span>
             </h4>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               {tvBuilds.map((build, i) => (
@@ -248,7 +248,7 @@ export const AllApksModal: React.FC<AllApksModalProps> = ({ isOpen, onClose }) =
           <div className="mt-6 space-y-3">
             <h4 className="text-xs font-mono font-bold text-red-400 uppercase tracking-wider flex items-center gap-2">
               <Smartphone className="w-3.5 h-3.5" />
-              <span>Android Smartphone &amp; Tablet APKs</span>
+              <span>Android Smartphone &amp; Tablet APKs ({RAAGAX_CONFIG.versionName})</span>
             </h4>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               {androidBuilds.map((build, i) => (
