@@ -30,10 +30,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.media3.session.MediaController
+import com.music.raaga.R
 import com.music.raaga.data.model.BrowseItem
 import com.music.raaga.data.model.BrowseType
 import com.music.raaga.data.model.EntityType
@@ -44,6 +46,7 @@ import com.music.raaga.data.model.Song
 import com.music.raaga.data.model.UiState
 import com.music.raaga.playback.playSongs
 import com.music.raaga.ui.MainViewModel
+import com.music.raaga.ui.SearchSource
 import com.music.raaga.ui.tv.components.TvActivityIndicator
 import com.music.raaga.ui.tv.components.TvButton
 import com.music.raaga.ui.tv.components.TvChromeScrollEffect
@@ -78,7 +81,21 @@ fun TvSearchScreen(
     modifier: Modifier = Modifier,
 ) {
     val query by viewModel.query.collectAsState()
-    val resultsState by viewModel.results.collectAsState()
+    val youTubeResults by viewModel.results.collectAsState()
+    val searchSource by viewModel.searchSource.collectAsState()
+    val addonResults by viewModel.addonResults.collectAsState()
+    val addonHistory by viewModel.addonSearchHistory.collectAsState()
+    val searchingAddons = searchSource == SearchSource.ADDONS
+    val resultsState: UiState<List<SearchResult>>? = if (searchingAddons) {
+        when (val state = addonResults) {
+            null -> null
+            UiState.Loading -> UiState.Loading
+            is UiState.Error -> UiState.Error(state.message)
+            is UiState.Success -> UiState.Success(state.data.map { SearchResult.Track(it) })
+        }
+    } else {
+        youTubeResults
+    }
     val filter by viewModel.filter.collectAsState()
     val history by viewModel.searchHistory.collectAsState()
     val suggestions by viewModel.suggestions.collectAsState()
@@ -129,7 +146,7 @@ fun TvSearchScreen(
 
     val results = (resultsState as? UiState.Success)?.data
     val deduped = remember(results) { results?.deduplicated().orEmpty() }
-    if (results != null && filter != SearchFilter.ALL) {
+    if (results != null && filter != SearchFilter.ALL && !searchingAddons) {
         val nearEnd by remember(listState) {
             derivedStateOf {
                 val last = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
@@ -153,7 +170,11 @@ fun TvSearchScreen(
                 TvTextField(
                     value = query,
                     onValueChange = viewModel::onQueryChange,
-                    placeholder = "Artists, Songs, Albums and More",
+                    placeholder = if (searchingAddons) {
+                        stringResource(R.string.search_addons_hint)
+                    } else {
+                        "Artists, Songs, Albums and More"
+                    },
                     leadingIcon = Icons.Rounded.Search,
                     imeAction = ImeAction.Search,
                     onImeAction = {
@@ -162,7 +183,18 @@ fun TvSearchScreen(
                     },
                     modifier = Modifier.widthIn(max = 576.dp),
                 )
-                if (resultsState != null) {
+                Spacer(modifier = Modifier.height(14.dp))
+                TvSegmented(
+                    options = listOf(
+                        stringResource(R.string.search_source_youtube),
+                        stringResource(R.string.search_source_addons),
+                    ),
+                    selectedIndex = if (searchingAddons) 1 else 0,
+                    onSelect = {
+                        viewModel.setSearchSource(if (it == 1) SearchSource.ADDONS else SearchSource.YOUTUBE)
+                    },
+                )
+                if (resultsState != null && !searchingAddons) {
                     Spacer(modifier = Modifier.height(14.dp))
                     TvSegmented(
                         options = SearchFilters.map { it.label },
@@ -175,7 +207,45 @@ fun TvSearchScreen(
         }
 
         when (val state = resultsState) {
-            null -> if (query.isNotBlank() && suggestions.isNotEmpty()) {
+            null -> if (searchingAddons) {
+                if (query.isBlank() && addonHistory.isNotEmpty()) {
+                    item(key = "addonRecentTitle") {
+                        TvShelfTitle(
+                            title = stringResource(R.string.recent_searches),
+                            trailing = {
+                                TvButton(
+                                    text = stringResource(R.string.clear),
+                                    onClick = viewModel::clearAddonSearchHistory,
+                                )
+                            },
+                            modifier = Modifier.padding(top = 6.dp, bottom = 5.dp),
+                        )
+                    }
+                    items(addonHistory, key = { "addon-recent:$it" }) { term ->
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            TvListRow(
+                                title = term,
+                                leadingIcon = Icons.Rounded.Search,
+                                resting = androidx.compose.ui.graphics.Color.Transparent,
+                                modifier = Modifier.widthIn(max = 576.dp),
+                                onClick = {
+                                    keyboard?.hide()
+                                    viewModel.onQueryChange(term)
+                                    viewModel.submitSearch()
+                                },
+                            )
+                        }
+                    }
+                } else {
+                    item(key = "addonEmpty") {
+                        TvEmptyState(
+                            title = stringResource(R.string.search_source_addons),
+                            message = stringResource(R.string.search_addons_empty),
+                            modifier = Modifier.height(240.dp),
+                        )
+                    }
+                }
+            } else if (query.isNotBlank() && suggestions.isNotEmpty()) {
                 items(suggestions, key = { "suggest:$it" }) { suggestion ->
                     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                         TvListRow(
@@ -230,15 +300,19 @@ fun TvSearchScreen(
                 item(key = "empty") {
                     TvEmptyState(
                         title = "No Results",
-                        message = "Nothing matched “$query”. Check the spelling or try other words.",
+                        message = if (searchingAddons) {
+                            stringResource(R.string.search_addons_no_results, query)
+                        } else {
+                            "Nothing matched “$query”. Check the spelling or try other words."
+                        },
                         modifier = Modifier.height(256.dp),
                     )
                 }
-            } else if (filter == SearchFilter.ALL) {
+            } else if (filter == SearchFilter.ALL && !searchingAddons) {
                 groupedResults(deduped, playResult, openBrowse, onSongMenu = { menuSong = it })
             } else {
-                filteredResults(deduped, playResult, openBrowse, onSongMenu = { menuSong = it })
-                if (loadingMore) {
+                filteredResults(deduped, if (searchingAddons) playSong else playResult, openBrowse, onSongMenu = { menuSong = it })
+                if (loadingMore && !searchingAddons) {
                     item(key = "more") {
                         Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
                             TvActivityIndicator()
