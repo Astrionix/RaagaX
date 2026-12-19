@@ -290,64 +290,30 @@ object AppUpdateChecker {
                             _download.value = DownloadState.Idle
                             return@withContext null
                         }
-
-                        val digest = MessageDigest.getInstance("SHA-256")
-                        var readTotal = 0L
-                        downloadClient.newCall(requestBuilder.build()).execute().use { response ->
-                            if (!response.isSuccessful) {
-                                val code = response.code
-                                // Fast-fail to next candidate if API rate limit is reached
-                                if (isApiAsset && (code == 403 || code == 429)) {
-                                    throw IllegalStateException("API rate limit reached (HTTP $code)")
-                                }
-                                throw IllegalStateException("HTTP $code")
-                            }
-
-                            val body = response.body
-                            val total = body.contentLength().takeIf { it > 0 }
-
-                            body.byteStream().use { input ->
-                                target.outputStream().use { output ->
-                                    val buffer = ByteArray(64 * 1024)
-                                    while (true) {
-                                        if (downloadCancelled) {
-                                            _download.value = DownloadState.Idle
-                                            target.delete()
-                                            return@withContext null
-                                        }
-                                        val read = input.read(buffer)
-                                        if (read == -1) break
-                                        output.write(buffer, 0, read)
-                                        digest.update(buffer, 0, read)
-                                        readTotal += read
-                                        total?.let {
-                                            _download.value =
-                                                DownloadState.Downloading((readTotal.toFloat() / it).coerceIn(0f, 1f))
-                                        }
-                                    }
-                                }
-                            }
+                        downloadSuccess = true
+                        break
+                    } catch (e: CancellationException) {
+                        _download.value = DownloadState.Idle
+                        throw e
+                    } catch (e: IOException) {
+                        lastError = e
+                        if (downloadCancelled) {
+                            _download.value = DownloadState.Idle
+                            return@withContext null
                         }
-
-                        if (target.exists() && target.length() > 0L) {
-                            verifiedDigest = digest.digest().joinToString("") { "%02x".format(java.util.Locale.ROOT, it) }
-                            verifiedBytes = readTotal
-                            downloadSuccess = true
-                            break
-                        }
+                        android.util.Log.w("AppUpdateChecker", "Download attempt ${attempt + 1} failed for $url: ${e.message}")
+                        if (++attempt >= maxAttempts) break
+                        delay(RETRY_BASE_DELAY_MS shl (attempt - 1))
                     } catch (e: Exception) {
                         lastError = e
-                        if (downloadCancelled) break
-                        android.util.Log.w("AppUpdateChecker", "Download attempt $attempt failed for $url: ${e.message}")
-                        if (isApiAsset && (e.message?.contains("403") == true || e.message?.contains("429") == true)) {
-                            break
+                        if (downloadCancelled) {
+                            _download.value = DownloadState.Idle
+                            return@withContext null
                         }
-                        if (attempt < maxAttempts) {
-                            delay(1000L * attempt)
-                        }
+                        android.util.Log.w("AppUpdateChecker", "Download attempt ${attempt + 1} failed for $url: ${e.message}")
+                        break
                     }
                 }
-
                 if (downloadSuccess) break
             }
 
