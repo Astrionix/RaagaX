@@ -18,17 +18,17 @@ object EnhancedLrc {
 
     /** Empty when [lrc] carries no word stamps — the caller can then fall back. */
     fun parse(lrc: String): List<LyricLine> {
-        val rows = lrc.lineSequence()
-            .mapNotNull { line -> LINE.matchEntire(line.trim()) }
-            .map { match ->
+        val rows = lrcRows(lrc) { LINE.matches(it.trim()) }
+            .mapNotNull { row ->
+                val match = LINE.matchEntire(row.line.trim()) ?: return@mapNotNull null
                 Row(
                     timeMs = stamp(match.groupValues[1], match.groupValues[2], match.groupValues[3]),
                     words = WORD.findAll(match.groupValues[4]).toList(),
                     plain = match.groupValues[4].trim(),
+                    backgrounds = row.backgrounds,
                 )
             }
             .sortedBy { it.timeMs }
-            .toList()
         // Nothing word-stamped in here: this is an ordinary LRC file and the
         // caller is better served parsing it as one.
         if (rows.none { it.words.isNotEmpty() }) return emptyList()
@@ -36,7 +36,11 @@ object EnhancedLrc {
         return rows.mapIndexedNotNull { index, row ->
             if (row.words.isEmpty()) {
                 val text = decodeEntities(row.plain)
-                return@mapIndexedNotNull if (text.isEmpty()) null else LyricLine(row.timeMs, text)
+                return@mapIndexedNotNull if (text.isEmpty()) {
+                    null
+                } else {
+                    LyricLine(row.timeMs, text).withBackgroundRows(row.backgrounds)
+                }
             }
             // A word runs until the next one starts; the last runs until the
             // next line does. Without a next line — the closing word of the
