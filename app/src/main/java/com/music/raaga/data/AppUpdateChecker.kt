@@ -334,18 +334,116 @@ object AppUpdateChecker {
             }
             _download.value = DownloadState.Ready(target)
             target
-        }.onFailure { error ->
+        } catch (e: CancellationException) {
+            _download.value = DownloadState.Idle
+            throw e
+        } catch (e: Exception) {
             _download.value = if (downloadCancelled) {
                 DownloadState.Idle
             } else {
-                DownloadState.Failed(error.message ?: "Download failed")
+                DownloadState.Failed(e.message ?: "Download failed")
             }
-        }.getOrNull()
+            null
+        }
     }
 
-    /** Stops an in-flight download; the next read loop sees this and bails. */
+    private fun isTransient(code: Int) =
+        code == 408 || code == 425 || code == 429 || code >= 500
+
+    internal fun transfer(
+        client: okhttp3.OkHttpClient,
+        url: String,
+        isApiAsset: Boolean,
+        partial: File,
+    ): Boolean {
+        val have = partial.length()
+        val requestBuilder = Request.Builder()
+            .url(url)
+            .header("User-Agent", "RaagaX-Android")
+            .header("Accept-Encoding", "identity")
+        if (isApiAsset) requestBuilder.header("Accept", "application/octet-stream")
+        if (have > 0) requestBuilder.header("Range", "bytes=$have-")
+
+        val call = client.newCall(requestBuilder.build())
+        activeCall = call
+        try {
+            if (downloadCancelled) return false
+            call.execute().use { response ->
+                if (response.code == 416) {
+                    val size = response.header("Content-Range")?.substringAfter("/")?.toLongOrNull()
+                    if (size == have) return true
+                    partial.delete()
+                    throw IOException("Download restarted")
+                }
+                if (isApiAsset && (response.code == 403 || response.code == 429)) {
+                    throw IllegalStateException("API rate limit reached (HTTP ${response.code})")
+                }
+                if (isTransient(response.code)) throw IOException("Download failed: HTTP ${response.code}")
+                check(response.isSuccessful) { "Download failed: HTTP ${response.code}" }
+                val body = response.body
+
+                val resumed = response.code == 206 && have > 0
+                if (resumed) {
+                    val start = response.header("Content-Range")
+                        ?.removePrefix("bytes ")?.substringBefore("-")?.toLongOrNull()
+                    if (start != have) {
+                        partial.delete()
+                        throw IOException("Server resumed from the wrong place")
+                    }
+                }
+                val offset = if (resumed) have else 0L
+                val remaining = body.contentLength().takeIf { it > 0 }
+                val total = remaining?.let { it + offset }
+
+                var written = offset
+                body.byteStream().use { input ->
+                    FileOutputStream(partial, resumed).use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            if (downloadCancelled) return false
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            output.write(buffer, 0, read)
+                            written += read
+                            total?.let {
+                                _download.value =
+                                    DownloadState.Downloading((written.toFloat() / it).coerceIn(0f, 1f))
+                            }
+                        }
+                    }
+                }
+                if (total != null && written != total) throw IOException("Connection closed early")
+            }
+        } finally {
+            activeCall = null
+        }
+        return true
+    }
+
+    internal fun verifyDownload(expectedSize: Long?, expectedSha256: String?, file: File): String? {
+        if (expectedSize != null && file.length() != expectedSize) {
+            return "Downloaded APK size does not match the release"
+        }
+        if (expectedSha256 != null) {
+            val digest = MessageDigest.getInstance("SHA-256")
+            file.inputStream().use { input ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read == -1) break
+                    digest.update(buffer, 0, read)
+                }
+            }
+            val actual = digest.digest().joinToString("") { "%02x".format(java.util.Locale.ROOT, it) }
+            if (!expectedSha256.equals(actual, ignoreCase = true)) return "Downloaded APK failed its SHA-256 check"
+        }
+        return null
+    }
+
     fun cancelDownload() {
         downloadCancelled = true
+        activeCall?.cancel()
+        downloadJob?.cancel()
     }
 
     /** Back to square one after a failure, so the dialog offers Download again. */
