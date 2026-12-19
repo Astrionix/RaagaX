@@ -53,20 +53,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.music.raaga.data.connect.ConnectDevice
 import com.music.raaga.data.connect.ConnectDeviceType
+import com.music.raaga.data.connect.OutgoingPairingStatus
 
 private val ConnectGreen = Color(0xFF1DB954)
 private val RowShape = RoundedCornerShape(12.dp)
 
-/**
- * Desktop modal dialog for Raaga Connect & device management.
- */
 @Composable
 internal fun DesktopConnectDialog(onDismiss: () -> Unit) {
     DesktopDialogPanel(onDismiss = onDismiss, maxWidth = 480) {
@@ -81,10 +77,6 @@ internal fun DesktopConnectDialog(onDismiss: () -> Unit) {
     }
 }
 
-/**
- * Side panel column for Raaga Connect, displayed beside the page just like
- * the Queue and Lyrics side panels.
- */
 @Composable
 internal fun ConnectSidePanel(modifier: Modifier = Modifier) {
     ConnectDeviceContent(
