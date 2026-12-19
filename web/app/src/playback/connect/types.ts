@@ -81,24 +81,106 @@ export interface StateMessage {
   rate: number;
 }
 
+export interface QueueMessage {
+  t: 'queue';
+  tracks: ConnectTrack[];
+  index: number;
+}
+
+export interface LoadMessage {
+  t: 'load';
+  tracks: ConnectTrack[];
+  index: number;
+  positionMs: number;
+  playing: boolean;
+  repeat?: ConnectRepeatMode;
+  shuffle?: boolean;
+}
+
+export interface ControlMessage {
+  t: 'control';
+  action:
+    | 'play'
+    | 'pause'
+    | 'stop'
+    | 'seek'
+    | 'next'
+    | 'previous'
+    | 'jump'
+    | 'volume'
+    | 'repeat'
+    | 'shuffle'
+    | 'autoplay';
+  positionMs?: number;
+  id?: string;
+  index?: number;
+  volume?: number;
+  repeat?: ConnectRepeatMode;
+  shuffle?: boolean;
+  autoplay?: boolean;
+}
+
+export interface ReleaseMessage {
+  t: 'release';
+  stop?: boolean;
+}
+
+export interface DeviceInfoMessage {
+  t: 'device';
+  name: string;
+}
+
+export interface AddonsRequestMessage {
+  t: 'addonsRequest';
+}
+
+export interface AddonsMessage {
+  t: 'addons';
+  addons: ConnectAddon[];
+}
+
+export interface FavoriteMessage {
+  t: 'favorite';
+  id: string;
+  liked: boolean;
+}
+
+export type ConnectMessage =
+  | HelloMessage
+  | PairOfferMessage
+  | ReadyMessage
+  | ConnectErrorMessage
+  | PingMessage
+  | PongMessage
+  | StateMessage
+  | QueueMessage
+  | LoadMessage
+  | ControlMessage
+  | ReleaseMessage
+  | DeviceInfoMessage
+  | AddonsRequestMessage
+  | AddonsMessage
+  | FavoriteMessage;
+
 export interface PairedDevice {
   id: string;
   name: string;
-  type: ConnectDeviceType;
+  platform: string;
+  form: string;
+  /** Base64-encoded 32-byte pairing key from ECDH + HKDF. */
+  key: string;
   pairedAt: number;
+  host: string;
+  port: number;
 }
 
-export interface ConnectPairRequest {
-  code: string;
-  fromDevice: ConnectDevice;
-  timestamp: number;
-}
+export type PairingStatus = 'idle' | 'connecting' | 'waiting' | 'paired' | 'declined' | 'failed';
 
-export interface ConnectPairResponse {
-  code: string;
-  success: boolean;
-  targetDeviceId: string;
-  syncKey?: string | null;
-  device?: ConnectDevice | null;
+export interface OutgoingPairingState {
+  status: PairingStatus;
+  host: string;
+  port: number;
+  name?: string;
+  code?: string;
+  message?: string;
 }
-
