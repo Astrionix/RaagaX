@@ -127,36 +127,41 @@ object DesktopConnect {
                         // Hook kept lightweight; DesktopApp owns repeat UI state.
                         ConnectRepeat.toMode(cmd.repeat)
                     }
-                    "NEXT" -> onNext?.invoke()
-                    "PREV" -> onPrevious?.invoke()
-                    "SEEK" -> cmd.positionMs?.let { engine.seekTo(it) }
-                    "VOLUME" -> cmd.volume?.let { engine.setVolume(it) }
+                    "jump" -> {
+                        val songs = liveQueueProvider?.invoke().orEmpty()
+                        val idx = songs.indexOfFirst { it.videoId == cmd.id }
+                        if (idx >= 0) {
+                            onPlaySongsWithQueue?.invoke(songs, idx, 0L, true)
+                                ?: onPlaySong?.invoke(songs[idx], 0L, true)
+                        }
+                    }
                 }
             }
         },
-        onTransferBackRequested = { track, positionMs, isPlaying ->
-            if (track != null) {
-                scope.launch {
-                    val song = Song(
-                        videoId = track.videoId,
-                        title = track.title,
-                        artist = track.artist,
-                        thumbnailUrl = track.thumbnailUrl,
-                        durationText = track.durationText,
-                        albumName = track.albumName,
-                    )
-                    onPlaySong?.invoke(song, positionMs, isPlaying)
-                }
-            }
-        },
-        onLocalPlaybackHandoffCompleted = {
+        onReleaseReceived = {
             scope.launch {
                 controlledByDeviceName.value = null
                 playbackEngine?.pause()
             }
         },
-        accountIdProvider = {
-            DesktopAccounts.active()?.accountId ?: DesktopAccounts.activeAccountId()
+        onLocalPauseRequested = {
+            scope.launch {
+                controlledByDeviceName.value = null
+                playbackEngine?.pause()
+            }
+        },
+        onResumeLocalRequested = { track, positionMs, playing ->
+            if (track != null) {
+                scope.launch {
+                    onPlaySong?.invoke(track.toSong(), positionMs, playing)
+                }
+            }
+        },
+        onToast = { msg -> DesktopPlayerHost.showMessage(msg) },
+        onInstallAddon = { addon: ConnectAddon ->
+            DesktopPlayerHost.showMessage(
+                if (addon.kind == "module") "${addon.name} only runs on Android" else "Addon URL received: ${addon.name}",
+            )
         },
     )
 
@@ -167,35 +172,30 @@ object DesktopConnect {
     fun start() {
         manager.start()
     }
-
-    private fun getHostDeviceName(): String {
-        RaagaPairingStore.getCustomDeviceName()?.let { return it }
-        val osName = System.getProperty("os.name", "")
-        val isMac = osName.contains("Mac", ignoreCase = true)
-        val isWindows = osName.contains("Windows", ignoreCase = true)
-        val defaultFallback = when {
-            isMac -> "MacBook"
-            isWindows -> "Windows PC"
-            else -> "PC"
-        }
-        return try {
-            if (isMac) {
-                val proc = ProcessBuilder("scutil", "--get", "ComputerName").start()
-                val name = proc.inputStream.bufferedReader().readLine()?.trim()
-                if (!name.isNullOrBlank()) return name
-            }
-            val hostname = java.net.InetAddress.getLocalHost().hostName
-                .substringBefore(".local")
-                .substringBefore(".")
-                .replace("-", " ")
-                .trim()
-            if (hostname.isNotBlank() && !hostname.equals("localhost", ignoreCase = true)) {
-                hostname
-            } else {
-                defaultFallback
-            }
-        } catch (_: Exception) {
-            defaultFallback
-        }
-    }
 }
+
+internal fun Song.toConnect(): ConnectTrack = ConnectTrack(
+    id = videoId,
+    title = title,
+    artist = artist,
+    artistId = artistId,
+    album = albumName,
+    albumId = albumId,
+    durationMs = parseConnectDurationMs(durationText),
+    thumbnail = thumbnailUrl,
+    explicit = isExplicit == true,
+    video = isVideo,
+)
+
+internal fun ConnectTrack.toSong(): Song = Song(
+    videoId = id,
+    title = title,
+    artist = artist,
+    thumbnailUrl = thumbnail,
+    durationText = durationMs?.let(::formatConnectDuration),
+    artistId = artistId,
+    albumId = albumId,
+    albumName = album,
+    isVideo = video,
+    isExplicit = explicit,
+)
