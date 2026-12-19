@@ -252,39 +252,30 @@ object AppUpdateChecker {
         downloadCancelled = false
         _download.value = DownloadState.Downloading(0f)
 
-        runCatching {
-            val dir = File(context.cacheDir, CACHE_SUBDIR).apply { mkdirs() }
-            // Drop anything left over from an earlier attempt.
-            dir.listFiles()?.forEach { it.delete() }
-            val target = File(dir, "raaga-${info.version}.apk")
+        val dir = File(context.cacheDir, CACHE_SUBDIR).apply { mkdirs() }
+        val target = File(dir, "raaga-${info.version}.apk")
+        val partial = File(dir, target.name + PARTIAL_SUFFIX)
+        dir.listFiles()?.forEach { if (it != partial) it.delete() }
 
-            // Candidate download URLs in priority order:
-            // 1. GitHub API asset endpoint (info.apiUrl) with Accept: application/octet-stream
-            //    Directly receives 302 Found to release-assets.githubusercontent.com (Azure Blob / CDN),
-            //    completely bypassing edge proxy timeouts (HTTP 504) on github.com.
-            // 2. Direct browser download URL (info.apkUrl).
-            val candidates = buildList {
-                if (!info.apiUrl.isNullOrBlank()) {
-                    add(info.apiUrl to true)
-                }
-                if (!info.apkUrl.isNullOrBlank() && info.apkUrl != info.apiUrl) {
-                    add(info.apkUrl to false)
-                }
-            }
+        val candidates = buildList {
+            if (!info.apiUrl.isNullOrBlank()) add(info.apiUrl to true)
+            if (!info.apkUrl.isNullOrBlank() && info.apkUrl != info.apiUrl) add(info.apkUrl to false)
+        }
+        if (candidates.isEmpty()) {
+            _download.value = DownloadState.Failed("No download URL available for update")
+            return@withContext null
+        }
 
-            check(candidates.isNotEmpty()) { "No download URL available for update" }
+        val downloadClient = Http.client.newBuilder()
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .connectTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
 
-            val downloadClient = Http.client.newBuilder()
-                .followRedirects(true)
-                .followSslRedirects(true)
-                .connectTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
-                .readTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
-                .build()
-
+        try {
             var lastError: Throwable? = null
             var downloadSuccess = false
-            var verifiedDigest: String? = null
-            var verifiedBytes = 0L
 
             for ((url, isApiAsset) in candidates) {
                 if (downloadCancelled) break
