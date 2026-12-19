@@ -450,27 +450,22 @@ internal fun ConnectDeviceContent(
                             tint = if (isOnline) ConnectGreen else DesktopSecondary,
                             modifier = Modifier.size(22.dp),
                         )
-
                         Spacer(Modifier.width(12.dp))
-
                         Column(Modifier.weight(1f)) {
                             Text(
-                                text = paired.name,
+                                text = device.name,
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = if (isOnline) Color.White else Color.White.copy(alpha = 0.6f),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            val statusText = when {
-                                isConnecting -> "Connecting to ${paired.name}..."
-                                isCurrentlyActive -> "Playing remotely"
-                                isOnline && onlineDev?.isCloud == true -> "Online via Cloud (Click to play)"
-                                isOnline -> "Online on Local Wi-Fi (Click to play)"
-                                else -> "Offline"
-                            }
                             Text(
-                                text = statusText,
+                                text = when {
+                                    isCurrent -> "Playing on ${device.name}"
+                                    isOnline -> "Connected on LAN • Click to transfer"
+                                    else -> "Away / not on this network"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (isConnecting || isCurrentlyActive || isOnline) ConnectGreen else DesktopSecondary,
                             )
