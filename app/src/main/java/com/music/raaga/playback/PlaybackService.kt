@@ -7619,6 +7619,12 @@ class PlaybackService : MediaLibraryService() {
             }
         }
 
+        private val REMOTE_VOLUME_COMMANDS = intArrayOf(
+            Player.COMMAND_GET_DEVICE_VOLUME,
+            Player.COMMAND_SET_DEVICE_VOLUME_WITH_FLAGS,
+            Player.COMMAND_ADJUST_DEVICE_VOLUME_WITH_FLAGS,
+        )
+
         /**
          * Whether this device is a listener in a party its host has taken
          * control of — see [ListenTogether.State.controlsLocked].
@@ -7658,10 +7664,6 @@ class PlaybackService : MediaLibraryService() {
         }
 
         override fun pause() {
-            if (com.music.raaga.data.connect.AndroidConnect.isHandoffPausing) {
-                super.pause()
-                return
-            }
             if (castPlayback.active) {
                 castPlayback.pause()
                 return
@@ -7855,12 +7857,12 @@ class PlaybackService : MediaLibraryService() {
                 val rTrack = com.music.raaga.data.connect.AndroidConnect.manager.remoteStatus.value?.track
                 if (rTrack != null) {
                     val remoteName = remote.name.ifBlank { "Connected Device" }
-                    val artUri = rTrack.thumbnailUrl?.artworkAt(NOTIFICATION_ART_PX)?.let(Uri::parse)
-                        ?: rTrack.thumbnailUrl?.let(Uri::parse)
+                    val artUri = rTrack.thumbnail?.artworkAt(NOTIFICATION_ART_PX)?.let(Uri::parse)
+                        ?: rTrack.thumbnail?.let(Uri::parse)
                     return MediaMetadata.Builder()
                         .setTitle(rTrack.title)
                         .setArtist(rTrack.artist)
-                        .setAlbumTitle(rTrack.albumName)
+                        .setAlbumTitle(rTrack.album)
                         .setSubtitle("Playing on $remoteName")
                         .setArtworkUri(artUri)
                         .build()
