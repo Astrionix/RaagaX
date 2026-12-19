@@ -101,117 +101,31 @@ object DesktopConnect {
         },
         onLoadReceived = { fromName, load ->
             scope.launch {
-                controlledByDeviceName.value = transfer.sourceDeviceName.ifBlank { "Mobile Phone" }
-                transfer.volume?.let { playbackEngine?.setVolume(it) }
-                val song = Song(
-                    videoId = transfer.track.videoId,
-                    title = transfer.track.title,
-                    artist = transfer.track.artist,
-                    thumbnailUrl = transfer.track.thumbnailUrl,
-                    durationText = transfer.track.durationText,
-                    albumName = transfer.track.albumName,
-                )
-                val songs = if (transfer.queue.isNotEmpty()) {
-                    transfer.queue.map { t ->
-                        Song(
-                            videoId = t.videoId,
-                            title = t.title,
-                            artist = t.artist,
-                            thumbnailUrl = t.thumbnailUrl,
-                            durationText = t.durationText,
-                            albumName = t.albumName,
-                        )
-                    }
+                controlledByDeviceName.value = fromName
+                val songs = load.tracks.map { it.toSong() }
+                if (songs.isEmpty()) return@launch
+                val idx = load.index.coerceIn(songs.indices)
+                val queueCb = onPlaySongsWithQueue
+                if (queueCb != null) {
+                    queueCb(songs, idx, load.positionMs, load.playing)
                 } else {
-                    listOf(song)
-                }
-                val startIdx = if (transfer.queue.isNotEmpty()) {
-                    val foundIdx = transfer.queue.indexOfFirst { it.videoId == transfer.track.videoId }
-                    if (foundIdx >= 0) foundIdx else transfer.queueIndex.coerceIn(songs.indices)
-                } else 0
-
-                if (onPlaySongsWithQueue != null) {
-                    onPlaySongsWithQueue?.invoke(songs, startIdx, transfer.positionMs, transfer.isPlaying)
-                } else {
-                    onPlaySong?.invoke(song, transfer.positionMs, transfer.isPlaying)
+                    onPlaySong?.invoke(songs[idx], load.positionMs, load.playing)
                 }
             }
         },
-        onHandoffPrepareRequested = { packet ->
-            val song = packet.track?.let { t ->
-                Song(
-                    videoId = t.videoId,
-                    title = t.title,
-                    artist = t.artist,
-                    thumbnailUrl = t.thumbnailUrl,
-                    durationText = t.durationText,
-                    albumName = t.albumName,
-                )
-            } ?: return@RaagaConnectManager packet.copy(phase = HandoffPhase.ABORT, errorMessage = "No track in packet")
-
-            val songs = if (packet.queue.isNotEmpty()) {
-                packet.queue.map { t ->
-                    Song(
-                        videoId = t.videoId,
-                        title = t.title,
-                        artist = t.artist,
-                        thumbnailUrl = t.thumbnailUrl,
-                        durationText = t.durationText,
-                        albumName = t.albumName,
-                    )
-                }
-            } else listOf(song)
-
-            val startIdx = if (packet.queue.isNotEmpty()) {
-                val foundIdx = packet.queue.indexOfFirst { it.videoId == song.videoId }
-                if (foundIdx >= 0) foundIdx else packet.queueIndex.coerceIn(songs.indices)
-            } else 0
-
-            withContext(Dispatchers.Main) {
-                controlledByDeviceName.value = packet.sourceDeviceName.ifBlank { "Mobile Phone" }
-                packet.volume?.let { playbackEngine?.setVolume(it) }
-
-                // Pre-load track without starting audio
-                if (onPlaySongsWithQueue != null) {
-                    onPlaySongsWithQueue?.invoke(songs, startIdx, packet.positionMs, false)
-                } else {
-                    onPlaySong?.invoke(song, packet.positionMs, false)
-                }
-            }
-            delay(400)
-            packet.copy(phase = HandoffPhase.READY, bufferReadyDurationMs = 1500L)
-        },
-        onHandoffCommitRequested = { packet ->
-            val scheduledAt = packet.scheduledStartEpochMs
-            if (scheduledAt != null) {
-                val waitMs = (scheduledAt - MonotonicClock.nowMs()).coerceAtLeast(0L)
-                if (waitMs > 0L) {
-                    delay(waitMs)
-                }
-            }
-            withContext(Dispatchers.Main) {
-                if (packet.isPlaying) {
-                    playbackEngine?.play()
-                } else {
-                    playbackEngine?.pause()
-                }
-            }
-            packet.copy(phase = HandoffPhase.CONFIRMED)
-        },
-        onHandoffAbortRequested = {
-            scope.launch {
-                playbackEngine?.pause()
-                controlledByDeviceName.value = null
-            }
-        },
-        onRemoteControlCommand = { cmd ->
+        onControlReceived = { cmd ->
             scope.launch {
                 val engine = playbackEngine ?: return@launch
                 when (cmd.action) {
-                    "PLAY" -> engine.play()
-                    "PAUSE" -> engine.pause()
-                    "TOGGLE" -> {
-                        if (engine.state.value.isPlaying) engine.pause() else engine.play()
+                    "play" -> engine.play()
+                    "pause", "stop" -> engine.pause()
+                    "seek" -> cmd.positionMs?.let { engine.seekTo(it) }
+                    "next" -> onNext?.invoke()
+                    "previous" -> onPrevious?.invoke()
+                    "volume" -> cmd.volume?.let { engine.setVolume(it) }
+                    "repeat" -> {
+                        // Hook kept lightweight; DesktopApp owns repeat UI state.
+                        ConnectRepeat.toMode(cmd.repeat)
                     }
                     "NEXT" -> onNext?.invoke()
                     "PREV" -> onPrevious?.invoke()
