@@ -1,0 +1,1190 @@
+package com.music.raaga.data.connect
+
+import android.content.Context
+import android.media.AudioManager
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.util.Base64
+import android.util.Log
+import android.widget.Toast
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import com.music.raaga.BuildConfig
+import com.music.raaga.data.LikeState
+import com.music.raaga.data.lyrics.LyricAlignment
+import com.music.raaga.data.lyrics.LyricLine
+import com.music.raaga.data.lyrics.LyricsRepository
+import com.music.raaga.data.lyrics.LyricsSource
+import com.music.raaga.data.model.LikeStatus
+import com.music.raaga.data.model.Song
+import com.music.raaga.data.settings.AppSettings
+import com.music.raaga.data.sources.SourceKind
+import com.music.raaga.data.sources.SourceRegistry
+import com.music.raaga.playback.QueueShuffle
+import com.music.raaga.playback.cast.CastController
+import com.music.raaga.playback.playSongs
+import com.music.raaga.playback.toMediaItem
+import com.music.raaga.playback.toSong
+import com.music.raaga.playback.toggleAutoplay
+import com.music.raaga.playback.toggleShuffle
+import com.music.raaga.wear.WearBridge
+import io.ktor.server.application.install
+import io.ktor.server.cio.CIO
+import io.ktor.server.engine.EmbeddedServer
+import io.ktor.server.engine.embeddedServer
+import io.ktor.server.routing.routing
+import io.ktor.server.websocket.DefaultWebSocketServerSession
+import io.ktor.server.websocket.WebSockets
+import io.ktor.server.websocket.pingPeriod
+import io.ktor.server.websocket.timeout
+import io.ktor.server.websocket.webSocket
+import io.ktor.websocket.CloseReason
+import io.ktor.websocket.Frame
+import io.ktor.websocket.close
+import io.ktor.websocket.readBytes
+import io.ktor.websocket.readText
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.net.URI
+import java.security.interfaces.ECPublicKey
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
+import kotlin.time.Duration.Companion.seconds
+
+/**
+ * Raaga Connect on Android (LAN-only encrypted WebSocket, BitChord Connect architecture).
+ *
+ * The phone listens on [ConnectProtocol.DEFAULT_PORT] (`47231`, falling back to ephemeral)
+ * at [ConnectProtocol.PATH] (`/connect`) and advertises `_raaga._tcp` over NSD/mDNS.
+ * Desktop and Web clients dial in so desktop firewalls never block inbound traffic on
+ * hotspots or USB tethering.
+ */
+object LanConnect {
+    private const val TAG = "RaagaConnect"
+    private const val PUBLISH_TICK_MS = 250L
+    private const val DRIFT_MS = 250L
+    private const val SEEK_GRACE_MS = 1_500L
+    private const val SETTINGS_GRACE_MS = 3_000L
+
+    private val _peers = MutableStateFlow<List<ConnectPeer>>(emptyList())
+    val peers: StateFlow<List<ConnectPeer>> = _peers.asStateFlow()
+
+    private val _paired = MutableStateFlow<List<PairedDevice>>(emptyList())
+    val paired: StateFlow<List<PairedDevice>> = _paired.asStateFlow()
+
+    private val _pairing = MutableStateFlow<PairingRequest?>(null)
+    val pairing: StateFlow<PairingRequest?> = _pairing.asStateFlow()
+
+    private val _enabled = MutableStateFlow(false)
+    val enabled: StateFlow<Boolean> = _enabled.asStateFlow()
+
+    private val _name = MutableStateFlow("")
+    val name: StateFlow<String> = _name.asStateFlow()
+
+    private val _speakerPeer = MutableStateFlow<String?>(null)
+    val speakerPeer: StateFlow<String?> = _speakerPeer.asStateFlow()
+
+    private val _speakerVolume = MutableStateFlow<Float?>(null)
+    val speakerVolume: StateFlow<Float?> = _speakerVolume.asStateFlow()
+
+    /** The PC currently acting as the active speaker while this phone is its remote. */
+    private val _activeRemoteDevice = MutableStateFlow<ConnectPeer?>(null)
+    val activeRemoteDevice: StateFlow<ConnectPeer?> = _activeRemoteDevice.asStateFlow()
+
+    /** Latest [State] reported by [activeRemoteDevice]. */
+    private val _remoteStatus = MutableStateFlow<State?>(null)
+    val remoteStatus: StateFlow<State?> = _remoteStatus.asStateFlow()
+
+    @Volatile
+    var remoteStatusAtMs: Long = 0L
+        private set
+
+    private lateinit var app: Context
+    private var store: ConnectStore? = null
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val main = Handler(Looper.getMainLooper())
+
+    private var server: EmbeddedServer<*, *>? = null
+    private var port = 0
+    private var nsdListener: NsdManager.RegistrationListener? = null
+    private val sessions = ConcurrentHashMap<String, Session>()
+    private var pairingDecision: CompletableDeferred<Boolean>? = null
+
+    @Volatile
+    private var controllerRef: MediaController? = null
+    private var publisher: Job? = null
+    private var autoplayWatch: Job? = null
+    private var lastSent: State? = null
+    private var lastSentAt = 0L
+    private var lastQueueIds: List<String>? = null
+    private var windowStart = 0
+    private var publishQueued = false
+
+    // ---- Remote speaker (PcSpeaker) state ---------------------------------------
+    private var speakerWantsPlay = false
+    private var speakerLoading = false
+    private var requestedPositionMs = 0L
+    private var requestedAt = 0L
+    private var sentWindowIds: List<String> = emptyList()
+    private var localRepeatAt = 0L
+    private var shuffleMismatchSince = 0L
+    private var peerQueue: Queue? = null
+
+    fun init(context: Context) {
+        if (::app.isInitialized) return
+        app = context.applicationContext
+        store = ConnectStore.open(app)
+        val s = store
+        if (s == null) {
+            Log.w(TAG, "No secure storage for pairing keys; Raaga Connect stays disabled")
+            return
+        }
+        _name.value = s.customName ?: ConnectStore.systemName(app)
+        _paired.value = s.paired()
+        if (s.enabled && AppSettings.raagaConnectAutoDiscovery.value) {
+            start()
+        }
+    }
+
+    fun attachController(controller: MediaController?) {
+        val old = controllerRef
+        if (old === controller) return
+        old?.removeListener(playerEvents)
+        controllerRef = controller
+        controller?.addListener(playerEvents)
+        if (controller != null && sessions.isNotEmpty()) {
+            startPublishing()
+            publishSoon()
+        }
+    }
+
+    fun startIfEnabled() {
+        val s = store ?: return
+        if (s.enabled && AppSettings.raagaConnectAutoDiscovery.value) {
+            start()
+        }
+    }
+
+    // ---- Settings ---------------------------------------------------------------
+
+    fun setEnabled(on: Boolean) {
+        val s = store ?: return
+        s.enabled = on
+        AppSettings.setRaagaConnectAutoDiscovery(on)
+        if (on) start() else stop()
+    }
+
+    fun rename(newName: String?) {
+        val s = store ?: return
+        s.customName = newName
+        _name.value = s.customName ?: ConnectStore.systemName(app)
+        sessions.values.forEach { it.send(DeviceInfo(_name.value)) }
+        if (_enabled.value) {
+            unregisterNsd()
+            registerNsd()
+        }
+    }
+
+    fun forget(id: String) {
+        val s = store ?: return
+        s.forget(id)
+        _paired.value = s.paired()
+        sessions[id]?.close("forgotten")
+    }
+
+    fun acceptPairing() = pairingDecision?.complete(true)
+
+    fun declinePairing() = pairingDecision?.complete(false)
+
+    // ---- Switching speaker ownership (Phone -> PC) ------------------------------
+
+    fun selectPeer(id: String) {
+        main.post {
+            val peer = _peers.value.firstOrNull { it.id == id } ?: return@post
+            if (_speakerPeer.value == id) return@post
+            val c = controllerRef ?: return@post
+            val currentItem = c.currentMediaItem
+            if (currentItem == null) {
+                // Nothing playing locally: attach as remote viewer immediately.
+                _speakerPeer.value = id
+                _activeRemoteDevice.value = peer
+                _remoteStatus.value = peer.state
+                remoteStatusAtMs = peer.stateAt
+                _speakerVolume.value = peer.state?.volume
+                speakerWantsPlay = peer.state?.playing == true
+                return@post
+            }
+            if (!isPortableTrackId(currentItem.mediaId)) {
+                toast("Can't play this local or addon-only track on ${peer.name}")
+                return@post
+            }
+            if (CastController.state.value.casting) CastController.disconnect(resumeHere = false)
+            if (WearBridge.watchOutput.value.active) WearBridge.leaveWatchOutput()
+            if (_speakerPeer.value != null) leavePeer(resumeHere = false)
+
+            val wasPlaying = c.playWhenReady && c.playbackState != Player.STATE_ENDED
+            val position = c.currentPosition.coerceAtLeast(0L)
+            c.pause()
+            c.stop()
+
+            _speakerPeer.value = id
+            _activeRemoteDevice.value = peer
+            _remoteStatus.value = null
+            remoteStatusAtMs = SystemClock.elapsedRealtime()
+            sendLoadFromController(id, c, position, wasPlaying)
+        }
+    }
+
+    fun leavePeer(resumeHere: Boolean = true) {
+        main.post {
+            val peerId = _speakerPeer.value ?: return@post
+            val lastState = _remoteStatus.value
+            val wasPlaying = speakerWantsPlay
+            val position = remotePositionNow()
+            sessions[peerId]?.send(Release(stop = true))
+            clearSpeakerState()
+            controllerRef?.let { c ->
+                val idx = lastState?.track?.id?.let { indexOfMediaId(c, it) }
+                if (idx != null) c.seekTo(idx, position) else c.seekTo(position)
+                if (c.playbackState == Player.STATE_IDLE && c.mediaItemCount > 0) c.prepare()
+                if (resumeHere && wasPlaying) c.play()
+            }
+        }
+    }
+
+    fun remotePositionNow(): Long {
+        val s = _remoteStatus.value ?: return requestedPositionMs
+        if (speakerLoading || SystemClock.elapsedRealtime() - requestedAt < SEEK_GRACE_MS) return requestedPositionMs
+        if (!s.playing || s.buffering) return s.positionMs
+        val ran = ((SystemClock.elapsedRealtime() - remoteStatusAtMs).coerceAtLeast(0L) * s.rate).toLong()
+        val pos = s.positionMs + ran
+        return if (s.durationMs > 0L) pos.coerceAtMost(s.durationMs) else pos
+    }
+
+    // ---- Remote controls (Phone driving PC) -------------------------------------
+
+    fun sendPlay() {
+        speakerWantsPlay = true
+        sendControlToSpeaker(Control("play"))
+        optimisticState { it.copy(playing = true) }
+    }
+
+    fun sendPause() {
+        speakerWantsPlay = false
+        sendControlToSpeaker(Control("pause"))
+        optimisticState { it.copy(playing = false) }
+    }
+
+    fun sendToggle() {
+        val playing = _remoteStatus.value?.playing ?: speakerWantsPlay
+        if (playing) sendPause() else sendPlay()
+    }
+
+    fun sendNext() = sendControlToSpeaker(Control("next"))
+
+    fun sendPrevious() = sendControlToSpeaker(Control("previous"))
+
+    fun sendSeek(positionMs: Long) {
+        val target = positionMs.coerceAtLeast(0L)
+        requestedPositionMs = target
+        requestedAt = SystemClock.elapsedRealtime()
+        sendControlToSpeaker(Control("seek", positionMs = target))
+        optimisticState { it.copy(positionMs = target) }
+    }
+
+    fun sendVolume(fraction: Float) {
+        val clamped = fraction.coerceIn(0f, 1f)
+        _speakerVolume.value = clamped
+        sendControlToSpeaker(Control("volume", volume = clamped))
+        optimisticState { it.copy(volume = clamped) }
+    }
+
+    fun sendRepeat(repeatMode: Int) {
+        localRepeatAt = SystemClock.elapsedRealtime()
+        val wire = ConnectRepeat.fromMode(repeatMode)
+        sendControlToSpeaker(Control("repeat", repeat = wire))
+        optimisticState { it.copy(repeat = wire) }
+    }
+
+    fun sendShuffle(on: Boolean) {
+        sendControlToSpeaker(Control("shuffle", shuffle = on))
+        optimisticState { it.copy(shuffle = on) }
+    }
+
+    /** Sends an explicit list of songs directly to the active remote PC. */
+    fun loadSongsOnRemote(songs: List<Song>, startIndex: Int, positionMs: Long = 0L, playing: Boolean = true) {
+        val peerId = _speakerPeer.value ?: return
+        val portableTracks = ArrayList<ConnectTrack>()
+        var mappedIndex = -1
+        songs.forEachIndexed { idx, song ->
+            if (!isPortableTrackId(song.videoId)) return@forEachIndexed
+            if (idx == startIndex) mappedIndex = portableTracks.size
+            portableTracks += song.toConnect()
+        }
+        if (portableTracks.isEmpty()) {
+            toast("No YouTube tracks available to play on PC")
+            return
+        }
+        if (mappedIndex < 0) mappedIndex = 0
+        speakerWantsPlay = playing
+        speakerLoading = true
+        requestedPositionMs = positionMs.coerceAtLeast(0L)
+        requestedAt = SystemClock.elapsedRealtime()
+        sentWindowIds = portableTracks.map { it.id } + "@$mappedIndex"
+        val repeat = controllerRef?.repeatMode ?: ConnectRepeat.OFF
+        val sent = sessions[peerId]?.send(
+            Load(
+                tracks = portableTracks,
+                index = mappedIndex,
+                positionMs = requestedPositionMs,
+                playing = playing,
+                repeat = ConnectRepeat.fromMode(repeat),
+            ),
+        ) != null
+        if (!sent) {
+            clearSpeakerState()
+        }
+    }
+
+    private fun sendControlToSpeaker(control: Control) {
+        val peerId = _speakerPeer.value ?: return
+        val session = sessions[peerId]
+        if (session == null) {
+            clearSpeakerState()
+            return
+        }
+        session.send(control)
+    }
+
+    private fun optimisticState(transform: (State) -> State) {
+        val cur = _remoteStatus.value ?: return
+        _remoteStatus.value = transform(cur)
+        remoteStatusAtMs = SystemClock.elapsedRealtime()
+    }
+
+    private fun clearSpeakerState() {
+        _speakerPeer.value = null
+        _activeRemoteDevice.value = null
+        _remoteStatus.value = null
+        _speakerVolume.value = null
+        speakerWantsPlay = false
+        speakerLoading = false
+        sentWindowIds = emptyList()
+        peerQueue = null
+    }
+
+    // ---- Addon sharing & favorites ----------------------------------------------
+
+    fun announceLike(videoId: String, status: LikeStatus) {
+        if (!isPortableTrackId(videoId)) return
+        val message = Favorite(videoId, status == LikeStatus.LIKE)
+        sessions.values.forEach { it.send(message) }
+    }
+
+    fun requestAddons(peerId: String) {
+        sessions[peerId]?.send(AddonsRequest)
+    }
+
+    fun hasAddon(url: String): Boolean = SourceRegistry.duplicateOf(url) != null
+
+    fun installAddon(addon: ConnectAddon) {
+        if (addon.kind == "module") {
+            toast("${addon.name} only runs on Android")
+            return
+        }
+        scope.launch {
+            if (SourceRegistry.duplicateOf(addon.url) != null) {
+                toast("${addon.name} is already added")
+                return@launch
+            }
+            SourceRegistry.identify(addon.url)
+                .onSuccess { config ->
+                    withContext(Dispatchers.Main) { SourceRegistry.add(config) }
+                    toast("Added ${addon.name}")
+                }
+                .onFailure {
+                    toast("Couldn't add ${addon.name}")
+                }
+        }
+    }
+
+    private fun localAddons(): List<ConnectAddon> =
+        SourceRegistry.configs.value
+            .filter { it.baseUrl.isNotBlank() }
+            .mapNotNull { config ->
+                val kind = when (config.kind) {
+                    SourceKind.ADDON -> "addon"
+                    SourceKind.CUSTOM_MODULE, SourceKind.MODULE -> "module"
+                    else -> return@mapNotNull null
+                }
+                val host = runCatching { URI(config.baseUrl).host }.getOrNull().orEmpty()
+                val label = config.label.ifBlank { host }.ifBlank { config.kind.label }
+                ConnectAddon(url = config.baseUrl, name = label, kind = kind)
+            }
+
+    // ---- Lyrics offload (Phone -> PC) -------------------------------------------
+
+    private suspend fun answerLyrics(from: String, request: LyricsRequest) {
+        if (!isPortableTrackId(request.id)) return
+        val result = runCatching {
+            LyricsRepository.lyrics(
+                videoId = request.id,
+                title = request.title,
+                artist = request.artist,
+                durationMs = request.durationMs,
+                album = request.album,
+                sources = AppSettings.lyricsSources.value,
+                order = AppSettings.lyricsSourceOrder.value,
+                prioritizeSyllableSync = AppSettings.prioritizeSyllableSync.value,
+            )
+        }.getOrNull()
+        val answer = if (result == null || result.lines.isEmpty()) {
+            LyricsAnswer(request.id, found = false)
+        } else {
+            LyricsAnswer(
+                id = request.id,
+                found = true,
+                source = DESKTOP_SOURCE_IDS[result.source],
+                label = result.source.label,
+                lines = result.lines.map { it.toWire() },
+            )
+        }
+        sessions[from]?.send(answer)
+    }
+
+    private val DESKTOP_SOURCE_IDS = mapOf(
+        LyricsSource.LRC_RED to "lrc-red",
+        LyricsSource.BINI_LYRICS to "bini",
+        LyricsSource.BETTER_LYRICS to "better-lyrics",
+        LyricsSource.BETTER_LYRICS_PORTATO to "better-lyrics-portato",
+        LyricsSource.LYRICS_PLUS to "lyrics-plus",
+        LyricsSource.UNISON to "unison",
+        LyricsSource.YOUTUBE_TRANSCRIPT to "youtube-captions",
+        LyricsSource.YOUTUBE_MUSIC to "youtube-music",
+        LyricsSource.KUGOU to "kugou",
+        LyricsSource.LRCLIB to "lrclib",
+        LyricsSource.GENIUS to "genius",
+    )
+
+    private fun LyricLine.toWire(): WireLyricLine = WireLyricLine(
+        timeMs = timeMs,
+        text = text,
+        words = words.map { w -> WireLyricWord(w.startMs, w.endMs, w.text) },
+        sungUntilMs = sungUntilMs,
+        background = background?.toWire(),
+        alignment = if (alignment == LyricAlignment.End) "end" else "start",
+    )
+
+    // ---- Embedded Ktor CIO WebSocket Server -------------------------------------
+
+    private fun start() {
+        if (server != null || !::app.isInitialized) return
+        _enabled.value = true
+        scope.launch {
+            val started = listOf(ConnectProtocol.DEFAULT_PORT, 0).firstNotNullOfOrNull { candidate ->
+                runCatching {
+                    embeddedServer(CIO, port = candidate, host = "0.0.0.0") {
+                        install(WebSockets) {
+                            pingPeriod = 10.seconds
+                            timeout = 25.seconds
+                            maxFrameSize = 2L * 1024 * 1024
+                        }
+                        routing {
+                            webSocket(ConnectProtocol.PATH) {
+                                runCatching { handleConnection(this) }
+                                    .onFailure { err ->
+                                        if (err is CancellationException) throw err
+                                        Log.d(TAG, "Connect session ended: ${err.message}")
+                                    }
+                            }
+                        }
+                    }.also { it.start(wait = false) }
+                }.onFailure { err ->
+                    Log.w(TAG, "Connect port $candidate unavailable: ${err.message}")
+                }.getOrNull()
+            }
+            if (started == null) {
+                _enabled.value = false
+                return@launch
+            }
+            server = started
+            port = started.engine.resolvedConnectors().firstOrNull()?.port ?: ConnectProtocol.DEFAULT_PORT
+            Log.i(TAG, "Raaga Connect listening on port $port")
+            withContext(Dispatchers.Main) { registerNsd() }
+        }
+    }
+
+    private fun stop() {
+        _enabled.value = false
+        unregisterNsd()
+        sessions.values.forEach { it.close("off") }
+        val s = server
+        server = null
+        scope.launch { s?.stop(500, 1500) }
+        main.post { leavePeer(resumeHere = false) }
+    }
+
+    private fun registerNsd() {
+        if (!::app.isInitialized || nsdListener != null || port == 0) return
+        val nsd = app.getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return
+        val info = NsdServiceInfo().apply {
+            serviceName = _name.value.ifBlank { "Raaga" }
+            serviceType = ConnectProtocol.SERVICE_TYPE
+            setPort(this@LanConnect.port)
+            setAttribute("id", store?.deviceId)
+            setAttribute("v", ConnectProtocol.VERSION.toString())
+            setAttribute("platform", "android")
+        }
+        val listener = object : NsdManager.RegistrationListener {
+            override fun onServiceRegistered(serviceInfo: NsdServiceInfo) {
+                Log.i(TAG, "mDNS registered: ${serviceInfo.serviceName}")
+            }
+            override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                Log.w(TAG, "mDNS registration failed: $errorCode")
+                if (nsdListener === this) nsdListener = null
+            }
+            override fun onServiceUnregistered(serviceInfo: NsdServiceInfo) = Unit
+            override fun onUnregistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) = Unit
+        }
+        nsdListener = listener
+        runCatching { nsd.registerService(info, NsdManager.PROTOCOL_DNS_SD, listener) }
+            .onFailure {
+                nsdListener = null
+                Log.w(TAG, "mDNS error: ${it.message}")
+            }
+    }
+
+    private fun unregisterNsd() {
+        if (!::app.isInitialized) return
+        val listener = nsdListener ?: return
+        nsdListener = null
+        val nsd = app.getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return
+        runCatching { nsd.unregisterService(listener) }
+    }
+
+    // ---- Handshake & session loop -----------------------------------------------
+
+    private suspend fun handleConnection(ws: DefaultWebSocketServerSession) {
+        val s = store ?: return ws.close(CloseReason(CloseReason.Codes.CANNOT_ACCEPT, "off"))
+        val helloFrame = ws.incoming.receive() as? Frame.Text
+            ?: return ws.close(CloseReason(CloseReason.Codes.PROTOCOL_ERROR, "hello"))
+        val hello = decode(helloFrame.readText()) as? Hello
+            ?: return ws.close(CloseReason(CloseReason.Codes.PROTOCOL_ERROR, "hello"))
+        if (hello.v != ConnectProtocol.VERSION) {
+            ws.sendText(ConnectError("version", "Raaga ${BuildConfig.VERSION_NAME} speaks Connect v${ConnectProtocol.VERSION}"))
+            return ws.close(CloseReason(CloseReason.Codes.CANNOT_ACCEPT, "version"))
+        }
+
+        val clientNonce = runCatching { Base64.decode(hello.nonce, Base64.NO_WRAP) }.getOrNull()
+            ?: return ws.close(CloseReason(CloseReason.Codes.PROTOCOL_ERROR, "nonce"))
+        val serverNonce = ConnectCrypto.nonce()
+        val knownKey = s.keyOf(hello.id)
+
+        ws.sendText(
+            Hello(
+                id = s.deviceId,
+                name = _name.value,
+                platform = "android",
+                form = form(),
+                app = BuildConfig.VERSION_NAME,
+                nonce = Base64.encodeToString(serverNonce, Base64.NO_WRAP),
+                known = knownKey != null,
+            ),
+        )
+
+        when (val next = ws.incoming.receive()) {
+            is Frame.Binary -> {
+                val key = knownKey ?: run {
+                    ws.sendText(ConnectError("unpaired"))
+                    return ws.close(CloseReason(CloseReason.Codes.CANNOT_ACCEPT, "unpaired"))
+                }
+                val channel = serverChannel(key, clientNonce, serverNonce)
+                val ready = channel.open(next.readBytes())?.let { decode(it.decodeToString()) } as? Ready
+                if (ready == null) {
+                    ws.sendText(ConnectError("unpaired"))
+                    return ws.close(CloseReason(CloseReason.Codes.CANNOT_ACCEPT, "unpaired"))
+                }
+                val session = Session(hello, ws, channel)
+                session.send(Ready(_name.value))
+                session.run(alreadyVerified = true)
+            }
+
+            is Frame.Text -> {
+                val offer = decode(next.readText()) as? PairOffer
+                    ?: return ws.close(CloseReason(CloseReason.Codes.PROTOCOL_ERROR, "pair"))
+                val key = runPairing(ws, s, hello, clientNonce, serverNonce, offer) ?: return
+                val session = Session(hello, ws, serverChannel(key, clientNonce, serverNonce))
+                session.send(Ready(_name.value))
+                session.run(alreadyVerified = false)
+            }
+
+            else -> Unit
+        }
+    }
+
+    private fun serverChannel(
+        key: ByteArray,
+        clientNonce: ByteArray,
+        serverNonce: ByteArray,
+    ): ConnectCrypto.Channel {
+        val (c2s, s2c) = ConnectCrypto.sessionKeys(key, clientNonce, serverNonce)
+        return ConnectCrypto.Channel(sendKey = s2c, receiveKey = c2s)
+    }
+
+    private suspend fun runPairing(
+        ws: DefaultWebSocketServerSession,
+        s: ConnectStore,
+        hello: Hello,
+        clientNonce: ByteArray,
+        serverNonce: ByteArray,
+        offer: PairOffer,
+    ): ByteArray? {
+        if (pairingDecision != null) {
+            ws.sendText(ConnectError("busy"))
+            ws.close(CloseReason(CloseReason.Codes.TRY_AGAIN_LATER, "busy"))
+            return null
+        }
+        val decision = CompletableDeferred<Boolean>()
+        pairingDecision = decision
+        try {
+            val own = ConnectCrypto.generateKeyPair()
+            val ownPub = ConnectCrypto.encodePublic(own.public as ECPublicKey)
+            val clientPub = runCatching { Base64.decode(offer.pub, Base64.NO_WRAP) }.getOrNull()
+                ?: run { ws.close(CloseReason(CloseReason.Codes.PROTOCOL_ERROR, "key")); return null }
+            val peerPub = runCatching { ConnectCrypto.decodePublic(clientPub, own.public as ECPublicKey) }.getOrNull()
+                ?: run { ws.close(CloseReason(CloseReason.Codes.PROTOCOL_ERROR, "key")); return null }
+
+            ws.sendText(PairOffer(Base64.encodeToString(ownPub, Base64.NO_WRAP)))
+            val shared = ConnectCrypto.agree(own, peerPub)
+            val transcript = ConnectCrypto.transcript(hello.id, s.deviceId, clientNonce, serverNonce, clientPub, ownPub)
+            _pairing.value = PairingRequest(
+                name = hello.name,
+                platform = hello.platform,
+                form = hello.form,
+                code = ConnectCrypto.pairingCode(shared, transcript),
+            )
+            val accepted = withTimeoutOrNull(90_000L) { decision.await() } == true
+            if (!accepted) {
+                ws.sendText(ConnectError("declined"))
+                ws.close(CloseReason(CloseReason.Codes.NORMAL, "declined"))
+                return null
+            }
+            val key = ConnectCrypto.pairingKey(shared, transcript)
+            s.remember(
+                PairedDevice(
+                    id = hello.id,
+                    name = hello.name,
+                    platform = hello.platform,
+                    form = hello.form,
+                    key = Base64.encodeToString(key, Base64.NO_WRAP),
+                    pairedAt = System.currentTimeMillis(),
+                ),
+            )
+            _paired.value = s.paired()
+            return key
+        } finally {
+            _pairing.value = null
+            pairingDecision = null
+        }
+    }
+
+    private class Session(
+        val hello: Hello,
+        val ws: DefaultWebSocketServerSession,
+        private val channel: ConnectCrypto.Channel,
+    ) {
+        val id: String get() = hello.id
+        private val outbox = Channel<ConnectMessage>(Channel.UNLIMITED)
+        private var writer: Job? = null
+
+        fun send(message: ConnectMessage) {
+            outbox.trySend(message)
+        }
+
+        fun close(reason: String) {
+            scope.launch { runCatching { ws.close(CloseReason(CloseReason.Codes.NORMAL, reason)) } }
+        }
+
+        suspend fun run(alreadyVerified: Boolean) {
+            writer = scope.launch {
+                for (message in outbox) {
+                    val plain = ConnectProtocol.json.encodeToString(ConnectMessage.serializer(), message).toByteArray(Charsets.UTF_8)
+                    runCatching { ws.send(Frame.Binary(true, channel.seal(plain))) }
+                        .onFailure { return@launch }
+                }
+            }
+            var registered = false
+            if (alreadyVerified) {
+                registered = true
+                sessions.put(id, this)?.takeIf { it !== this }?.close("replaced")
+                onMain { addPeer(hello) }
+            }
+            try {
+                for (frame in ws.incoming) {
+                    if (frame !is Frame.Binary) continue
+                    val plain = channel.open(frame.readBytes()) ?: run {
+                        if (!registered) ws.sendText(ConnectError("unpaired"))
+                        return
+                    }
+                    val message = decode(plain.decodeToString()) ?: continue
+                    if (!registered) {
+                        if (message !is Ready) continue
+                        registered = true
+                        sessions.put(id, this)?.takeIf { it !== this }?.close("replaced")
+                        onMain { addPeer(hello) }
+                        continue
+                    }
+                    onMain { dispatch(id, message) }
+                }
+            } finally {
+                writer?.cancel()
+                outbox.close()
+                if (registered && sessions.remove(id, this)) {
+                    onMain { removePeer(id) }
+                }
+            }
+        }
+    }
+
+    // ---- Incoming dispatch ------------------------------------------------------
+
+    private fun addPeer(hello: Hello) {
+        val displayName = store?.find(hello.id)?.name ?: hello.name
+        val peer = ConnectPeer(
+            id = hello.id,
+            name = displayName,
+            platform = hello.platform,
+            form = hello.form,
+            paired = true,
+            connected = true,
+        )
+        _peers.update { list -> list.filterNot { it.id == hello.id } + peer }
+        sessions[hello.id]?.send(AddonsRequest)
+        startPublishing()
+    }
+
+    private fun removePeer(id: String) {
+        _peers.update { list -> list.filterNot { it.id == id } }
+        if (_speakerPeer.value == id) {
+            clearSpeakerState()
+        }
+        if (_peers.value.isEmpty()) stopPublishing()
+    }
+
+    private fun updatePeer(id: String, change: (ConnectPeer) -> ConnectPeer) {
+        _peers.update { list -> list.map { if (it.id == id) change(it) else it } }
+        if (_activeRemoteDevice.value?.id == id) {
+            _activeRemoteDevice.value = _peers.value.firstOrNull { it.id == id }
+        }
+    }
+
+    private fun dispatch(from: String, message: ConnectMessage) {
+        when (message) {
+            is State -> {
+                val now = SystemClock.elapsedRealtime()
+                updatePeer(from) { it.copy(state = message, stateAt = now) }
+                if (_speakerPeer.value == from) onSpeakerState(message, now)
+            }
+
+            is Queue -> {
+                updatePeer(from) { it.copy(queue = message) }
+                if (_speakerPeer.value == from) onSpeakerQueue(message)
+            }
+
+            is Load -> receiveLoad(from, message)
+            is Control -> receiveControl(message)
+            is Release -> {
+                if (_speakerPeer.value != from) {
+                    controllerRef?.pause()
+                }
+            }
+
+            is DeviceInfo -> {
+                store?.rename(from, message.name)
+                _paired.value = store?.paired().orEmpty()
+                updatePeer(from) { it.copy(name = message.name) }
+            }
+
+            AddonsRequest -> sessions[from]?.send(Addons(localAddons()))
+            is Addons -> updatePeer(from) { it.copy(addons = message.addons) }
+            is ConnectError -> {
+                if (_speakerPeer.value == from && message.code == "unplayable") {
+                    toast("That track can't play on PC")
+                    leavePeer(resumeHere = true)
+                }
+            }
+
+            is Ping -> sessions[from]?.send(Pong(message.at))
+            is LyricsRequest -> scope.launch { answerLyrics(from, message) }
+            is Favorite -> if (isPortableTrackId(message.id)) {
+                LikeState.set(message.id, if (message.liked) LikeStatus.LIKE else LikeStatus.INDIFFERENT)
+            }
+
+            else -> Unit
+        }
+    }
+
+    private fun onSpeakerState(state: State, now: Long) {
+        _remoteStatus.value = state
+        remoteStatusAtMs = now
+        _speakerVolume.value = state.volume
+        requestedAt = 0L
+
+        val id = state.track?.id
+        val sentIdx = sentWindowIds.lastOrNull()?.removePrefix("@")?.toIntOrNull() ?: -1
+        val sentList = sentWindowIds.dropLast(1)
+        if (speakerLoading && id != null && id == sentList.getOrNull(sentIdx)) {
+            speakerLoading = false
+        }
+        if (!speakerLoading) speakerWantsPlay = state.playing
+        if (!state.active && !speakerLoading) speakerWantsPlay = false
+
+        val c = controllerRef
+        val settled = now - localRepeatAt > SETTINGS_GRACE_MS
+        if (!speakerLoading && c != null && settled) {
+            val mode = ConnectRepeat.toMode(state.repeat)
+            if (c.repeatMode != mode) c.repeatMode = mode
+        }
+
+        if (!speakerLoading && state.shuffle != QueueShuffle.enabled.value) {
+            if (shuffleMismatchSince == 0L) {
+                shuffleMismatchSince = now
+            } else if (now - shuffleMismatchSince > SETTINGS_GRACE_MS) {
+                shuffleMismatchSince = 0L
+                sendControlToSpeaker(Control("shuffle", shuffle = QueueShuffle.enabled.value))
+            }
+        } else {
+            shuffleMismatchSince = 0L
+        }
+
+        if (c != null && id != null && !speakerLoading && c.currentMediaItem?.mediaId != id) {
+            val idx = indexOfMediaId(c, id)
+            if (idx != null) {
+                c.seekTo(idx, 0L)
+            } else {
+                adoptPeerQueue(c)
+            }
+        }
+    }
+
+    private fun onSpeakerQueue(queue: Queue) {
+        peerQueue = queue
+        val c = controllerRef ?: return
+        if (speakerLoading || queue.tracks.getOrNull(queue.index) == null) return
+        val current = c.currentMediaItemIndex
+        if (current < 0 || c.getMediaItemAt(current).mediaId != queue.tracks[queue.index].id) return
+        val theirs = queue.tracks.drop(queue.index + 1).map { it.id }
+        val ours = (current + 1 until c.mediaItemCount)
+            .map { c.getMediaItemAt(it).mediaId }
+            .filter(::isPortableTrackId)
+        val overlap = minOf(theirs.size, ours.size)
+        if (theirs.take(overlap) == ours.take(overlap) && (theirs.size <= ours.size || ours.size >= ConnectProtocol.QUEUE_AHEAD)) {
+            return
+        }
+        val items = queue.tracks.drop(queue.index + 1).map { it.toSong().toMediaItem() }
+        c.replaceMediaItems(current + 1, c.mediaItemCount, items)
+        val (tracks, idx) = queueWindow(c)
+        sentWindowIds = tracks.map { it.id } + "@$idx"
+    }
+
+    private fun adoptPeerQueue(c: MediaController) {
+        val queue = peerQueue ?: return
+        if (queue.tracks.isEmpty()) return
+        val items = queue.tracks.map { it.toSong().toMediaItem() }
+        c.setMediaItems(items, queue.index.coerceIn(items.indices), 0L)
+        sentWindowIds = queue.tracks.map { it.id } + "@${queue.index}"
+    }
+
+    private fun receiveLoad(from: String, load: Load) {
+        if (_speakerPeer.value != null) leavePeer(resumeHere = false)
+        if (CastController.state.value.casting) CastController.disconnect(resumeHere = false)
+        if (WearBridge.watchOutput.value.active) WearBridge.leaveWatchOutput()
+        val songs = load.tracks.map { it.toSong() }
+        if (songs.isEmpty()) return
+        val peerName = _peers.value.firstOrNull { it.id == from }?.name
+        val c = controllerRef ?: return
+        scope.launch(Dispatchers.Main) {
+            c.repeatMode = ConnectRepeat.toMode(load.repeat)
+            c.playSongs(songs, load.index.coerceIn(songs.indices))
+            c.seekTo(c.currentMediaItemIndex, load.positionMs.coerceAtLeast(0L))
+            if (!load.playing) c.pause()
+            publish(force = true)
+            if (!peerName.isNullOrBlank()) toast("Now playing here from $peerName")
+        }
+    }
+
+    private fun receiveControl(control: Control) {
+        if (control.action == "volume") {
+            control.volume?.let(::setLocalVolume)
+            publish(force = true)
+            return
+        }
+        if (control.action == "autoplay") {
+            val on = control.autoplay ?: return
+            if (AppSettings.autoplay.value != on) controllerRef?.toggleAutoplay()
+            return
+        }
+        val c = controllerRef ?: return
+        when (control.action) {
+            "play" -> {
+                if (c.playbackState == Player.STATE_IDLE) c.prepare()
+                if (c.playbackState == Player.STATE_ENDED) c.seekTo(0L)
+                c.play()
+            }
+            "pause", "stop" -> c.pause()
+            "seek" -> control.positionMs?.let { c.seekTo(it.coerceAtLeast(0L)) }
+            "next" -> c.seekToNextMediaItem()
+            "previous" -> c.seekToPrevious()
+            "repeat" -> c.repeatMode = ConnectRepeat.toMode(control.repeat)
+            "shuffle" -> control.shuffle?.let { on ->
+                if (QueueShuffle.enabled.value != on) c.toggleShuffle()
+            }
+            "jump" -> {
+                val wanted = control.index?.let { windowStart + it }
+                val at = when {
+                    wanted != null && wanted in 0 until c.mediaItemCount &&
+                        c.getMediaItemAt(wanted).mediaId == control.id -> wanted
+                    else -> (0 until c.mediaItemCount).firstOrNull { c.getMediaItemAt(it).mediaId == control.id }
+                }
+                if (at != null) {
+                    c.seekTo(at, 0L)
+                    c.play()
+                }
+            }
+        }
+        main.postDelayed({ publish(force = true) }, 150L)
+    }
+
+    // ---- Publishing local playback ----------------------------------------------
+
+    private val playerEvents = object : Player.Listener {
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int,
+        ) = publishSoon()
+
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = publishSoon()
+        override fun onIsPlayingChanged(isPlaying: Boolean) = publishSoon()
+        override fun onPlaybackStateChanged(playbackState: Int) = publishSoon()
+    }
+
+    private fun publishSoon() {
+        if (publishQueued || sessions.isEmpty()) return
+        publishQueued = true
+        main.postDelayed({
+            publishQueued = false
+            publish(force = true)
+        }, 40L)
+    }
+
+    private fun startPublishing() {
+        if (publisher?.isActive == true) return
+        lastSent = null
+        lastQueueIds = null
+        publisher = scope.launch(Dispatchers.Main) {
+            var tick = 0
+            while (isActive) {
+                publish(force = false, includeQueue = tick++ % 4 == 0)
+                delay(PUBLISH_TICK_MS)
+            }
+        }
+        autoplayWatch?.cancel()
+        autoplayWatch = scope.launch(Dispatchers.Main) {
+            var first = true
+            AppSettings.autoplay.collect { on ->
+                if (first) {
+                    first = false
+                } else {
+                    sessions.values.forEach { it.send(Control("autoplay", autoplay = on)) }
+                }
+            }
+        }
+    }
+
+    private fun stopPublishing() {
+        publisher?.cancel()
+        publisher = null
+        autoplayWatch?.cancel()
+        autoplayWatch = null
+    }
+
+    private fun publish(force: Boolean, includeQueue: Boolean = true) {
+        val c = controllerRef?.takeIf { it.isConnected } ?: return
+        if (sessions.isEmpty()) return
+        val remote = _speakerPeer.value != null || CastController.state.value.casting || WearBridge.watchOutput.value.active
+        val item = c.currentMediaItem
+        val now = SystemClock.elapsedRealtime()
+        val state = State(
+            active = !remote && item != null,
+            playing = !remote && c.playWhenReady && c.playbackState != Player.STATE_ENDED,
+            buffering = c.playbackState == Player.STATE_BUFFERING,
+            ended = c.playbackState == Player.STATE_ENDED,
+            track = item?.toSong()?.toConnect(),
+            positionMs = c.currentPosition.coerceAtLeast(0L),
+            durationMs = c.duration.takeIf { it != C.TIME_UNSET }?.coerceAtLeast(0L) ?: 0L,
+            volume = localVolume(),
+            repeat = ConnectRepeat.fromMode(c.repeatMode),
+            shuffle = QueueShuffle.enabled.value,
+            rate = c.playbackParameters.speed,
+        )
+        val prev = lastSent
+        val expected = prev?.let {
+            if (it.playing && !it.buffering) it.positionMs + ((now - lastSentAt) * it.rate).toLong() else it.positionMs
+        }
+        val changed = prev == null ||
+            prev.copy(positionMs = 0, durationMs = 0) != state.copy(positionMs = 0, durationMs = 0) ||
+            abs((expected ?: 0L) - state.positionMs) > DRIFT_MS ||
+            prev.durationMs != state.durationMs ||
+            now - lastSentAt > 15_000L
+        if (force || changed) {
+            lastSent = state
+            lastSentAt = now
+            sessions.values.forEach { it.send(state) }
+        }
+        if (!includeQueue && !force) return
+        val count = c.mediaItemCount
+        val current = c.currentMediaItemIndex
+        if (count == 0 || current < 0 || remote) {
+            if (lastQueueIds != emptyList<String>() && !remote) {
+                lastQueueIds = emptyList()
+                sessions.values.forEach { it.send(Queue(emptyList(), 0)) }
+            }
+            return
+        }
+        val start = (current - ConnectProtocol.QUEUE_BEHIND).coerceAtLeast(0)
+        val end = (current + ConnectProtocol.QUEUE_AHEAD).coerceAtMost(count - 1)
+        val items = (start..end).map { c.getMediaItemAt(it) }
+        val ids = items.map { it.mediaId } + "@${current - start}"
+        if (ids != lastQueueIds || force) {
+            lastQueueIds = ids
+            windowStart = start
+            val q = Queue(items.map { it.toSong().toConnect() }, current - start)
+            sessions.values.forEach { it.send(q) }
+        }
+    }
+
+    private fun sendLoadFromController(peerId: String, c: MediaController, positionMs: Long, playing: Boolean) {
+        val (tracks, idx) = queueWindow(c)
+        if (tracks.isEmpty() || idx < 0) return
+        speakerWantsPlay = playing
+        speakerLoading = true
+        requestedPositionMs = positionMs
+        requestedAt = SystemClock.elapsedRealtime()
+        sentWindowIds = tracks.map { it.id } + "@$idx"
+        val sent = sessions[peerId]?.send(
+            Load(
+                tracks = tracks,
+                index = idx,
+                positionMs = positionMs,
+                playing = playing,
+                repeat = ConnectRepeat.fromMode(c.repeatMode),
+            ),
+        ) != null
+        if (!sent) clearSpeakerState()
+    }
+
+    private fun queueWindow(player: Player): Pair<List<ConnectTrack>, Int> {
+        val count = player.mediaItemCount
+        val current = player.currentMediaItemIndex
+        if (count == 0 || current !in 0 until count) return emptyList<ConnectTrack>() to -1
+        val start = (current - ConnectProtocol.QUEUE_BEHIND).coerceAtLeast(0)
+        val end = (current + ConnectProtocol.QUEUE_AHEAD).coerceAtMost(count - 1)
+        val tracks = ArrayList<ConnectTrack>()
+        var idx = -1
+        for (i in start..end) {
+            val item = player.getMediaItemAt(i)
+            if (!isPortableTrackId(item.mediaId)) continue
+            if (i == current) idx = tracks.size
+            tracks += item.toSong().toConnect()
+        }
+        return tracks to idx
+    }
+
+    private fun indexOfMediaId(player: Player, mediaId: String): Int? {
+        val from = player.currentMediaItemIndex.coerceAtLeast(0)
+        return (from until player.mediaItemCount).firstOrNull { player.getMediaItemAt(it).mediaId == mediaId }
+            ?: (0 until from).firstOrNull { player.getMediaItemAt(it).mediaId == mediaId }
+    }
+
+    private fun localVolume(): Float {
+        if (!::app.isInitialized) return 1f
+        val am = app.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return 1f
+        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        return am.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / max.toFloat()
+    }
+
+    private fun setLocalVolume(fraction: Float) {
+        if (!::app.isInitialized) return
+        val am = app.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        am.setStreamVolume(AudioManager.STREAM_MUSIC, Math.round(fraction.coerceIn(0f, 1f) * max), 0)
+    }
+
+    private fun form(): String =
+        if (::app.isInitialized && app.resources.configuration.smallestScreenWidthDp >= 600) "tablet" else "phone"
+
+    private fun decode(text: String): ConnectMessage? =
+        runCatching { ConnectProtocol.json.decodeFromString(ConnectMessage.serializer(), text) }
+            .onFailure { Log.d(TAG, "Unreadable connect frame: ${it.message}") }
+            .getOrNull()
+
+    private suspend fun DefaultWebSocketServerSession.sendText(message: ConnectMessage) {
+        send(Frame.Text(ConnectProtocol.json.encodeToString(ConnectMessage.serializer(), message)))
+    }
+
+    private fun onMain(block: () -> Unit) {
+        main.post(block)
+    }
+
+    internal fun toast(message: String) {
+        if (::app.isInitialized) {
+            main.post { Toast.makeText(app, message, Toast.LENGTH_SHORT).show() }
+        }
+    }
+}
+
+internal fun Song.toConnect(): ConnectTrack = ConnectTrack(
+    id = videoId,
+    title = title,
+    artist = artist,
+    artistId = artistId,
+    album = albumName,
+    albumId = albumId,
+    durationMs = parseConnectDurationMs(durationText),
+    thumbnail = thumbnailUrl,
+    explicit = isExplicit == true,
+    video = isVideo,
+)
+
+internal fun ConnectTrack.toSong(): Song = Song(
+    videoId = id,
+    title = title,
+    artist = artist,
+    thumbnailUrl = thumbnail,
+    durationText = durationMs?.let(::formatConnectDuration),
+    artistId = artistId,
+    albumId = albumId,
+    albumName = album,
+    isVideo = video,
+    isExplicit = explicit,
+)
