@@ -279,18 +279,15 @@ object InnerTubeXResolver {
         }
         val stream = extractor.extract(
             videoId = videoId,
-            hints = ContentHints()
-                .withPremium(premiumOpus)
-                .withStreamCapabilities(allowHls = false, allowSabr = false, allowBoundedRange = true),
-            excludedClients = excludedFor(videoId) + skipClients,
-            audioQuality = when {
-                requireM4a -> AudioQuality.MP4
-                maxKbps <= LOW_KBPS -> AudioQuality.LOW
-                premiumOpus -> AudioQuality.HIGH
-                else -> AudioQuality.AUTO
-            },
+            hints = hints,
+            excludedClients = excludedClients,
+            audioQuality = audioQuality,
             clientPlaybackNonce = generateClientPlaybackNonce(),
         ) ?: return null
+        return remember(videoId, stream)
+    }
+
+    private fun remember(videoId: String, stream: ExtractedStream): Extracted {
         check(stream.sabrBootstrap == null) { "SABR is not supported by this playback engine" }
         val mime = stream.mimeType.orEmpty()
         val extracted = Extracted(
@@ -306,6 +303,33 @@ object InnerTubeXResolver {
         if (minted.size >= MAX_REMEMBERED) minted.clear()
         minted[extracted.url] = extracted
         return extracted
+    }
+
+    @Volatile
+    private var signedInFailures = 0
+
+    @Volatile
+    private var signedInPausedUntil = 0L
+
+    private fun signedInFirst(premiumOpus: Boolean, excludedClients: Set<String>): Boolean =
+        !premiumOpus &&
+            !Innertube.cookie.isNullOrBlank() &&
+            excludedClients.none(::isSignedInClient) &&
+            MonotonicClock.nowMs() >= signedInPausedUntil
+
+    private fun isSignedInClient(profileId: String): Boolean =
+        profileId == SIGNED_IN_CLIENT || profileId.startsWith("${SIGNED_IN_CLIENT}__")
+
+    fun onProbed(profileId: String, playable: Boolean) {
+        if (!isSignedInClient(profileId)) return
+        if (playable) signedInFailures = 0 else onSignedInFirstFailed()
+    }
+
+    private fun onSignedInFirstFailed() {
+        if (++signedInFailures < SIGNED_IN_FAILURE_LIMIT) return
+        signedInFailures = 0
+        signedInPausedUntil = MonotonicClock.nowMs() + SIGNED_IN_PAUSE_MS
+        TrackLog.w(TAG, "signed-in $SIGNED_IN_CLIENT failed $SIGNED_IN_FAILURE_LIMIT times in a row; anonymous first for a while")
     }
 
     /** Headers the media fetch for [url] must carry, when InnerTubeX minted it. */
@@ -332,6 +356,8 @@ object InnerTubeXResolver {
     fun onSessionChanged() {
         excluded.clear()
         minted.clear()
+        signedInFailures = 0
+        signedInPausedUntil = 0L
         // A new cookie or visitor means a new player config and PoToken binding.
         if (prefs != null) warm(0)
     }
@@ -349,6 +375,13 @@ object InnerTubeXResolver {
     /** Itag 774, Premium's Opus rung. */
     private const val PREMIUM_OPUS_KBPS = 256
     private const val EXCLUDE_MS = 10 * 60 * 1000L
+    const val VISIONOS_CLIENT = "VISIONOS_0_1"
+    private const val SIGNED_IN_CLIENT = "WEB_REMIX"
+    private const val SIGNED_IN_FAILURE_LIMIT = 3
+    private const val SIGNED_IN_PAUSE_MS = 30 * 60 * 1000L
+    private val ACCOUNT_CLIENT_IDS: Set<String> by lazy {
+        PlaybackClientCatalog.manifests.filter { it.client.loginSupported }.mapTo(HashSet()) { it.id }
+    }
     private const val MAX_REMEMBERED = 64
     /** Off the cold-start path; the first tap on a track is rarely sooner. */
     private const val WARM_DELAY_MS = 2_000L
