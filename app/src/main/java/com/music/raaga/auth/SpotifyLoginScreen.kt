@@ -126,6 +126,9 @@ fun SpotifyLoginScreen(
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
                 settings.userAgentString = browserUserAgent(settings.userAgentString)
+                // The user agent alone no longer gets past Spotify's email step:
+                // client hints and X-Requested-With have to agree with it.
+                applySpotifySignInIdentity(this, settings)
                 setBackgroundColor(0xFF121212.toInt())
                 isFocusable = true
                 isFocusableInTouchMode = true
