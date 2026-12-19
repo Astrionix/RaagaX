@@ -1611,6 +1611,28 @@ object AppSettings {
         listenBrainzEnabled.value = prefs.getBoolean(KEY_LISTENBRAINZ_ENABLED, false)
         listenBrainzToken.value = secret(KEY_LISTENBRAINZ_TOKEN)
         listenBrainzPrimaryArtistOnly.value = prefs.getBoolean(KEY_LISTENBRAINZ_PRIMARY_ARTIST_ONLY, false)
+        resonanceEnabled.value = prefs.getBoolean(KEY_RESONANCE_ENABLED, false)
+        resonanceServer.value = prefs.getString(KEY_RESONANCE_SERVER, "").orEmpty()
+        resonanceUsername.value = prefs.getString(KEY_RESONANCE_USERNAME, "").orEmpty()
+        resonanceApiKey.value = secret(KEY_RESONANCE_API_KEY)
+        resonancePrimaryArtistOnly.value = prefs.getBoolean(KEY_RESONANCE_PRIMARY_ARTIST_ONLY, false)
+        autoPlayOnBluetoothConnection.value = prefs.getBoolean(KEY_AUTO_PLAY_BLUETOOTH, false)
+        hapticFeedbackEnabled.value = prefs.getBoolean(KEY_HAPTIC_FEEDBACK_ENABLED, true)
+        keepScreenOn.value = prefs.getBoolean(KEY_KEEP_SCREEN_ON, false)
+        hidePlayerHandle.value = prefs.getBoolean(KEY_HIDE_PLAYER_HANDLE, false)
+        disableArtistVideo.value = prefs.getBoolean(KEY_DISABLE_ARTIST_VIDEO, false)
+        portraitCoverArt.value = prefs.getBoolean(KEY_PORTRAIT_COVER_ART, false)
+        homeSpeedDial.value = prefs.getBoolean(KEY_HOME_SPEED_DIAL, false)
+        hideHomeChips.value = prefs.getBoolean(KEY_HIDE_HOME_CHIPS, false)
+        proxyEnabled.value = prefs.getBoolean(KEY_PROXY_ENABLED, false)
+        proxyProtocol.value = runCatching {
+            ProxyProtocol.valueOf(prefs.getString(KEY_PROXY_PROTOCOL, null) ?: ProxyProtocol.HTTP.name)
+        }.getOrDefault(ProxyProtocol.HTTP)
+        proxyHost.value = prefs.getString(KEY_PROXY_HOST, "").orEmpty()
+        proxyPort.value = prefs.getInt(KEY_PROXY_PORT, 0)
+        proxyUsername.value = prefs.getString(KEY_PROXY_USERNAME, "").orEmpty()
+        proxyPassword.value = secret(KEY_PROXY_PASSWORD)
+        ProxyRouter.setGlobal(proxyConfig)
         spotifySpdcToken.value = secret(KEY_SPOTIFY_SPDC_TOKEN)
         spotifyLikeSync.value = prefs.getBoolean(KEY_SPOTIFY_LIKE_SYNC, false)
         homeSectionOrder.value = prefs.getString(KEY_HOME_SECTION_ORDER, null)?.split('\n')?.filter { it.isNotEmpty() }.orEmpty()
@@ -3175,6 +3197,8 @@ object AppSettings {
         KEY_LASTFM_API_KEY,
         KEY_LASTFM_SECRET,
         KEY_LISTENBRAINZ_TOKEN,
+        KEY_RESONANCE_API_KEY,
+        KEY_PROXY_PASSWORD,
         KEY_SPOTIFY_SPDC_TOKEN,
         KEY_PAXSENIX_API_KEY,
     )
@@ -3294,6 +3318,107 @@ object AppSettings {
     private const val KEY_APP_FONT = "app_font"
     private const val KEY_LAST_SELECTED_TAB = "last_selected_tab"
     private const val KEY_AUTOPLAY = "autoplay"
+    private const val KEY_AUTO_PLAY_BLUETOOTH = "auto_play_bluetooth_connection"
+    private const val KEY_HAPTIC_FEEDBACK_ENABLED = "haptic_feedback_enabled"
+    private const val KEY_KEEP_SCREEN_ON = "keep_screen_on"
+    private const val KEY_HIDE_PLAYER_HANDLE = "hide_player_handle"
+    private const val KEY_DISABLE_ARTIST_VIDEO = "disable_artist_video"
+    private const val KEY_PORTRAIT_COVER_ART = "portrait_cover_art"
+    private const val KEY_HOME_SPEED_DIAL = "home_speed_dial"
+    private const val KEY_HIDE_HOME_CHIPS = "hide_home_chips"
+    private const val KEY_PROXY_ENABLED = "proxy_enabled"
+    private const val KEY_PROXY_PROTOCOL = "proxy_protocol"
+    private const val KEY_PROXY_HOST = "proxy_host"
+    private const val KEY_PROXY_PORT = "proxy_port"
+    private const val KEY_PROXY_USERNAME = "proxy_username"
+    private const val KEY_PROXY_PASSWORD = "proxy_password"
+    private const val KEY_RESONANCE_ENABLED = "resonance_enabled"
+    private const val KEY_RESONANCE_SERVER = "resonance_server"
+    private const val KEY_RESONANCE_USERNAME = "resonance_username"
+    private const val KEY_RESONANCE_API_KEY = "resonance_api_key"
+    private const val KEY_RESONANCE_PRIMARY_ARTIST_ONLY = "resonance_primary_artist_only"
+
+    fun setAutoPlayOnBluetoothConnection(enabled: Boolean) {
+        autoPlayOnBluetoothConnection.value = enabled
+        prefs.edit().putBoolean(KEY_AUTO_PLAY_BLUETOOTH, enabled).apply()
+    }
+
+    fun setHapticFeedbackEnabled(enabled: Boolean) {
+        hapticFeedbackEnabled.value = enabled
+        prefs.edit().putBoolean(KEY_HAPTIC_FEEDBACK_ENABLED, enabled).apply()
+    }
+
+    fun setKeepScreenOn(enabled: Boolean) {
+        keepScreenOn.value = enabled
+        prefs.edit().putBoolean(KEY_KEEP_SCREEN_ON, enabled).apply()
+    }
+
+    fun setHidePlayerHandle(enabled: Boolean) {
+        hidePlayerHandle.value = enabled
+        prefs.edit().putBoolean(KEY_HIDE_PLAYER_HANDLE, enabled).apply()
+    }
+
+    fun setDisableArtistVideo(enabled: Boolean) {
+        disableArtistVideo.value = enabled
+        prefs.edit().putBoolean(KEY_DISABLE_ARTIST_VIDEO, enabled).apply()
+    }
+
+    fun setPortraitCoverArt(enabled: Boolean) {
+        portraitCoverArt.value = enabled
+        prefs.edit().putBoolean(KEY_PORTRAIT_COVER_ART, enabled).apply()
+    }
+
+    fun setHomeSpeedDial(enabled: Boolean) {
+        homeSpeedDial.value = enabled
+        prefs.edit().putBoolean(KEY_HOME_SPEED_DIAL, enabled).apply()
+    }
+
+    fun setHideHomeChips(hidden: Boolean) {
+        hideHomeChips.value = hidden
+        prefs.edit().putBoolean(KEY_HIDE_HOME_CHIPS, hidden).apply()
+    }
+
+    fun setProxyConfig(config: ProxyConfig) {
+        val normalized = config.normalized()
+        proxyEnabled.value = normalized.enabled
+        proxyProtocol.value = normalized.protocol
+        proxyHost.value = normalized.host
+        proxyPort.value = normalized.port
+        proxyUsername.value = normalized.username
+        proxyPassword.value = normalized.password
+        prefs.edit()
+            .putBoolean(KEY_PROXY_ENABLED, normalized.enabled)
+            .putString(KEY_PROXY_PROTOCOL, normalized.protocol.name)
+            .putString(KEY_PROXY_HOST, normalized.host)
+            .putInt(KEY_PROXY_PORT, normalized.port)
+            .putString(KEY_PROXY_USERNAME, normalized.username)
+            .apply()
+        putSecret(KEY_PROXY_PASSWORD, normalized.password)
+        if (ProxyRouter.setGlobal(normalized)) Http.evictConnections()
+    }
+
+    fun setResonanceEnabled(enabled: Boolean) {
+        resonanceEnabled.value = enabled
+        prefs.edit().putBoolean(KEY_RESONANCE_ENABLED, enabled).apply()
+    }
+
+    fun setResonanceConfig(server: String, username: String, apiKey: String) {
+        val cleanServer = com.music.raaga.data.scrobbling.ResonanceManager.normalizeServer(server)
+        val cleanUser = username.trim()
+        resonanceServer.value = cleanServer
+        resonanceUsername.value = cleanUser
+        resonanceApiKey.value = apiKey
+        prefs.edit()
+            .putString(KEY_RESONANCE_SERVER, cleanServer)
+            .putString(KEY_RESONANCE_USERNAME, cleanUser)
+            .apply()
+        putSecret(KEY_RESONANCE_API_KEY, apiKey)
+    }
+
+    fun setResonancePrimaryArtistOnly(enabled: Boolean) {
+        resonancePrimaryArtistOnly.value = enabled
+        prefs.edit().putBoolean(KEY_RESONANCE_PRIMARY_ARTIST_ONLY, enabled).apply()
+    }
     private const val KEY_SHUFFLE_ENABLED = "shuffle_enabled"
     private const val KEY_REPEAT_MODE = "repeat_mode"
     private const val KEY_NERD_STATS = "show_nerd_stats"
