@@ -1082,32 +1082,14 @@ fun RaagaDesktopApp() {
         persistence.saveHistory(history)
         val remote = DesktopConnect.manager.activeRemoteDevice.value
         if (remote != null) {
-            val connectTrack = com.music.raaga.data.connect.ConnectTrack(
-                videoId = song.videoId,
-                title = song.title,
-                artist = song.artist,
-                thumbnailUrl = song.thumbnailUrl,
-                durationText = song.durationText,
-                albumName = song.albumName,
-            )
-            val queueTracks = liveQueue.songs.map { s ->
-                com.music.raaga.data.connect.ConnectTrack(
-                    videoId = s.videoId,
-                    title = s.title,
-                    artist = s.artist,
-                    thumbnailUrl = s.thumbnailUrl,
-                    durationText = s.durationText,
-                    albumName = s.albumName,
-                )
-            }
+            val queueTracks = liveQueue.songs.map { it.toConnect() }
+            val startIdx = queueTracks.indexOfFirst { it.id == song.videoId }.takeIf { it >= 0 } ?: 0
             playbackEngine.pause()
-            DesktopConnect.manager.transferTo(
-                target = remote,
-                currentTrack = connectTrack,
+            DesktopConnect.manager.loadExplicitQueueToRemote(
+                tracks = queueTracks,
+                startIndex = startIdx,
                 positionMs = 0L,
-                isPlaying = startPlaying,
-                volume = null,
-                queue = queueTracks,
+                playing = startPlaying,
             )
             return
         }
@@ -2142,15 +2124,7 @@ fun RaagaDesktopApp() {
 
     val effectiveSong = remember(selectedSong, activeRemoteDeviceState, remoteStatusState?.track) {
         if (activeRemoteDeviceState != null && remoteStatusState?.track != null) {
-            val t = remoteStatusState!!.track!!
-            Song(
-                videoId = t.videoId,
-                title = t.title,
-                artist = t.artist,
-                thumbnailUrl = t.thumbnailUrl,
-                durationText = t.durationText,
-                albumName = t.albumName,
-            )
+            remoteStatusState!!.track!!.toSong()
         } else {
             selectedSong
         }
