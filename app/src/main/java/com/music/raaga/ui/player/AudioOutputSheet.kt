@@ -961,20 +961,20 @@ private fun RaagaConnectSection(
                     .fillMaxWidth()
                     .clip(ROW_SHAPE)
                     .background(Color.White.copy(alpha = 0.04f))
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                    .padding(horizontal = 14.dp, vertical = 11.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Cast,
                     contentDescription = null,
-                    tint = Color.White.copy(alpha = 0.35f),
-                    modifier = Modifier.size(20.dp),
+                    tint = Color.White.copy(alpha = 0.4f),
+                    modifier = Modifier.size(18.dp),
                 )
-                Spacer(Modifier.width(12.dp))
+                Spacer(Modifier.width(10.dp))
                 Text(
-                    text = "No paired devices yet. Tap 'Pair Device' above to link Phone & PC.",
+                    text = "Open Raaga Desktop on the same Wi-Fi or hotspot and click Pair. A 6-digit confirmation alert will appear here.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.5f),
+                    color = Color.White.copy(alpha = 0.6f),
                 )
             }
         } else {
