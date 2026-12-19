@@ -7552,7 +7552,7 @@ class PlaybackService : MediaLibraryService() {
                             MediaMetadata.Builder()
                                 .setTitle(rTrack.title)
                                 .setArtist(rTrack.artist)
-                                .setAlbumTitle(rTrack.albumName)
+                                .setAlbumTitle(rTrack.album)
                                 .setSubtitle("Playing on $remoteName")
                                 .setArtworkUri(artUri)
                                 .build(),
@@ -7579,6 +7579,7 @@ class PlaybackService : MediaLibraryService() {
             if (isRemoteConnected()) true else super.hasPreviousMediaItem()
 
         override fun isCommandAvailable(command: Int): Boolean {
+            if (hasRemoteVolume && command in REMOTE_VOLUME_COMMANDS) return true
             if (isRemoteConnected()) {
                 when (command) {
                     Player.COMMAND_PLAY_PAUSE,
@@ -7596,8 +7597,8 @@ class PlaybackService : MediaLibraryService() {
         }
 
         override fun getAvailableCommands(): Player.Commands {
-            if (isRemoteConnected()) {
-                return super.getAvailableCommands().buildUpon()
+            val base = if (isRemoteConnected()) {
+                super.getAvailableCommands().buildUpon()
                     .add(Player.COMMAND_PLAY_PAUSE)
                     .add(Player.COMMAND_SEEK_TO_NEXT)
                     .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
@@ -7608,8 +7609,14 @@ class PlaybackService : MediaLibraryService() {
                     .add(Player.COMMAND_GET_METADATA)
                     .add(Player.COMMAND_GET_TIMELINE)
                     .build()
+            } else {
+                super.getAvailableCommands()
             }
-            return super.getAvailableCommands()
+            return if (hasRemoteVolume) {
+                base.buildUpon().addAll(*REMOTE_VOLUME_COMMANDS).build()
+            } else {
+                base
+            }
         }
 
         /**
