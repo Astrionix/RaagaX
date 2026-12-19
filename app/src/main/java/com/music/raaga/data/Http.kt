@@ -176,8 +176,13 @@ object Http {
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
-        .dispatcher(Dispatcher().apply { maxRequestsPerHost = 16 })
+        .dispatcher(Dispatcher(dispatcherExecutor).apply { maxRequestsPerHost = 16 })
         .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
+        .dns(YouTubeAddressFamily.dns)
+        .proxySelector(com.music.raaga.data.proxy.ProxyRouter.selector)
+        .proxyAuthenticator(com.music.raaga.data.proxy.ProxyRouter.proxyAuthenticator)
+        .addInterceptor(com.music.raaga.data.proxy.ProxyRouter.failClosedInterceptor)
+        .addInterceptor(YouTubeAddressFamily.connectGuard)
         .addInterceptor { chain ->
             val req = chain.request()
             if (req.header("User-Agent") == null) {
@@ -206,4 +211,12 @@ object Http {
     val client: OkHttpClient = baseClient.newBuilder()
         .addInterceptor(webDavInterceptor)
         .build()
+
+    /**
+     * Drops idle connections off the caller's thread so the next request opens a
+     * fresh socket (e.g. after switching proxy or YouTube IPv4 pinning).
+     */
+    fun evictConnections() {
+        connectionEvictor.execute { client.connectionPool.evictAll() }
+    }
 }
