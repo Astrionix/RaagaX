@@ -111,6 +111,9 @@ internal fun ConnectDeviceContent(
     val audioChanges by DesktopAudioDevices.changes.collectAsState()
     val audioDevices = remember(audioChanges) { DesktopAudioDevices.available() }
 
+    val pairedDevices = remember(devices) { devices.filter { it.paired } }
+    val discoveredUnpaired = remember(devices) { devices.filter { !it.paired } }
+
     LaunchedEffect(Unit) {
         connectManager.refreshDiscovery()
     }
@@ -119,7 +122,6 @@ internal fun ConnectDeviceContent(
         modifier = modifier.verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        // Header (only shown if requested, since side panel column has its own header)
         if (showHeader) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -152,13 +154,16 @@ internal fun ConnectDeviceContent(
                             color = Color.White,
                         )
                         Text(
-                            text = if (activeRemote != null) "Playing remotely on ${activeRemote?.name}" else "Listen across Phone, PC & Speakers",
+                            text = if (activeRemote != null) {
+                                "Playing on ${activeRemote?.name}"
+                            } else {
+                                "Encrypted LAN WebSocket (mDNS + Hotspot)"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = DesktopSecondary,
                         )
                     }
                 }
-
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     IconButton(
                         onClick = { connectManager.refreshDiscovery() },
