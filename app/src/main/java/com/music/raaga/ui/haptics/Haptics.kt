@@ -76,9 +76,12 @@ class Haptics internal constructor(context: Context) {
     private val app = context.applicationContext
 
     fun play(haptic: Haptic) {
+        if (!com.music.raaga.data.settings.AppSettings.hapticFeedbackEnabled.value) return
         HapticDevice.of(app)?.play(haptic)
     }
 }
+
+fun hapticsFor(context: Context): Haptics = Haptics(context)
 
 /** `val haptics = rememberHaptics()`, then `haptics.play(Haptic.Select)`. */
 @Composable
@@ -188,6 +191,7 @@ private class HapticDevice private constructor(
         // The system-wide touch-feedback switch is the user's answer to this
         // whole feature, and going through Vibrator rather than the View means
         // nothing else is checking it for us.
+        if (!com.music.raaga.data.settings.AppSettings.hapticFeedbackEnabled.value) return
         if (!systemHapticsEnabled()) return
 
         val effect = synchronized(compiled) {
