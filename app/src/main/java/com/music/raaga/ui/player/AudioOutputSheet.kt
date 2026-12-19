@@ -903,22 +903,16 @@ private fun RaagaConnectSection(
                             }
                             Box(
                                 modifier = Modifier
-                                    .size(26.dp)
+                                    .size(24.dp)
                                     .clip(CircleShape)
                                     .background(Color.White.copy(alpha = 0.1f))
                                     .clickable {
-                                        haptics.play(Haptic.Select)
                                         editedName = localDeviceName
                                         isEditingName = false
                                     },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(
-                                    Icons.Rounded.Close,
-                                    contentDescription = "Cancel",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(15.dp),
-                                )
+                                Icon(Icons.Rounded.Close, contentDescription = "Cancel", tint = Color.White, modifier = Modifier.size(14.dp))
                             }
                         }
                     } else {
@@ -927,8 +921,8 @@ private fun RaagaConnectSection(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Text(
-                                text = localDeviceName,
-                                style = MaterialTheme.typography.bodyLarge,
+                                text = localDeviceName.ifBlank { "This phone" },
+                                style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = Color.White,
                                 maxLines = 1,
@@ -937,7 +931,7 @@ private fun RaagaConnectSection(
                             )
                             Icon(
                                 imageVector = Icons.Rounded.Edit,
-                                contentDescription = "Edit device name",
+                                contentDescription = "Rename device",
                                 tint = Color.White.copy(alpha = 0.45f),
                                 modifier = Modifier
                                     .size(15.dp)
