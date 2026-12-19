@@ -876,7 +876,7 @@ private fun RaagaConnectSection(
                         ) {
                             BasicTextField(
                                 value = editedName,
-                                onValueChange = { editedName = it },
+                                onValueChange = { editedName = it.take(60) },
                                 textStyle = MaterialTheme.typography.bodyMedium.copy(
                                     color = Color.White,
                                     fontWeight = FontWeight.SemiBold,
@@ -890,22 +890,16 @@ private fun RaagaConnectSection(
                             )
                             Box(
                                 modifier = Modifier
-                                    .size(26.dp)
+                                    .size(24.dp)
                                     .clip(CircleShape)
                                     .background(ConnectGreen)
                                     .clickable {
-                                        haptics.play(Haptic.Select)
-                                        connectManager.updateDeviceName(editedName)
+                                        connectManager.rename(editedName.takeIf { it.isNotBlank() })
                                         isEditingName = false
                                     },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(
-                                    Icons.Rounded.Check,
-                                    contentDescription = "Save",
-                                    tint = Color.Black,
-                                    modifier = Modifier.size(15.dp),
-                                )
+                                Icon(Icons.Rounded.Check, contentDescription = "Save", tint = Color.Black, modifier = Modifier.size(14.dp))
                             }
                             Box(
                                 modifier = Modifier
