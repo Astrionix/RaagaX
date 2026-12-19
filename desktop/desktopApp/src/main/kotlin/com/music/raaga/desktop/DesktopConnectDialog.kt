@@ -536,8 +536,6 @@ internal fun ConnectDeviceContent(
             ) {
                 DesktopAudioDevices.select(DesktopAudioDevices.SYSTEM_DEFAULT)
             }
-
-            // Available hardware endpoints
             audioDevices.forEach { dev ->
                 AudioRow(
                     name = dev.name,
@@ -565,11 +563,7 @@ private fun AudioRow(
             .fillMaxWidth()
             .clip(RowShape)
             .background(if (chosen) ConnectGreen.copy(alpha = 0.15f) else Color.White.copy(alpha = 0.04f))
-            .border(
-                1.dp,
-                if (chosen) ConnectGreen.copy(alpha = 0.42f) else Color.White.copy(alpha = 0.07f),
-                RowShape,
-            )
+            .border(1.dp, if (chosen) ConnectGreen.copy(alpha = 0.42f) else Color.White.copy(alpha = 0.07f), RowShape)
             .desktopRowClickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -580,26 +574,12 @@ private fun AudioRow(
                 .clip(CircleShape)
                 .background(
                     if (chosen) {
-                        Brush.radialGradient(
-                            listOf(
-                                ConnectGreen.copy(alpha = 0.35f),
-                                ConnectGreen.copy(alpha = 0.15f),
-                            )
-                        )
+                        Brush.radialGradient(listOf(ConnectGreen.copy(alpha = 0.35f), ConnectGreen.copy(alpha = 0.15f)))
                     } else {
-                        Brush.radialGradient(
-                            listOf(
-                                Color.White.copy(alpha = 0.12f),
-                                Color.White.copy(alpha = 0.03f),
-                            )
-                        )
-                    }
+                        Brush.radialGradient(listOf(Color.White.copy(alpha = 0.12f), Color.White.copy(alpha = 0.03f)))
+                    },
                 )
-                .border(
-                    1.dp,
-                    if (chosen) ConnectGreen.copy(alpha = 0.60f) else Color.White.copy(alpha = 0.15f),
-                    CircleShape,
-                ),
+                .border(1.dp, if (chosen) ConnectGreen.copy(alpha = 0.60f) else Color.White.copy(alpha = 0.15f), CircleShape),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
