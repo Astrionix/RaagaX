@@ -1341,6 +1341,8 @@ A safety checkpoint of your current state will be automatically created before r
 
     <string name="vietnamese">Vietnamese</string>
     <string name="korean">Korean</string>
+    <string name="swedish">Swedish</string>
+    <string name="persian">Persian</string>
 
     <string name="miscellaneous_footer">When enabled, closing the app from the recent apps screen will also stop music playback.</string>
 
