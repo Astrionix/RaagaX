@@ -40,6 +40,8 @@ data class SourceConfig(
     /** What the user called it. Blank falls back to the server's host, or the kind's own label. */
     val label: String = "",
     val baseUrl: String = "",
+    /** Per-source proxy routing decision (stored in encrypted prefs). */
+    val proxy: SourceProxy = SourceProxy(),
     /** JioSaavn is opt-in; Tidal and Qobuz stay off until verified. */
     val enabled: Boolean = kind != SourceKind.JIOSAAVN && !kind.isLossless,
 ) {
@@ -290,6 +292,19 @@ object SourceRegistry {
 
     private fun publish(next: List<SourceConfig>, persist: Boolean = true) {
         configs.value = next
+        val proxyRoutes = next
+            .filter { it.kind.isUserAdded && it.baseUrl.isNotBlank() }
+            .mapNotNull { config ->
+                ProxyRouter.hostOf(config.baseUrl)?.let { host ->
+                    SourceRoute(
+                        sourceId = config.id,
+                        host = host,
+                        mode = config.proxy.mode,
+                        config = config.proxy.customConfig() ?: ProxyConfig(),
+                    )
+                }
+            }
+        if (ProxyRouter.setSourceRoutes(proxyRoutes)) Http.evictConnections()
         // Rebuilt against the previous map so that an untouched source keeps
         // the instance it already had, rather than being replaced by an
         // identical-but-cold one every time an unrelated row is toggled.
@@ -382,7 +397,7 @@ object SourceRegistry {
      * so a malformed entry still compares equal to itself.
      */
     private fun canonicalUrl(raw: String): String {
-        val trimmed = raw.trim().trimEnd('/')
+        val trimmed = AddonUrlCodec.resolve(raw).trim().trimEnd('/')
         val parsed = trimmed.toHttpUrlOrNull() ?: return trimmed
         val path = parsed.encodedPath.trimEnd('/')
         val query = parsed.encodedQuery?.let { "?$it" }.orEmpty()
