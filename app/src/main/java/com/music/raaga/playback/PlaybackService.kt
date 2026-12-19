@@ -981,6 +981,17 @@ class PlaybackService : MediaLibraryService() {
          * on the audio, which is what the media notification shows too.
          */
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) {
+                manuallyPaused = true
+            } else if (playWhenReady) {
+                manuallyPaused = false
+            }
+            if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) {
+                playbackHaptics.play(
+                    if (playWhenReady) com.music.raaga.ui.haptics.Haptic.Resume
+                    else com.music.raaga.ui.haptics.Haptic.Pause,
+                )
+            }
             // The audio controller may use an end-of-item hold to hand off late.
             if (!playWhenReady && reason != Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) {
                 crossfade?.cancelAutoMixVisual()
@@ -1747,6 +1758,9 @@ class PlaybackService : MediaLibraryService() {
         // to be audible. Without it a crossfade would audibly change EQ halfway
         // through, and again at every handoff.
         sparePlayer.audioSessionId = exoPlayer.audioSessionId
+        audioManager?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            ?.filter(::isBluetoothAudioOutput)
+            ?.mapTo(connectedBluetoothSinks) { it.id }
         audioManager?.registerAudioDeviceCallback(outputDeviceCallback, null)
         applyOutputRoute()
 
@@ -1983,7 +1997,7 @@ class PlaybackService : MediaLibraryService() {
     private fun notificationButtons(): List<CommandButton> {
         val remote = com.music.raaga.data.connect.AndroidConnect.manager.activeRemoteDevice.value
         val trackId = if (remote != null) {
-            com.music.raaga.data.connect.AndroidConnect.manager.remoteStatus.value?.track?.videoId
+            com.music.raaga.data.connect.AndroidConnect.manager.remoteStatus.value?.track?.id
         } else {
             player?.currentMediaItem?.mediaId
         }
@@ -5463,13 +5477,14 @@ class PlaybackService : MediaLibraryService() {
         val remoteStatus = com.music.raaga.data.connect.AndroidConnect.manager.remoteStatus.value
         val exoPlayer = player
         val song = if (remoteDevice != null && remoteStatus?.track != null) {
+            val t = remoteStatus.track
             com.music.raaga.data.model.Song(
-                videoId = remoteStatus.track.videoId,
-                title = remoteStatus.track.title,
-                artist = remoteStatus.track.artist,
-                thumbnailUrl = remoteStatus.track.thumbnailUrl,
-                durationText = remoteStatus.track.durationText,
-                albumName = remoteStatus.track.albumName,
+                videoId = t.id,
+                title = t.title,
+                artist = t.artist,
+                thumbnailUrl = t.thumbnail,
+                durationText = t.durationMs?.let { com.music.raaga.data.connect.formatConnectDuration(it) },
+                albumName = t.album,
             )
         } else {
             exoPlayer?.currentMediaItem?.toSong()
