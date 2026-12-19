@@ -368,24 +368,61 @@ internal fun ConnectDeviceContent(
                             style = MaterialTheme.typography.headlineMedium,
                             fontWeight = FontWeight.ExtraBold,
                             color = ConnectGreen,
-                            textAlign = TextAlign.Center,
+                            letterSpacing = 4.sp,
                         )
                     }
+                }
+                if (p.status == OutgoingPairingStatus.CONNECTING || p.status == OutgoingPairingStatus.WAITING) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CircularProgressIndicator(modifier = Modifier.size(14.dp), color = ConnectGreen, strokeWidth = 2.dp)
+                        Text(
+                            text = "Cancel",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.7f),
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.1f))
+                                .clickable { connectManager.cancelPairing() }
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "Dismiss",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.7f),
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.1f))
+                            .clickable { connectManager.cancelPairing() }
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
                 }
             }
         }
 
-        // PAIRED DEVICES LIST
+        // PAIRED PHONES
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(
-                text = "PAIRED DEVICES (${pairedDevicesWithStatus.size})",
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.Bold,
-                color = DesktopSecondary,
-                letterSpacing = 1.2.sp,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "PAIRED PHONES (${pairedDevices.size})",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = DesktopSecondary,
+                    letterSpacing = 1.2.sp,
+                )
+                if (!showHeader) {
+                    IconButton(onClick = { connectManager.refreshDiscovery() }, modifier = Modifier.size(22.dp)) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Rescan", tint = DesktopSecondary, modifier = Modifier.size(14.dp))
+                    }
+                }
+            }
 
-            if (pairedDevicesWithStatus.isEmpty()) {
+            if (pairedDevices.isEmpty()) {
                 Text(
                     text = "No paired devices yet. Click 'Pair Device' above to link your Phone or PC.",
                     style = MaterialTheme.typography.bodySmall,
