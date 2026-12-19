@@ -2322,7 +2322,7 @@ private fun RaagaApp(
     val remotePlaybackPosition = remember { com.music.raaga.playback.PlaybackPosition() }
     LaunchedEffect(remoteStatus?.positionMs, remoteStatus?.playing) {
         val pos = remoteStatus?.positionMs ?: 0L
-        val isPlaying = remoteStatus?.isPlaying == true
+        val isPlaying = remoteStatus?.playing == true
         remotePlaybackPosition.report(pos, System.nanoTime())
         remotePlaybackPosition.advancing = isPlaying
     }
@@ -2330,12 +2330,12 @@ private fun RaagaApp(
     val remoteSong = remember(remoteStatus?.track) {
         remoteStatus?.track?.let { t ->
             Song(
-                videoId = t.videoId,
+                videoId = t.id,
                 title = t.title,
                 artist = t.artist,
-                thumbnailUrl = t.thumbnailUrl,
-                durationText = t.durationText,
-                albumName = t.albumName,
+                thumbnailUrl = t.thumbnail,
+                durationText = t.durationMs?.let(::formatConnectDuration),
+                albumName = t.album,
             )
         }
     }
@@ -2393,7 +2393,7 @@ private fun RaagaApp(
                     }?.displayName?.takeIf(String::isNotBlank)
             }
         val effectiveIsPlaying = if (activeRemoteDevice != null && remoteStatus != null) {
-            remoteStatus!!.isPlaying
+            remoteStatus!!.playing
         } else {
             player.isPlaying
         }
@@ -3932,7 +3932,7 @@ private fun RaagaApp(
 
                 // Drawn before the bars so their own glass reads on top of it.
                 val miniPlayerSong = if (activeRemoteDevice != null && remoteSong != null) remoteSong else player.song
-                val miniPlayerIsPlaying = if (activeRemoteDevice != null && remoteStatus != null) remoteStatus!!.isPlaying else player.isPlaying
+                val miniPlayerIsPlaying = if (activeRemoteDevice != null && remoteStatus != null) remoteStatus!!.playing else player.isPlaying
                 BottomFadeScrim(
                     withMiniPlayer = miniPlayerSong != null,
                     // Not the wash: by the foot of the screen the page has finished
