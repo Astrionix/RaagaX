@@ -68,6 +68,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Download
@@ -349,6 +350,13 @@ fun SettingsScreen(
     val showHomeVideos by AppSettings.showHomeVideos.collectAsStateWithLifecycle()
     val showHomeTopPicks by AppSettings.showHomeTopPicks.collectAsStateWithLifecycle()
     val showHomeMoods by AppSettings.showHomeMoods.collectAsStateWithLifecycle()
+    val autoPlayOnBluetooth by AppSettings.autoPlayOnBluetoothConnection.collectAsStateWithLifecycle()
+    val hapticFeedbackEnabled by AppSettings.hapticFeedbackEnabled.collectAsStateWithLifecycle()
+    val keepScreenOn by AppSettings.keepScreenOn.collectAsStateWithLifecycle()
+    val proxyEnabled by AppSettings.proxyEnabled.collectAsStateWithLifecycle()
+    val proxyHost by AppSettings.proxyHost.collectAsStateWithLifecycle()
+    val proxyPort by AppSettings.proxyPort.collectAsStateWithLifecycle()
+    var showProxyEditor by remember { mutableStateOf(false) }
     val squareVideoThumbnails by AppSettings.squareVideoThumbnails.collectAsStateWithLifecycle()
 
     val releaseHardwareOnPause by AppSettings.releaseHardwareOnPause.collectAsStateWithLifecycle()
