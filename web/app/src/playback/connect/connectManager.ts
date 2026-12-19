@@ -479,24 +479,90 @@ export const useConnect = create<ConnectState>()((set, get) => ({
         pairedDevices: nextPaired,
         pairing: { status: 'paired', host: parsed.host, port: parsed.port, name: back.name, code },
       });
-
-      // Poll status
-      get().sendControl('QUERY_STATUS');
-      startRemoteStatusPolling();
+      attachLink(back.id, sock.ws, channel, sock.drain);
     } catch (err: any) {
-      set({ connectingDeviceId: null });
-      throw err;
+      set({
+        pairing: {
+          status: 'failed',
+          host: parsed.host,
+          port: parsed.port,
+          message: err?.message || 'Connection failed',
+        },
+      });
+    } finally {
+      pendingCancel = null;
     }
   },
 
-  transferBack: () => {
-    stopRemoteStatusPolling();
-    const { activeRemoteDevice, remoteStatus } = get();
-    if (!activeRemoteDevice) return;
+  connectToPaired: async (device) => {
+    await get().connectToAddress(`${device.host}:${device.port}`);
+  },
 
-    if (remoteStatus?.track) {
+  disconnect: () => {
+    activeLink?.close();
+    activeLink = null;
+    stopPublishing();
+    set({ connectedDeviceId: null, activeRemoteId: null, remoteStatus: null });
+  },
+
+  cancelPairing: () => {
+    pendingCancel?.();
+    pendingCancel = null;
+    set({ pairing: { status: 'idle', host: '', port: CONNECT_DEFAULT_PORT } });
+  },
+
+  forgetDevice: (id) => {
+    if (activeLink?.deviceId === id) get().disconnect();
+    const updated = get().pairedDevices.filter((p) => p.id !== id);
+    savePaired(updated);
+    set({ pairedDevices: updated });
+  },
+
+  transferToRemote: async () => {
+    if (!activeLink) return;
+    const player = usePlayer.getState();
+    const np = player.nowPlaying;
+    if (!np) {
+      set({ activeRemoteId: activeLink.deviceId });
+      return;
+    }
+    const start = Math.max(0, player.index - CONNECT_QUEUE_BEHIND);
+    const end = Math.min(player.queue.length, player.index + CONNECT_QUEUE_AHEAD + 1);
+    const tracks: ConnectTrack[] = [];
+    let mappedIndex = -1;
+    for (let i = start; i < end; i++) {
+      const entry = player.queue[i];
+      if (!entry || !isPortableTrackId(entry.track.videoId)) continue;
+      if (i === player.index) mappedIndex = tracks.length;
+      tracks.push({
+        id: entry.track.videoId,
+        title: entry.track.title,
+        artist: entry.track.artists?.map((a) => a.name).join(', ') ?? '',
+        thumbnail: entry.track.thumbnail ?? undefined,
+      });
+    }
+    if (mappedIndex < 0) {
+      throw new Error('Current track is not a portable YouTube track');
+    }
+    const playhead = getPlayhead();
+    await activeLink.send({
+      t: 'load',
+      tracks,
+      index: mappedIndex,
+      positionMs: Math.round((playhead?.sec ?? 0) * 1000),
+      playing: player.status === 'playing',
+      repeat: player.repeat,
+    });
+    if (player.status === 'playing') player.togglePlay();
+    set({ activeRemoteId: activeLink.deviceId });
+  },
+
+  takeBack: () => {
+    const { remoteStatus } = get();
+    void activeLink?.send({ t: 'release', stop: true });
+    if (remoteStatus?.track && isPortableTrackId(remoteStatus.track.id)) {
       const t = remoteStatus.track;
-      usePlayer.getState().playVideo(t.videoId, {
+      usePlayer.getState().playVideo(t.id, {
         title: t.title,
         artist: t.artist,
         artworkUrl: t.thumbnailUrl ?? null,
