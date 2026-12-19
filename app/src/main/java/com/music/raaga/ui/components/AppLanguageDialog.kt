@@ -64,6 +64,9 @@ val SUPPORTED_LANGUAGES = listOf(
     AppLanguage("th", R.string.thai),
     AppLanguage("vi", R.string.vietnamese),
     AppLanguage("ko", R.string.korean),
+    AppLanguage("sv", R.string.swedish),
+    AppLanguage("fa", R.string.persian),
+    AppLanguage("zh-Hant", R.string.chinese_traditional),
 )
 
 fun languageDisplayNameRes(languageTag: String): Int =
