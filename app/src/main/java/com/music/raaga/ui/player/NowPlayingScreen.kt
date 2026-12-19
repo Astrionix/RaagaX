@@ -1145,9 +1145,10 @@ fun NowPlayingScreen(
     // recomposition: this is a piece of state on the window, not a per-frame
     // value, and the panel now outlives a track change (see above), so there is
     // no longer a whole-player recomposition standing behind it as a backstop.
+    val keepScreenOnSetting by AppSettings.keepScreenOn.collectAsStateWithLifecycle()
     val playerView = LocalView.current
-    DisposableEffect(playerView, lyricsOpen) {
-        playerView.keepScreenOn = lyricsOpen
+    DisposableEffect(playerView, lyricsOpen, keepScreenOnSetting) {
+        playerView.keepScreenOn = lyricsOpen || keepScreenOnSetting
         onDispose { playerView.keepScreenOn = false }
     }
 
