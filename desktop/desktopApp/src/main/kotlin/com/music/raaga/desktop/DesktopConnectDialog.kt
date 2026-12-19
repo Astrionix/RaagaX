@@ -258,22 +258,12 @@ internal fun ConnectDeviceContent(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(ConnectGreen.copy(alpha = 0.2f)),
+                    modifier = Modifier.size(38.dp).clip(CircleShape).background(ConnectGreen.copy(alpha = 0.2f)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Tv,
-                        contentDescription = null,
-                        tint = ConnectGreen,
-                        modifier = Modifier.size(20.dp),
-                    )
+                    Icon(Icons.Rounded.Tv, contentDescription = null, tint = ConnectGreen, modifier = Modifier.size(20.dp))
                 }
-
                 Spacer(Modifier.width(12.dp))
-
                 Column(Modifier.weight(1f)) {
                     if (isEditingName) {
                         Row(
