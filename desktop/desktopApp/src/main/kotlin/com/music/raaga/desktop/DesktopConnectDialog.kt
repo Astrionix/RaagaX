@@ -488,34 +488,18 @@ internal fun ConnectDeviceContent(
                     color = DesktopSecondary,
                     letterSpacing = 1.2.sp,
                 )
-
-                unpairedDevices.forEach { device ->
-                    val isConnecting = connectingDeviceId == device.id
+                discoveredUnpaired.forEach { device ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RowShape)
                             .background(Color.White.copy(alpha = 0.04f))
-                            .clickable(enabled = !isConnecting) {
-                                connectManager.pairDeviceDirectly(device)
-                                connectManager.transferLocalPlaybackTo(device)
-                            }
+                            .clickable { connectManager.pair(device.id) }
                             .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(
-                            imageVector = when (device.type) {
-                                ConnectDeviceType.PHONE -> Icons.Rounded.PhoneAndroid
-                                ConnectDeviceType.DESKTOP -> Icons.Rounded.Tv
-                                ConnectDeviceType.SPEAKER -> Icons.Rounded.Speaker
-                            },
-                            contentDescription = null,
-                            tint = ConnectGreen,
-                            modifier = Modifier.size(22.dp),
-                        )
-
+                        Icon(Icons.Rounded.PhoneAndroid, contentDescription = null, tint = ConnectGreen, modifier = Modifier.size(22.dp))
                         Spacer(Modifier.width(12.dp))
-
                         Column(Modifier.weight(1f)) {
                             Text(
                                 text = device.name,
