@@ -33,43 +33,21 @@ export function ConnectPanel() {
     sendControl,
   } = useConnect();
 
-  const [activeTab, setActiveTab] = useState<'devices' | 'pair'>('devices');
-  const [pairTab, setPairTab] = useState<'show' | 'enter'>('show');
-  const [enteredCode, setEnteredCode] = useState('');
-  const [copied, setCopied] = useState(false);
-  const [timeLeft, setTimeLeft] = useState(0);
+  const [address, setAddress] = useState(lastHost || `192.168.1.1:${CONNECT_DEFAULT_PORT}`);
+  const [error, setError] = useState<string | null>(null);
 
-  // Auto-connect to relay when panel is opened
-  useEffect(() => {
-    start();
-  }, [start]);
-
-  // Timer for pair code countdown
-  useEffect(() => {
-    if (!pairCode || pairCodeExpiresAt <= 0) return;
-    const interval = setInterval(() => {
-      const remaining = Math.max(0, Math.floor((pairCodeExpiresAt - Date.now()) / 1000));
-      setTimeLeft(remaining);
-      if (remaining <= 0) {
-        cancelPairCode();
-      }
-    }, 1000);
-    return () => clearInterval(interval);
-  }, [pairCode, pairCodeExpiresAt, cancelPairCode]);
-
-  const handleCopyCode = () => {
-    if (!pairCode) return;
-    navigator.clipboard.writeText(pairCode);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+  const handleConnect = async (e: FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    await connectToAddress(address);
   };
 
-  const handleDeviceClick = async (device: ConnectDevice) => {
-    if (activeRemoteDevice?.id === device.id) return;
+  const handleTransfer = async () => {
+    setError(null);
     try {
-      await transferTo(device);
+      await transferToRemote();
     } catch (err: any) {
-      alert(err.message || 'Failed to connect to device');
+      setError(err?.message || 'Transfer failed');
     }
   };
 
