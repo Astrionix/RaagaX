@@ -149,10 +149,15 @@ object LosslessOutput {
         // No cable: A2DP is the only candidate left even when the deprecated
         // isBluetoothA2dpOn() did not say so (it is unreliable on newer
         // releases), so the codec still decides rather than refusing outright.
-        return bluetoothDecision(outputTypes, bluetoothCodec, bluetoothSampleRateHz)
+        return bluetoothDecision(outputTypes, bluetoothCodec, bluetoothSampleRateHz, bluetoothSelectable)
     }
 
-    private fun bluetoothDecision(outputTypes: Set<Int>, bluetoothCodec: String?, sampleRateHz: Int?): State {
+    private fun bluetoothDecision(
+        outputTypes: Set<Int>,
+        bluetoothCodec: String?,
+        sampleRateHz: Int?,
+        selectable: List<String>,
+    ): State {
         if (AudioDeviceInfo.TYPE_BLUETOOTH_A2DP !in outputTypes) return State(bluetoothCodec = bluetoothCodec)
         if (bluetoothCodec == null) return State(bluetoothCodecUnknown = true)
         val lossless = isLosslessBluetoothCodec(bluetoothCodec, sampleRateHz)
@@ -160,7 +165,23 @@ object LosslessOutput {
             capable = lossless,
             via = Kind.BLUETOOTH.takeIf { lossless },
             bluetoothCodec = bluetoothCodec,
+            betterBluetoothCodec = betterBluetoothCodec(bluetoothCodec, sampleRateHz, selectable),
         )
+    }
+
+    internal fun betterBluetoothCodec(current: String, sampleRateHz: Int?, selectable: List<String>): String? {
+        if (isLosslessBluetoothCodec(current, sampleRateHz)) return null
+        return selectable
+            .filter { it.isNotBlank() && !it.equals(current, ignoreCase = true) && isLosslessBluetoothCodec(it) }
+            .minByOrNull { name ->
+                val codec = name.uppercase(Locale.ROOT)
+                when {
+                    isBitExactBluetoothCodec(name) -> 0
+                    "LDAC" in codec -> 1
+                    "LHDC" in codec -> 2
+                    else -> 3
+                }
+            }
     }
 
     /**
