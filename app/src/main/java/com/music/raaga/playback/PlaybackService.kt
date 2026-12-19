@@ -6972,13 +6972,31 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    /** Sends a ListenBrainz "now playing" update for the current track. */
+    /** Sends a ListenBrainz / Resonance "now playing" update for the current track. */
     private fun submitListenBrainzPlayingNow(song: Song, positionMs: Long, durationMs: Long?) {
         val lbEnabled = AppSettings.scrobblingAvailable && AppSettings.listenBrainzEnabled.value
         val lbToken = AppSettings.listenBrainzToken.value
-        if (!lbEnabled || lbToken.isBlank()) return
-        scope.launch {
-            ListenBrainzManager.submitPlayingNow(lbToken, song, positionMs, durationMs, AppSettings.listenBrainzPrimaryArtistOnly.value)
+        if (lbEnabled && lbToken.isNotBlank()) {
+            scope.launch {
+                ListenBrainzManager.submitPlayingNow(lbToken, song, positionMs, durationMs, AppSettings.listenBrainzPrimaryArtistOnly.value)
+            }
+        }
+        val resEnabled = AppSettings.scrobblingAvailable && AppSettings.resonanceEnabled.value
+        val resServer = AppSettings.resonanceServer.value
+        val resUser = AppSettings.resonanceUsername.value
+        val resKey = AppSettings.resonanceApiKey.value
+        if (resEnabled && com.music.raaga.data.scrobbling.ResonanceManager.isConfigured(resServer, resUser, resKey)) {
+            scope.launch {
+                com.music.raaga.data.scrobbling.ResonanceManager.submitPlayingNow(
+                    server = resServer,
+                    username = resUser,
+                    apiKey = resKey,
+                    song = song,
+                    positionMs = positionMs,
+                    durationMsOverride = durationMs,
+                    primaryArtistOnly = AppSettings.resonancePrimaryArtistOnly.value,
+                )
+            }
         }
     }
 
@@ -7341,9 +7359,11 @@ class PlaybackService : MediaLibraryService() {
         }
 
         private val dac: Boolean get() = DacVolume.level.value != null
+        private val hasRemoteVolume: Boolean get() = castPlayback.active || dac
         private fun dacVolume(): Int = ((DacVolume.level.value ?: 0f) * 100f).toInt()
 
         fun onDacVolumeChanged(routeChanged: Boolean) {
+            if (castPlayback.active) return
             if (routeChanged) {
                 val commands = availableCommands
                 listeners.forEach { it.onAvailableCommandsChanged(commands) }
@@ -7453,7 +7473,7 @@ class PlaybackService : MediaLibraryService() {
             }
             val remote = com.music.raaga.data.connect.AndroidConnect.manager.activeRemoteDevice.value
             if (remote != null) {
-                return com.music.raaga.data.connect.AndroidConnect.manager.remoteStatus.value?.isPlaying == true
+                return com.music.raaga.data.connect.AndroidConnect.manager.remoteStatus.value?.playing == true
             }
             return super.isPlaying
         }
