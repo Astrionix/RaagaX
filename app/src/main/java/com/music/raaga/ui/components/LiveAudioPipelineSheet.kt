@@ -263,7 +263,7 @@ fun LiveAudioPipelineSheet(
                     val inSession = remoteDevice != null
                     val sessionModeText = if (inSession) "Remote (${remoteDevice!!.name})" else "Local Playback"
                     val seqCounter = if (inSession) "seq: #${remoteStatus?.positionMs ?: 0}" else "Master Clock (#0)"
-                    val driftMs = if (inSession) "<10ms Drift" else "0.0ms Drift"
+                    val driftMs = if (inSession) "E2EE AES-256-GCM" else "Local clock"
 
                     PipelineNodeCard(
                         stepNumber = 3,
@@ -272,7 +272,7 @@ fun LiveAudioPipelineSheet(
                         accentColor = Color(0xFFFFB74D),
                         chips = listOf(sessionModeText, seqCounter, driftMs),
                         detail = if (inSession) {
-                            "Mesh active • Sub-15ms sync threshold locked."
+                            "LAN WebSocket active • Encrypted P-256 ECDH session."
                         } else {
                             "Direct hardware clock reference • No active remote drift."
                         },
