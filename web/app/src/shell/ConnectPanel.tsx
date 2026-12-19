@@ -1,9 +1,11 @@
-import { useState, useEffect, type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 import {
+  AlertTriangle,
   Laptop,
+  Pause,
+  Play,
   Smartphone,
-  Tv,
-  Speaker,
+  Trash2,
   X,
   Copy,
   Check,
