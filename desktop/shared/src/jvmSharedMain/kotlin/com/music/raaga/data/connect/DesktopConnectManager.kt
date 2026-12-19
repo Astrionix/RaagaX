@@ -1,0 +1,628 @@
+package com.music.raaga.data.connect
+
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import java.net.InetAddress
+import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
+
+/**
+ * Coordinates Raaga Connect on Desktop (BitChord Connect architecture, LAN-only encrypted WebSocket).
+ *
+ * Keeps paired phones discovered and connected via one-shot unicast mDNS (`_raaga._tcp.local`),
+ * remembered `(host, port)`, and default-gateway hotspot/USB-tether fallback.
+ */
+class DesktopConnectManager(
+    private val store: ConnectStore,
+    private val appVersion: String,
+    private val getLocalState: () -> State,
+    private val getLocalQueue: () -> Queue?,
+    private val getLocalAddons: () -> List<ConnectAddon> = { emptyList() },
+    private val onInstallAddon: (ConnectAddon) -> Unit = {},
+    private val onLoadReceived: (fromName: String, load: Load) -> Unit = { _, _ -> },
+    private val onControlReceived: (Control) -> Unit = {},
+    private val onReleaseReceived: () -> Unit = {},
+    private val onLocalPauseRequested: () -> Unit = {},
+    private val onResumeLocalRequested: (track: ConnectTrack?, positionMs: Long, playing: Boolean) -> Unit = { _, _, _ -> },
+    private val onFavoriteReceived: (id: String, liked: Boolean) -> Unit = { _, _ -> },
+    private val onQueueFromPeer: (fromId: String, queue: Queue) -> Unit = { _, _ -> },
+    private val onToast: (String) -> Unit = {},
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private data class LiveEntry(
+        var found: ConnectDiscovery.Found? = null,
+        var link: ConnectLink? = null,
+        var hello: Hello? = null,
+        var state: State? = null,
+        var stateAt: Long = 0L,
+        var queue: Queue? = null,
+        var addons: List<ConnectAddon>? = null,
+    )
+
+    private val live = ConcurrentHashMap<String, LiveEntry>()
+    private val dialling = ConcurrentHashMap.newKeySet<String>()
+    private val lyricsWaiting = ConcurrentHashMap<String, CompletableDeferred<LyricsAnswer>>()
+
+    private val _enabled = MutableStateFlow(store.enabled)
+    val enabled: StateFlow<Boolean> = _enabled.asStateFlow()
+
+    private val _name = MutableStateFlow(store.customName ?: defaultHostName())
+    val currentDeviceName: StateFlow<String> = _name.asStateFlow()
+
+    private val _devices = MutableStateFlow<List<ConnectPeer>>(emptyList())
+    val devices: StateFlow<List<ConnectPeer>> = _devices.asStateFlow()
+
+    private val _paired = MutableStateFlow<List<PairedDevice>>(store.paired())
+    val paired: StateFlow<List<PairedDevice>> = _paired.asStateFlow()
+
+    private val _pairing = MutableStateFlow<OutgoingPairing?>(null)
+    val pairing: StateFlow<OutgoingPairing?> = _pairing.asStateFlow()
+
+    private val _activeRemoteDevice = MutableStateFlow<ConnectPeer?>(null)
+    val activeRemoteDevice: StateFlow<ConnectPeer?> = _activeRemoteDevice.asStateFlow()
+
+    private val _remoteStatus = MutableStateFlow<State?>(null)
+    val remoteStatus: StateFlow<State?> = _remoteStatus.asStateFlow()
+
+    @Volatile
+    private var servingFor: String? = null
+    @Volatile
+    private var pairingCancel: (() -> Unit)? = null
+    @Volatile
+    private var lastNetwork = ""
+    private var scanJob: Job? = null
+    private var netJob: Job? = null
+    private var publishJob: Job? = null
+    private var lastSentState: State? = null
+    private var lastSentAt = 0L
+    private var lastQueueKey = ""
+
+    fun start() {
+        publishSnapshot()
+        if (_enabled.value) runLoops()
+    }
+
+    fun stop() {
+        haltLoops()
+    }
+
+    fun setEnabled(on: Boolean) {
+        store.enabled = on
+        _enabled.value = on
+        if (on) runLoops() else haltLoops()
+        publishSnapshot()
+    }
+
+    fun updateDeviceName(newName: String) {
+        val trimmed = newName.trim().take(60)
+        if (trimmed.isEmpty()) return
+        store.customName = trimmed
+        _name.value = trimmed
+        live.values.forEach { it.link?.send(DeviceInfo(trimmed)) }
+        publishSnapshot()
+    }
+
+    fun refreshDiscovery() {
+        if (!_enabled.value) return
+        scope.launch { scan() }
+    }
+
+    fun installAddon(addon: ConnectAddon) = onInstallAddon(addon)
+
+    fun announceLike(videoId: String, liked: Boolean) {
+        if (!isPortableTrackId(videoId)) return
+        val msg = Favorite(videoId, liked)
+        live.values.forEach { it.link?.send(msg) }
+    }
+
+    fun announceAutoplay(on: Boolean) {
+        val msg = Control("autoplay", autoplay = on)
+        live.values.forEach { it.link?.send(msg) }
+    }
+
+    suspend fun requestLyricsFromPhone(req: LyricsRequest, timeoutMs: Long = 12_000L): LyricsAnswer? {
+        if (!isPortableTrackId(req.id)) return null
+        val targetId = _activeRemoteDevice.value?.id?.takeIf { live[it]?.link != null }
+            ?: live.entries.firstOrNull { it.value.link != null }?.key
+            ?: return null
+        val link = live[targetId]?.link ?: return null
+        val deferred = CompletableDeferred<LyricsAnswer>()
+        lyricsWaiting[req.id] = deferred
+        try {
+            if (!link.send(req)) return null
+            return withTimeoutOrNull(timeoutMs) { deferred.await() }
+        } finally {
+            lyricsWaiting.remove(req.id, deferred)
+        }
+    }
+
+    fun forget(id: String) {
+        store.forget(id)
+        _paired.value = store.paired()
+        live.remove(id)?.link?.close("forgotten")
+        if (_activeRemoteDevice.value?.id == id) {
+            _activeRemoteDevice.value = null
+            _remoteStatus.value = null
+        }
+        publishSnapshot()
+    }
+
+    fun pair(id: String) {
+        val entry = live[id]
+        val found = entry?.found ?: return
+        val cur = _pairing.value
+        if (cur?.status == OutgoingPairingStatus.CONNECTING || cur?.status == OutgoingPairingStatus.WAITING) return
+        val displayName = entry.hello?.name ?: found.name ?: "Phone"
+        _pairing.value = OutgoingPairing(id, displayName, null, OutgoingPairingStatus.CONNECTING)
+
+        scope.launch {
+            var cancelled = false
+            try {
+                val greeting = ConnectLink.greet(found.host, found.port, own())
+                pairingCancel = {
+                    cancelled = true
+                    greeting.close("cancelled")
+                }
+                val link = ConnectLink.pair(
+                    greeting = greeting,
+                    own = own(),
+                    onCode = { code ->
+                        _pairing.value = OutgoingPairing(id, displayName, code, OutgoingPairingStatus.WAITING)
+                    },
+                    onPaired = { key ->
+                        store.remember(
+                            PairedDevice(
+                                id = greeting.hello.id,
+                                name = greeting.hello.name,
+                                platform = greeting.hello.platform,
+                                form = greeting.hello.form,
+                                key = Base64.getEncoder().encodeToString(key),
+                                pairedAt = System.currentTimeMillis(),
+                                host = found.host,
+                                port = found.port,
+                            ),
+                        )
+                        _paired.value = store.paired()
+                    },
+                    onMessage = { msg -> onMessage(greeting.hello.id, msg) },
+                    onClosed = { onLinkClosed(greeting.hello.id) },
+                )
+                attach(greeting.hello.id, link, found)
+                _pairing.value = OutgoingPairing(id, displayName, _pairing.value?.code, OutgoingPairingStatus.PAIRED)
+            } catch (e: ConnectLink.HandshakeException) {
+                if (!cancelled) {
+                    val status = if (e.code == "declined") OutgoingPairingStatus.DECLINED else OutgoingPairingStatus.FAILED
+                    _pairing.value = OutgoingPairing(id, displayName, null, status, e.message)
+                }
+            } finally {
+                pairingCancel = null
+                publishSnapshot()
+            }
+        }
+    }
+
+    fun cancelPairing() {
+        pairingCancel?.invoke()
+        pairingCancel = null
+        _pairing.value = null
+    }
+
+    // ---- Playback ownership (Desktop -> Phone) ----------------------------------
+
+    fun transferTo(id: String) {
+        val peer = _devices.value.firstOrNull { it.id == id && it.connected } ?: return
+        val link = live[id]?.link ?: return
+        val queue = getLocalQueue()
+        val state = getLocalState()
+        if (queue == null || queue.tracks.isEmpty() || queue.index !in queue.tracks.indices) {
+            _activeRemoteDevice.value = peer
+            _remoteStatus.value = peer.state
+            return
+        }
+        val portableTracks = ArrayList<ConnectTrack>()
+        var mappedIdx = -1
+        queue.tracks.forEachIndexed { idx, t ->
+            if (!isPortableTrackId(t.id)) return@forEachIndexed
+            if (idx == queue.index) mappedIdx = portableTracks.size
+            portableTracks += t
+        }
+        if (mappedIdx < 0) {
+            onToast("Current track can't play on ${peer.name}")
+            return
+        }
+        val load = Load(
+            tracks = portableTracks,
+            index = mappedIdx,
+            positionMs = state.positionMs.coerceAtLeast(0L),
+            playing = state.playing,
+            repeat = state.repeat,
+        )
+        if (!link.send(load)) {
+            onToast("Couldn't reach ${peer.name}")
+            return
+        }
+        onLocalPauseRequested()
+        servingFor = null
+        _activeRemoteDevice.value = peer
+        _remoteStatus.value = peer.state
+    }
+
+    fun loadExplicitQueueToRemote(tracks: List<ConnectTrack>, startIndex: Int, positionMs: Long, playing: Boolean) {
+        val remoteId = _activeRemoteDevice.value?.id ?: return
+        val link = live[remoteId]?.link ?: return
+        val portable = ArrayList<ConnectTrack>()
+        var mapped = -1
+        tracks.forEachIndexed { i, t ->
+            if (!isPortableTrackId(t.id)) return@forEachIndexed
+            if (i == startIndex) mapped = portable.size
+            portable += t
+        }
+        if (portable.isEmpty()) return
+        val idx = if (mapped >= 0) mapped else 0
+        link.send(Load(portable, idx, positionMs.coerceAtLeast(0L), playing, getLocalState().repeat))
+    }
+
+    fun takeBack() {
+        val remote = _activeRemoteDevice.value ?: return
+        val entry = live[remote.id]
+        val status = entry?.state ?: _remoteStatus.value
+        val pos = remote.positionNow(System.currentTimeMillis())
+        entry?.link?.send(Release(stop = true))
+        _activeRemoteDevice.value = null
+        _remoteStatus.value = null
+        onResumeLocalRequested(status?.track, pos, status?.playing == true)
+    }
+
+    fun sendPlay() = sendControl(Control("play")) { it.copy(playing = true) }
+    fun sendPause() = sendControl(Control("pause")) { it.copy(playing = false) }
+    fun sendToggle() {
+        val playing = _remoteStatus.value?.playing ?: false
+        if (playing) sendPause() else sendPlay()
+    }
+    fun sendNext() = sendControl(Control("next"))
+    fun sendPrevious() = sendControl(Control("previous"))
+    fun sendSeek(positionMs: Long) = sendControl(Control("seek", positionMs = positionMs.coerceAtLeast(0L))) {
+        it.copy(positionMs = positionMs.coerceAtLeast(0L))
+    }
+    fun sendVolume(volume: Float) = sendControl(Control("volume", volume = volume.coerceIn(0f, 1f))) {
+        it.copy(volume = volume.coerceIn(0f, 1f))
+    }
+    fun sendRepeat(mode: Int) = sendControl(Control("repeat", repeat = ConnectRepeat.fromMode(mode))) {
+        it.copy(repeat = ConnectRepeat.fromMode(mode))
+    }
+    fun sendShuffle(on: Boolean) = sendControl(Control("shuffle", shuffle = on)) {
+        it.copy(shuffle = on)
+    }
+
+    private fun sendControl(control: Control, optimistic: ((State) -> State)? = null) {
+        val remoteId = _activeRemoteDevice.value?.id ?: return
+        live[remoteId]?.link?.send(control)
+        if (optimistic != null) {
+            val cur = _remoteStatus.value ?: return
+            _remoteStatus.value = optimistic(cur)
+        }
+    }
+
+    // ---- Background loops -------------------------------------------------------
+
+    private fun runLoops() {
+        lastNetwork = ConnectDiscovery.networkSignature()
+        scope.launch { scan() }
+        scanJob?.cancel()
+        scanJob = scope.launch {
+            while (isActive) {
+                delay(SCAN_MS)
+                if (store.paired().any { live[it.id]?.link == null }) {
+                    scan()
+                }
+            }
+        }
+        netJob?.cancel()
+        netJob = scope.launch {
+            while (isActive) {
+                delay(NETWORK_POLL_MS)
+                val now = ConnectDiscovery.networkSignature()
+                if (now != lastNetwork) {
+                    lastNetwork = now
+                    live.entries.removeIf { it.value.link == null }
+                    scan()
+                }
+            }
+        }
+        publishJob?.cancel()
+        publishJob = scope.launch {
+            while (isActive) {
+                delay(PUBLISH_TICK_MS)
+                publishLocalState(force = false)
+            }
+        }
+    }
+
+    private fun haltLoops() {
+        scanJob?.cancel(); scanJob = null
+        netJob?.cancel(); netJob = null
+        publishJob?.cancel(); publishJob = null
+        pairingCancel?.invoke(); pairingCancel = null
+        live.values.forEach { it.link?.close("off") }
+        live.clear()
+        _activeRemoteDevice.value = null
+        _remoteStatus.value = null
+    }
+
+    private suspend fun scan() {
+        val mdns = ConnectDiscovery.browse()
+        val gws = ConnectDiscovery.gateways()
+        val candidates = ArrayList<ConnectDiscovery.Found>(mdns)
+        for (p in store.paired()) {
+            val host = p.host
+            if (!host.isNullOrBlank() && candidates.none { it.id == p.id }) {
+                candidates += ConnectDiscovery.Found(p.id, p.name, host, p.port ?: ConnectProtocol.DEFAULT_PORT, "remembered")
+            }
+        }
+        for (gw in gws) {
+            if (candidates.none { it.host == gw }) {
+                candidates += ConnectDiscovery.Found(null, null, gw, ConnectProtocol.DEFAULT_PORT, "gateway")
+            }
+        }
+        candidates.forEach { candidate ->
+            scope.launch { consider(candidate) }
+        }
+    }
+
+    private suspend fun consider(candidate: ConnectDiscovery.Found) {
+        if (candidate.id != null && live[candidate.id]?.link != null) return
+        val key = "${candidate.host}:${candidate.port}"
+        if (!dialling.add(key)) return
+        try {
+            val timeout = if (candidate.via == "mdns") 3_000L else 1_500L
+            val greeting = ConnectLink.greet(candidate.host, candidate.port, own(), timeout)
+            val id = greeting.hello.id
+            val found = candidate.copy(id = id, name = greeting.hello.name)
+            val entry = live.computeIfAbsent(id) { LiveEntry() }
+            entry.found = found
+            entry.hello = greeting.hello
+            if (entry.link != null) {
+                greeting.close("duplicate")
+                return
+            }
+            val paired = store.find(id)
+            if (paired == null) {
+                greeting.close("later")
+                publishSnapshot()
+                return
+            }
+            if (greeting.hello.known != true) {
+                greeting.close("unpaired")
+                store.forget(id)
+                _paired.value = store.paired()
+                publishSnapshot()
+                return
+            }
+            val keyBytes = Base64.getDecoder().decode(paired.key)
+            val link = ConnectLink.resume(
+                greeting = greeting,
+                key = keyBytes,
+                own = own(),
+                onMessage = { msg -> onMessage(id, msg) },
+                onClosed = { onLinkClosed(id) },
+            )
+            attach(id, link, found)
+        } catch (e: ConnectLink.HandshakeException) {
+            if (e.code == "unpaired" && candidate.id != null) {
+                store.forget(candidate.id)
+                _paired.value = store.paired()
+            }
+        } finally {
+            dialling.remove(key)
+        }
+    }
+
+    private fun attach(id: String, link: ConnectLink, found: ConnectDiscovery.Found) {
+        val entry = live.computeIfAbsent(id) { LiveEntry() }
+        entry.link?.close("replaced")
+        entry.link = link
+        entry.found = found
+        store.updateLocation(id, found.host, found.port, link.peer.name)
+        _paired.value = store.paired()
+        link.send(AddonsRequest)
+        publishSnapshot()
+        publishLocalState(force = true)
+    }
+
+    private fun onLinkClosed(id: String) {
+        val entry = live[id] ?: return
+        entry.link = null
+        entry.state = null
+        entry.queue = null
+        if (_activeRemoteDevice.value?.id == id) {
+            _activeRemoteDevice.value = null
+            _remoteStatus.value = null
+        }
+        if (servingFor == id) servingFor = null
+        publishSnapshot()
+        if (_enabled.value) {
+            scope.launch {
+                delay(2_000L)
+                scan()
+            }
+        }
+    }
+
+    private fun onMessage(fromId: String, message: ConnectMessage) {
+        val entry = live.computeIfAbsent(fromId) { LiveEntry() }
+        when (message) {
+            is State -> {
+                entry.state = message
+                entry.stateAt = System.currentTimeMillis()
+                if (_activeRemoteDevice.value?.id == fromId) {
+                    _remoteStatus.value = message
+                }
+            }
+            is Queue -> {
+                entry.queue = message
+                if (servingFor == fromId) onQueueFromPeer(fromId, message)
+            }
+            is Addons -> {
+                entry.addons = message.addons
+                publishSnapshot()
+            }
+            AddonsRequest -> entry.link?.send(Addons(getLocalAddons()))
+            is DeviceInfo -> {
+                store.rename(fromId, message.name)
+                _paired.value = store.paired()
+                entry.hello = entry.hello?.copy(name = message.name)
+                publishSnapshot()
+            }
+            is Load -> {
+                val portable = ArrayList<ConnectTrack>()
+                var mapped = -1
+                message.tracks.forEachIndexed { idx, t ->
+                    if (!isPortableTrackId(t.id)) return@forEachIndexed
+                    if (idx == message.index) mapped = portable.size
+                    portable += t
+                }
+                if (mapped < 0) {
+                    entry.link?.send(ConnectError("unplayable"))
+                    return
+                }
+                _activeRemoteDevice.value = null
+                _remoteStatus.value = null
+                servingFor = fromId
+                val fromName = store.find(fromId)?.name ?: entry.hello?.name ?: "Phone"
+                onLoadReceived(fromName, message.copy(tracks = portable, index = mapped))
+                scope.launch {
+                    delay(120L)
+                    publishLocalState(force = true)
+                }
+            }
+            is Control -> {
+                onControlReceived(message)
+                scope.launch {
+                    delay(80L)
+                    publishLocalState(force = true)
+                }
+            }
+            is Release -> {
+                if (servingFor == fromId) {
+                    servingFor = null
+                    onLocalPauseRequested()
+                }
+            }
+            is Ping -> entry.link?.send(Pong(message.at))
+            is LyricsAnswer -> lyricsWaiting[message.id]?.complete(message)
+            is Favorite -> if (isPortableTrackId(message.id)) onFavoriteReceived(message.id, message.liked)
+            is ConnectError -> if (message.code == "unplayable" && _activeRemoteDevice.value?.id == fromId) {
+                _activeRemoteDevice.value = null
+                _remoteStatus.value = null
+                onToast("That track can't play on the phone")
+            }
+            else -> Unit
+        }
+        if (message !is State && message !is Queue) return
+        publishSnapshot()
+    }
+
+    private fun publishLocalState(force: Boolean) {
+        val activeLinks = live.values.mapNotNull { it.link }
+        if (activeLinks.isEmpty()) return
+        val remoteActive = _activeRemoteDevice.value != null
+        val raw = getLocalState()
+        val state = if (remoteActive) raw.copy(active = false, playing = false) else raw
+        val now = System.currentTimeMillis()
+        val prev = lastSentState
+        val expected = prev?.let {
+            if (it.playing && !it.buffering) it.positionMs + ((now - lastSentAt) * it.rate).toLong() else it.positionMs
+        }
+        val changed = prev == null ||
+            prev.copy(positionMs = 0, durationMs = 0) != state.copy(positionMs = 0, durationMs = 0) ||
+            abs((expected ?: 0L) - state.positionMs) > DRIFT_MS ||
+            now - lastSentAt > 15_000L
+        if (force || changed) {
+            lastSentState = state
+            lastSentAt = now
+            activeLinks.forEach { it.send(state) }
+        }
+        if (remoteActive) return
+        val q = getLocalQueue() ?: return
+        val key = q.tracks.joinToString(",") { it.id } + "@${q.index}"
+        if (force || key != lastQueueKey) {
+            lastQueueKey = key
+            activeLinks.forEach { it.send(q) }
+        }
+    }
+
+    private fun publishSnapshot() {
+        val pairedList = store.paired()
+        val pairedMap = pairedList.associateBy { it.id }
+        val ids = LinkedHashSet<String>()
+        ids.addAll(pairedList.map { it.id })
+        ids.addAll(live.keys)
+        val snapshot = ids.map { id ->
+            val p = pairedMap[id]
+            val e = live[id]
+            ConnectPeer(
+                id = id,
+                name = p?.name ?: e?.hello?.name ?: e?.found?.name ?: "Phone",
+                platform = p?.platform ?: e?.hello?.platform ?: "android",
+                form = p?.form ?: e?.hello?.form ?: "phone",
+                paired = p != null,
+                connected = e?.link != null,
+                state = e?.state,
+                stateAt = e?.stateAt ?: 0L,
+                queue = e?.queue,
+                addons = e?.addons,
+                host = e?.found?.host ?: p?.host,
+                port = e?.found?.port ?: p?.port,
+            )
+        }
+        _devices.value = snapshot
+        _activeRemoteDevice.value?.id?.let { rid ->
+            _activeRemoteDevice.value = snapshot.firstOrNull { it.id == rid && it.connected }
+        }
+    }
+
+    private fun own(): ConnectLink.Own {
+        val os = System.getProperty("os.name", "").lowercase()
+        val platform = when {
+            os.contains("win") -> "windows"
+            os.contains("mac") -> "macos"
+            else -> "linux"
+        }
+        return ConnectLink.Own(
+            id = store.deviceId,
+            name = _name.value,
+            platform = platform,
+            form = store.form,
+            app = appVersion,
+        )
+    }
+
+    companion object {
+        private const val SCAN_MS = 12_000L
+        private const val NETWORK_POLL_MS = 4_000L
+        private const val PUBLISH_TICK_MS = 250L
+        private const val DRIFT_MS = 250L
+
+        fun defaultHostName(): String {
+            val host = runCatching { InetAddress.getLocalHost().hostName }.getOrDefault("PC")
+            val stripped = host.removeSuffix(".local").removeSuffix(".LOCAL")
+            return if (System.getProperty("os.name", "").contains("Mac", ignoreCase = true)) {
+                stripped.replace('-', ' ')
+            } else {
+                stripped
+            }
+        }
+    }
+}
