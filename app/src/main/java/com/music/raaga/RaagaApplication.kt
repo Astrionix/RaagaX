@@ -138,7 +138,7 @@ class RaagaApplication : Application(), SingletonImageLoader.Factory {
                 com.music.raaga.download.PlaylistSyncWorker.init(this@RaagaApplication)
             }
             com.music.raaga.data.backup.SmartBackupManager.scheduleOrUpdateWork(this@RaagaApplication)
-            com.music.raaga.data.connect.RaagaPairingStore.init(this@RaagaApplication)
+            com.music.raaga.data.connect.AndroidConnect.init(this@RaagaApplication)
             ListenTogether.init(this@RaagaApplication)
             SearchHistory.init(this@RaagaApplication)
             Downloads.init(this@RaagaApplication)
