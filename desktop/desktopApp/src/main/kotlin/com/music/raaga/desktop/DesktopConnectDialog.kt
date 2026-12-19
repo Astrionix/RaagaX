@@ -467,40 +467,22 @@ internal fun ConnectDeviceContent(
                                     else -> "Away / not on this network"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (isConnecting || isCurrentlyActive || isOnline) ConnectGreen else DesktopSecondary,
+                                color = if (isCurrent || isOnline) ConnectGreen else DesktopSecondary,
                             )
                         }
-
-                        if (isConnecting) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                color = ConnectGreen,
-                                strokeWidth = 2.dp,
-                            )
-                            Spacer(Modifier.width(6.dp))
-                        }
-
-                        IconButton(
-                            onClick = { connectManager.unpairDevice(paired.id) },
-                            modifier = Modifier.size(28.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.DeleteOutline,
-                                contentDescription = "Unpair",
-                                tint = DesktopSecondary.copy(alpha = 0.6f),
-                                modifier = Modifier.size(16.dp),
-                            )
+                        IconButton(onClick = { connectManager.forget(device.id) }, modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "Forget", tint = DesktopSecondary.copy(alpha = 0.6f), modifier = Modifier.size(16.dp))
                         }
                     }
                 }
             }
         }
 
-        // AVAILABLE UNPAIRED DEVICES
-        if (unpairedDevices.isNotEmpty()) {
+        // DISCOVERED NEARBY PHONES (UNPAIRED)
+        if (discoveredUnpaired.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = "AVAILABLE DEVICES (${unpairedDevices.size})",
+                    text = "NEARBY PHONES (${discoveredUnpaired.size})",
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
                     color = DesktopSecondary,
