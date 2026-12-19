@@ -1,28 +1,53 @@
 import { create } from 'zustand';
-import { ytAuthSnapshot } from '@/extension/useYtAuth';
-import { getAudio, getPlayhead, usePlayer } from '@/state/player';
-import type {
-  ConnectDevice,
-  ConnectDeviceStatus,
-  ConnectHandoffPacket,
-  ConnectControlCommand,
-  ConnectTrack,
-  PairedDevice,
+import { getPlayhead, usePlayer } from '@/state/player';
+import {
+  agree,
+  CryptoChannel,
+  fromBase64,
+  generateKeyPair,
+  nonce,
+  pairingCode,
+  pairingKey,
+  randomId,
+  sessionKeys,
+  toBase64,
+  transcript,
+} from './crypto';
+import {
+  CONNECT_DEFAULT_PORT,
+  CONNECT_PATH,
+  CONNECT_QUEUE_AHEAD,
+  CONNECT_QUEUE_BEHIND,
+  CONNECT_VERSION,
+  isPortableTrackId,
+  type ConnectMessage,
+  type ConnectTrack,
+  type ControlMessage,
+  type HelloMessage,
+  type OutgoingPairingState,
+  type PairedDevice,
+  type StateMessage,
 } from './types';
 
-const CLOUDFLARE_WS_URL = 'wss://raaga-connect-relay.pekrajareddy.workers.dev/ws';
-const SUPABASE_API_KEY =
-  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InB1ZnV1dnRubnF1Ymh1cGdhb3ZnIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTEzODU5MDEsImV4cCI6MjEwNjk2MTkwMX0.KaHtyBPskoT_I2LZPcKcLfMPbbWO15Q0NaF5rFUitQA';
-const SUPABASE_WS_URL = `wss://pufuuvtnnqubhupgaovg.supabase.co/realtime/v1/websocket?apikey=${SUPABASE_API_KEY}&vsn=1.0.0`;
+/**
+ * Raaga Connect on Web (LAN-only encrypted WebSocket client — zero cloud relay).
+ *
+ * Browsers cannot run mDNS, read routing tables, or listen on a TCP port, so the user
+ * enters the phone's LAN `host:port` (default port 47231). Pairing uses the exact same
+ * ephemeral P-256 ECDH + 6-digit visual SAS + AES-256-GCM binary framing as Android and Desktop.
+ */
 
 const DEVICE_ID_KEY = 'raaga:connect:deviceId';
 const PAIRED_KEY = 'raaga:connect:paired';
-const SYNC_KEY = 'raaga:connect:syncKey';
+const LAST_HOST_KEY = 'raaga:connect:lastHost';
+
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
 
 function getOrCreateDeviceId(): string {
   let id = localStorage.getItem(DEVICE_ID_KEY);
   if (!id) {
-    id = 'web_' + Math.random().toString(36).substring(2, 10);
+    id = randomId();
     localStorage.setItem(DEVICE_ID_KEY, id);
   }
   return id;
