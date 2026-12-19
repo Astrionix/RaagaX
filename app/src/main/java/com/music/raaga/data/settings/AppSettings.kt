@@ -10,6 +10,10 @@ import androidx.annotation.StringRes
 import com.music.raaga.R
 import com.music.raaga.BuildConfig
 import com.music.raaga.auth.AuthStore
+import com.music.raaga.data.Http
+import com.music.raaga.data.proxy.ProxyConfig
+import com.music.raaga.data.proxy.ProxyProtocol
+import com.music.raaga.data.proxy.ProxyRouter
 import com.music.raaga.data.model.Song
 import com.music.raaga.data.lyrics.LyricsSource
 import com.music.raaga.data.sources.SourceKind
@@ -558,6 +562,48 @@ object AppSettings {
 
     /** Keep playing similar music once the queue runs out. */
     val autoplay = MutableStateFlow(true)
+
+    /** Automatically resume playback when a Bluetooth audio device connects. */
+    val autoPlayOnBluetoothConnection = MutableStateFlow(false)
+
+    /** App-wide proxy settings (password is stored encrypted in [authStore]). */
+    val proxyEnabled = MutableStateFlow(false)
+    val proxyProtocol = MutableStateFlow(ProxyProtocol.HTTP)
+    val proxyHost = MutableStateFlow("")
+    val proxyPort = MutableStateFlow(0)
+    val proxyUsername = MutableStateFlow("")
+    val proxyPassword = MutableStateFlow("")
+
+    val proxyConfig: ProxyConfig
+        get() = ProxyConfig(
+            enabled = proxyEnabled.value,
+            protocol = proxyProtocol.value,
+            host = proxyHost.value,
+            port = proxyPort.value,
+            username = proxyUsername.value,
+            password = proxyPassword.value,
+        )
+
+    /** App-level toggle for haptic feedback (system touch feedback must also be enabled). */
+    val hapticFeedbackEnabled = MutableStateFlow(true)
+
+    /** Keep the screen awake while the Now Playing sheet is open. */
+    val keepScreenOn = MutableStateFlow(false)
+
+    /** Hides the drag handle at the top of the main player; dragging down still closes it. */
+    val hidePlayerHandle = MutableStateFlow(false)
+
+    /** Stops artist background looping videos while keeping album animated covers. */
+    val disableArtistVideo = MutableStateFlow(false)
+
+    /** Gives still covers in the full-bleed player a 3:4 frame. */
+    val portraitCoverArt = MutableStateFlow(false)
+
+    /** Draw YouTube's Listen again shelf as a Speed dial grid at the top of Home. */
+    val homeSpeedDial = MutableStateFlow(false)
+
+    /** Hide Home's category chips row. */
+    val hideHomeChips = MutableStateFlow(false)
 
     /** Whether the queue is held in shuffled order (Mix button). */
     val shuffleEnabled = MutableStateFlow(false)
@@ -1139,6 +1185,11 @@ object AppSettings {
     val listenBrainzEnabled = MutableStateFlow(false)
     val listenBrainzToken = MutableStateFlow("")
     val listenBrainzPrimaryArtistOnly = MutableStateFlow(false)
+    val resonanceEnabled = MutableStateFlow(false)
+    val resonanceServer = MutableStateFlow("")
+    val resonanceUsername = MutableStateFlow("")
+    val resonanceApiKey = MutableStateFlow("")
+    val resonancePrimaryArtistOnly = MutableStateFlow(false)
     val spotifySpdcToken = MutableStateFlow("")
     /** Mirror hearts (like / unlike) to Spotify's Liked Songs when Spotify is connected. */
     val spotifyLikeSync = MutableStateFlow(false)
