@@ -95,10 +95,10 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.raaga.R
 import com.music.raaga.data.connect.AndroidConnect
-import com.music.raaga.data.connect.ConnectDevice
 import com.music.raaga.data.connect.ConnectDeviceType
-import com.music.raaga.data.connect.PairedDeviceWithStatus
-import com.music.raaga.data.connect.RaagaConnectManager
+import com.music.raaga.data.connect.ConnectPeer
+import com.music.raaga.data.connect.LanConnect
+import com.music.raaga.data.connect.PairedDevice
 import com.music.raaga.playback.AudioOutputStatus
 import com.music.raaga.playback.AudioRouting
 import com.music.raaga.playback.cast.CastController
@@ -155,7 +155,10 @@ internal fun AudioOutputSheet(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // Connect to device feature removed from UI
+            RaagaConnectSection(
+                connectManager = AndroidConnect.manager,
+                activeRemote = AndroidConnect.manager.activeRemoteDevice.collectAsStateWithLifecycle().value,
+            )
 
             // Local phone audio routing & Google Cast
             Column(
@@ -720,8 +723,8 @@ private val ConnectGreen = Color(0xFF1DB954)
 
 @Composable
 private fun RaagaConnectSection(
-    connectManager: RaagaConnectManager,
-    activeRemote: ConnectDevice?,
+    connectManager: LanConnect,
+    activeRemote: ConnectPeer?,
     modifier: Modifier = Modifier,
 ) {
     val haptics = rememberHaptics()
