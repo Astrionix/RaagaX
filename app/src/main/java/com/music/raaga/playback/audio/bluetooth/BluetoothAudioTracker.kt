@@ -346,18 +346,14 @@ class BluetoothAudioTracker(private val context: Context) {
     internal fun parseCodecConfigTyped(
         codecConfig: android.bluetooth.BluetoothCodecConfig,
         deviceName: String,
+        selectableCodecs: List<String> = emptyList(),
     ): BluetoothTelemetry {
         val codecType = codecConfig.codecType
         val sampleRateMask = codecConfig.sampleRate
         val bitsMask = codecConfig.bitsPerSample
         val codecSpecific1 = codecConfig.codecSpecific1
 
-        val codecName: String = try {
-            val nameMethod = codecConfig.javaClass.getMethod("getCodecName")
-            (nameMethod.invoke(codecConfig) as? String)?.takeIf { it.isNotBlank() }
-        } catch (_: Throwable) {
-            null
-        } ?: mapCodecType(codecType)
+        val codecName = typedCodecName(codecConfig)
 
         val sampleRateHz = mapSampleRate(sampleRateMask)
         val bitDepth = mapBitDepth(bitsMask)
@@ -389,6 +385,7 @@ class BluetoothAudioTracker(private val context: Context) {
             mode = mode,
             isAuthoritative = true,
             lastUpdatedMs = SystemClock.elapsedRealtime(),
+            selectableCodecs = selectableCodecs,
         )
     }
 
