@@ -113,28 +113,52 @@ export function ConnectPanel() {
                   </div>
                 </div>
               </div>
-              {activeRemoteDevice && (
+              {activeRemoteId && (
                 <button
-                  onClick={transferBack}
-                  className="mt-3 w-full rounded-lg bg-white/10 hover:bg-white/15 py-2 type-subheadline font-semibold text-primary transition-colors text-center cursor-pointer"
+                  onClick={() => sendControl(remoteStatus?.playing ? 'pause' : 'play')}
+                  className="grid size-9 place-items-center rounded-full bg-white/15 hover:bg-white/25 cursor-pointer flex-none"
+                  aria-label={remoteStatus?.playing ? 'Pause' : 'Play'}
                 >
-                  Switch playback back to this computer
+                  {remoteStatus?.playing ? <Pause size={16} /> : <Play size={16} />}
                 </button>
               )}
             </div>
 
-            {/* Paired Devices Section */}
-            {pairedDevices.length > 0 && (
-              <div>
-                <div className="px-1 mb-2 text-[11px] font-bold tracking-wider text-secondary uppercase">
-                  Paired Devices ({pairedDevices.length})
-                </div>
-                <div className="space-y-1.5">
-                  {pairedDevices.map((paired) => {
-                    const onlineDev = discoveredDevices.find((d) => d.id === paired.id);
-                    const isOnline = Boolean(onlineDev);
-                    const isConnecting = connectingDeviceId === paired.id;
-                    const isCurrent = activeRemoteDevice?.id === paired.id;
+            <div className="flex gap-2">
+              {activeRemoteId ? (
+                <button
+                  onClick={takeBack}
+                  className="flex-1 rounded-lg bg-white/12 hover:bg-white/20 py-2 type-subheadline font-semibold text-primary cursor-pointer"
+                >
+                  Play here instead
+                </button>
+              ) : (
+                <button
+                  onClick={handleTransfer}
+                  className="flex-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 py-2 type-subheadline font-semibold text-black cursor-pointer"
+                >
+                  Play on {connectedDevice.name}
+                </button>
+              )}
+              <button
+                onClick={disconnect}
+                className="rounded-lg bg-white/10 hover:bg-red-500/20 hover:text-red-300 px-3 py-2 text-xs font-semibold text-secondary cursor-pointer"
+              >
+                Disconnect
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="rounded-xl border border-quaternary bg-secondary/25 p-3.5 flex items-center gap-3">
+            <div className="grid size-10 place-items-center rounded-full bg-white/10 text-secondary">
+              <Laptop size={20} />
+            </div>
+            <div>
+              <div className="type-body-emphasized text-primary">This Browser</div>
+              <div className="type-caption-1 text-secondary">Playing locally</div>
+            </div>
+          </div>
+        )}
 
                     return (
                       <div
