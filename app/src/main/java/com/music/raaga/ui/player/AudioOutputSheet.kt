@@ -978,234 +978,126 @@ private fun RaagaConnectSection(
                 )
             }
         } else {
-            pairedDevicesWithStatus.forEach { item ->
-                val paired = item.paired
-                val isOnline = item.isOnline
-                val onlineDev = item.onlineDevice
-                val isConnecting = connectingDeviceId == paired.id
-                val isCurrentlyActive = activeRemote?.id == paired.id
-                val interactionSource = remember { MutableInteractionSource() }
-                val isPressed by interactionSource.collectIsPressedAsState()
-                val pressScale by animateFloatAsState(
-                    targetValue = if (isPressed && isOnline && !isCurrentlyActive && !isConnecting) 0.97f else 1f,
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioNoBouncy,
-                        stiffness = Spring.StiffnessMediumLow,
-                    ),
-                    label = "pairedDeviceScale",
-                )
-
-                Row(
+            paired.forEach { device: PairedDevice ->
+                val peer = peers.firstOrNull { it.id == device.id }
+                val isOnline = peer != null
+                val isActive = activeRemote?.id == device.id
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .graphicsLayer {
-                            scaleX = pressScale
-                            scaleY = pressScale
-                        }
                         .liquidGlassCard(
-                            active = isCurrentlyActive,
-                            accentBorder = if (isCurrentlyActive) ConnectGreen else null,
+                            active = isActive,
+                            accentBorder = if (isActive) ConnectGreen else null,
                         )
-                        .clickable(
-                            interactionSource = interactionSource,
-                            indication = null,
-                            enabled = isOnline && !isCurrentlyActive && !isConnecting,
-                        ) {
+                        .clickable(enabled = isOnline && !isActive) {
                             haptics.play(Haptic.Select)
-                            if (onlineDev != null) {
-                                connectManager.transferLocalPlaybackTo(onlineDev)
-                            }
+                            connectManager.selectPeer(device.id)
                         }
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(if (isOnline) ConnectGreen.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.06f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = when (paired.type) {
-                                ConnectDeviceType.PHONE -> Icons.Rounded.PhoneAndroid
-                                ConnectDeviceType.DESKTOP -> Icons.Rounded.Tv
-                                ConnectDeviceType.SPEAKER -> Icons.Rounded.Speaker
-                            },
-                            contentDescription = null,
-                            tint = if (isOnline) ConnectGreen else Color.White.copy(alpha = 0.4f),
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-
-                    Spacer(Modifier.width(13.dp))
-
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = paired.name,
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = if (isOnline) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (isOnline) Color.White else Color.White.copy(alpha = 0.6f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        val statusText = when {
-                            isConnecting -> "Connecting to ${paired.name}..."
-                            isCurrentlyActive -> "Currently Playing"
-                            isOnline && onlineDev?.isCloud == true -> "Online • Cloud Relay (Tap to play)"
-                            isOnline -> "Online • Local Wi-Fi (Tap to play)"
-                            else -> "Offline"
-                        }
-                        Text(
-                            text = statusText,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = when {
-                                isConnecting || isCurrentlyActive || isOnline -> ConnectGreen
-                                else -> Color.White.copy(alpha = 0.4f)
-                            },
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-
-                    if (isConnecting) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            color = ConnectGreen,
-                            strokeWidth = 2.dp,
-                        )
-                        Spacer(Modifier.width(8.dp))
-                    }
-
-                    // Delete / Unpair Button
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .clickable {
-                                haptics.play(Haptic.Select)
-                                connectManager.unpairDevice(paired.id)
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.DeleteOutline,
-                            contentDescription = "Unpair device",
-                            tint = Color.White.copy(alpha = 0.35f),
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
-            }
-        }
-
-        // 5. AVAILABLE DEVICES (Local Wi-Fi / Cloud)
-        if (unpairedDevices.isNotEmpty()) {
-            Text(
-                text = "AVAILABLE DEVICES (${unpairedDevices.size})",
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.Bold,
-                color = Color.White.copy(alpha = 0.5f),
-                letterSpacing = 1.2.sp,
-                modifier = Modifier.padding(horizontal = 2.dp),
-            )
-
-            unpairedDevices.forEach { device ->
-                val isConnecting = connectingDeviceId == device.id
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .liquidGlassCard(active = false)
-                        .clickable(enabled = !isConnecting) {
-                            haptics.play(Haptic.Select)
-                            connectManager.transferLocalPlaybackTo(
-                                target = device,
-                                onSuccess = {
-                                    connectManager.pairDeviceDirectly(device)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(if (isOnline) ConnectGreen.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.06f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = if (device.form == "phone" || device.form == "tablet") {
+                                    Icons.Rounded.PhoneAndroid
+                                } else {
+                                    Icons.Rounded.Tv
                                 },
-                                onError = {
-                                    showPairingCard = true
-                                    pairTab = 0
-                                }
+                                contentDescription = null,
+                                tint = if (isOnline) ConnectGreen else Color.White.copy(alpha = 0.4f),
+                                modifier = Modifier.size(18.dp),
                             )
                         }
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(ConnectGreen.copy(alpha = 0.15f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = when (device.type) {
-                                ConnectDeviceType.PHONE -> Icons.Rounded.PhoneAndroid
-                                ConnectDeviceType.DESKTOP -> Icons.Rounded.Tv
-                                ConnectDeviceType.SPEAKER -> Icons.Rounded.Speaker
-                            },
-                            contentDescription = null,
-                            tint = ConnectGreen,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-
-                    Spacer(Modifier.width(12.dp))
-
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = device.name,
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color.White.copy(alpha = 0.9f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        val statusText = when {
-                            isConnecting -> "Connecting to ${device.name}..."
-                            device.isCloud -> "Discovered via Cloud • Tap to play"
-                            else -> "Discovered on Local Wi-Fi • Tap to play"
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = peer?.name ?: device.name,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (isOnline) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (isOnline) Color.White else Color.White.copy(alpha = 0.6f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = when {
+                                    isActive -> "Playing here (remote active)"
+                                    peer != null -> peer.state?.track?.takeIf { peer.state?.active == true }
+                                        ?.let { "Playing ${it.title} • Tap to transfer" }
+                                        ?: "Connected on LAN • Tap to play here"
+                                    else -> "Not on this network"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isOnline) ConnectGreen else Color.White.copy(alpha = 0.4f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
-                        Text(
-                            text = statusText,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = ConnectGreen,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .clickable {
+                                    haptics.play(Haptic.Select)
+                                    connectManager.forget(device.id)
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = "Forget device",
+                                tint = Color.White.copy(alpha = 0.4f),
+                                modifier = Modifier.size(17.dp),
+                            )
+                        }
                     }
 
-                    if (isConnecting) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            color = ConnectGreen,
-                            strokeWidth = 2.dp,
-                        )
-                        Spacer(Modifier.width(8.dp))
-                    }
-
-                    // 1-Tap Pair Button
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(ConnectGreen.copy(alpha = 0.2f))
-                            .clickable {
-                                haptics.play(Haptic.Select)
-                                connectManager.pairDeviceDirectly(device)
-                                showPairingCard = true
-                                pairTab = 0
+                    val addons = peer?.addons.orEmpty()
+                    if (addons.isNotEmpty()) {
+                        addons.forEach { addon ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(start = 48.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = addon.name,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White.copy(alpha = 0.8f),
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (connectManager.hasAddon(addon.url)) {
+                                    Text(
+                                        text = "Added",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White.copy(alpha = 0.45f),
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    )
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(ConnectGreen.copy(alpha = 0.2f))
+                                            .clickable { connectManager.installAddon(addon) }
+                                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                                    ) {
+                                        Text(
+                                            text = "Add",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = ConnectGreen,
+                                        )
+                                    }
+                                }
                             }
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "+ Pair",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = ConnectGreen,
-                        )
+                        }
                     }
                 }
             }
