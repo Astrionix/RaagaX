@@ -51,39 +51,19 @@ export function ConnectPanel() {
     }
   };
 
-  const handleSubmitCode = async (e: FormEvent) => {
-    e.preventDefault();
-    if (enteredCode.length !== 6) return;
-    await submitPairCode(enteredCode);
-    setEnteredCode('');
-  };
-
-  const renderDeviceIcon = (type: string, size = 18) => {
-    switch (type) {
-      case 'PHONE':
-        return <Smartphone size={size} />;
-      case 'SPEAKER':
-        return <Speaker size={size} />;
-      default:
-        return <Tv size={size} />;
-    }
-  };
-
-  // Combine discovered and paired
-  const pairedIds = new Set(pairedDevices.map((p) => p.id));
-  const otherDiscovered = discoveredDevices.filter((d) => !pairedIds.has(d.id));
+  const connectedDevice = pairedDevices.find((p) => p.id === connectedDeviceId) ?? null;
 
   return (
     <div className="flex h-full flex-col select-none overflow-hidden text-primary">
-      {/* Header Bar */}
+      {/* Header */}
       <div className="flex h-14 flex-none items-center justify-between border-b border-quaternary px-5">
         <div className="flex items-center gap-2.5">
           <div
             className={`grid size-8 place-items-center rounded-lg transition-colors ${
-              activeRemoteDevice ? 'bg-emerald-500/20 text-emerald-400' : 'bg-key/10 text-key'
+              connectedDeviceId ? 'bg-emerald-500/20 text-emerald-400' : 'bg-key/10 text-key'
             }`}
           >
-            <ConnectIcon size={18} connected={Boolean(activeRemoteDevice)} />
+            <ConnectIcon size={18} connected={Boolean(connectedDeviceId)} />
           </div>
           <div>
             <h3 className="type-title-3-emphasized leading-none text-primary">Connect to a Device</h3>
