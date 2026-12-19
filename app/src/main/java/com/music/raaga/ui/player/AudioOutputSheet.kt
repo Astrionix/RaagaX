@@ -846,7 +846,6 @@ private fun RaagaConnectSection(
                 }
             }
         } else {
-            // CURRENT LOCAL DEVICE CARD
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -856,21 +855,19 @@ private fun RaagaConnectSection(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(38.dp)
                         .clip(CircleShape)
-                        .background(ConnectGreen.copy(alpha = 0.18f)),
+                        .background(if (enabled) ConnectGreen.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.08f)),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.PhoneAndroid,
                         contentDescription = null,
-                        tint = ConnectGreen,
-                        modifier = Modifier.size(22.dp),
+                        tint = if (enabled) ConnectGreen else Color.White.copy(alpha = 0.5f),
+                        modifier = Modifier.size(20.dp),
                     )
                 }
-
-                Spacer(Modifier.width(13.dp))
-
+                Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     if (isEditingName) {
                         Row(
