@@ -378,49 +378,51 @@ export const useConnect = create<ConnectState>()((set, get) => ({
       set({ pairing: { status: 'failed', host: '', port: CONNECT_DEFAULT_PORT, message: 'Enter a valid IP or host:port' } });
       return;
     }
-
-    set({ connectingDeviceId: target.id });
+    localStorage.setItem(LAST_HOST_KEY, `${parsed.host}:${parsed.port}`);
+    set({ lastHost: `${parsed.host}:${parsed.port}`, pairing: { status: 'connecting', host: parsed.host, port: parsed.port } });
 
     try {
-      const handoffId = 'hnd_' + Math.random().toString(36).substring(2, 12);
-      const sessionId = 'ses_' + Math.random().toString(36).substring(2, 10);
-      const playhead = getPlayhead();
-      const positionMs = Math.round(playhead ? playhead.sec * 1000 : 0);
+      const sock = await openSocket(parsed.host, parsed.port);
+      pendingCancel = () => sock.ws.close(1000, 'cancelled');
 
-      const preparePacket: ConnectHandoffPacket = {
-        handoffId,
-        phase: 'PREPARE',
-        protocolVersion: 2,
-        sessionId,
-        sourceDeviceId: deviceId,
-        sourceDeviceName: deviceName,
-        targetDeviceId: target.id,
-        track: {
-          videoId: nowPlaying.videoId,
-          title: nowPlaying.title,
-          artist: nowPlaying.artist,
-          thumbnailUrl: nowPlaying.artworkUrl,
-          durationText: `${Math.floor(nowPlaying.durationSec / 60)}:${String(Math.floor(nowPlaying.durationSec % 60)).padStart(2, '0')}`,
-        },
-        positionMs,
-        isPlaying: player.status === 'playing',
-        volume: player.volume,
-        queue: player.queue.slice(player.index, player.index + 20).map((e) => ({
-          videoId: e.track.videoId,
-          title: e.track.title,
-          artist: e.track.artists?.map((a) => a.name).join(', ') ?? '',
-          thumbnailUrl: e.track.thumbnail ?? null,
-        })),
-        queueIndex: 0,
-        bufferReadyDurationMs: 0,
-        timestampMs: Date.now(),
-        syncKey: localStorage.getItem(SYNC_KEY),
+      const clientNonce = nonce();
+      const { deviceId, deviceName } = get();
+      const hello: HelloMessage = {
+        t: 'hello',
+        v: CONNECT_VERSION,
+        id: deviceId,
+        name: deviceName,
+        platform: 'web',
+        form: 'browser',
+        nonce: toBase64(clientNonce),
       };
+      sock.ws.send(JSON.stringify(hello));
 
-      // 1. Send PREPARE and await READY
-      const readyPacket = await sendHandoffWithReply(target.id, preparePacket, 6000);
-      if (!readyPacket || readyPacket.phase !== 'READY') {
-        throw new Error(readyPacket?.errorMessage || 'Target device failed to prepare playback');
+      const answer = await sock.next(4000);
+      if (!('text' in answer)) throw new Error('Phone closed connection');
+      const back = JSON.parse(answer.text) as ConnectMessage;
+      if (back.t === 'error') throw new Error(back.message || back.code);
+      if (back.t !== 'hello') throw new Error('Unexpected greeting from phone');
+
+      const serverNonce = fromBase64(back.nonce);
+      const existing = get().pairedDevices.find((p) => p.id === back.id);
+      if (existing && back.known) {
+        const keyBytes = fromBase64(existing.key);
+        const [c2s, s2c] = await sessionKeys(keyBytes, clientNonce, serverNonce);
+        const channel = await CryptoChannel.create(c2s, s2c);
+        const readyPlain = textEncoder.encode(JSON.stringify({ t: 'ready', name: deviceName }));
+        sock.ws.send(await channel.seal(readyPlain));
+        const reply = await sock.next(5000);
+        if (!('bytes' in reply)) throw new Error('Phone rejected pairing key');
+        const opened = await channel.open(reply.bytes);
+        if (!opened) throw new Error('Could not decrypt confirmation');
+        const updated = get().pairedDevices.map((p) =>
+          p.id === back.id ? { ...p, host: parsed.host, port: parsed.port, name: back.name } : p,
+        );
+        savePaired(updated);
+        set({ pairedDevices: updated, pairing: { status: 'paired', host: parsed.host, port: parsed.port, name: back.name } });
+        attachLink(back.id, sock.ws, channel, sock.drain);
+        return;
       }
 
       // 2. Send COMMIT and await CONFIRMED
