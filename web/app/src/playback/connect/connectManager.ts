@@ -425,48 +425,59 @@ export const useConnect = create<ConnectState>()((set, get) => ({
         return;
       }
 
-      // 2. Send COMMIT and await CONFIRMED
-      const commitPacket: ConnectHandoffPacket = {
-        ...preparePacket,
-        phase: 'COMMIT',
-        scheduledStartEpochMs: Date.now() + 150,
-      };
+      // First-time P-256 ECDH pairing
+      const mine = await generateKeyPair();
+      sock.ws.send(JSON.stringify({ t: 'pair', pub: toBase64(mine.pub) }));
+      const offered = await sock.next(5000);
+      if (!('text' in offered)) throw new Error('Expected pair offer from phone');
+      const theirs = JSON.parse(offered.text) as ConnectMessage;
+      if (theirs.t === 'error') throw new Error(theirs.message || theirs.code);
+      if (theirs.t !== 'pair') throw new Error('Invalid pair offer');
 
-      const confirmedPacket = await sendHandoffWithReply(target.id, commitPacket, 5000);
-      if (!confirmedPacket || confirmedPacket.phase !== 'CONFIRMED') {
-        throw new Error(confirmedPacket?.errorMessage || 'Target device failed to confirm playback');
-      }
-
-      // 3. Cutover: smooth fade-out on source player and activate remote controller
-      const audio = getAudio();
-      if (audio && !audio.paused) {
-        const initialVol = audio.volume;
-        const fadeStart = performance.now();
-        const fadeDuration = 200;
-        const fadeInterval = setInterval(() => {
-          const elapsed = performance.now() - fadeStart;
-          if (elapsed >= fadeDuration) {
-            clearInterval(fadeInterval);
-            audio.volume = initialVol;
-            player.togglePlay();
-            usePlayer.setState({ status: 'paused' });
-          } else {
-            audio.volume = Math.max(0, initialVol * (1 - elapsed / fadeDuration));
-          }
-        }, 16);
-      } else {
-        player.togglePlay();
-        if (player.status === 'playing') {
-          usePlayer.setState({ status: 'paused' });
-        }
-      }
-
-      // Auto-pair
-      get().pairDeviceDirectly(target);
-
+      const serverPub = fromBase64(theirs.pub);
+      const shared = await agree(mine.privateKey, serverPub);
+      const script = await transcript(deviceId, back.id, clientNonce, serverNonce, mine.pub, serverPub);
+      const code = await pairingCode(shared, script);
       set({
-        activeRemoteDevice: target,
-        connectingDeviceId: null,
+        pairing: { status: 'waiting', host: parsed.host, port: parsed.port, name: back.name, code },
+      });
+
+      const decided = await sock.next(95_000);
+      if (!('bytes' in decided)) {
+        const msg = 'text' in decided ? (JSON.parse(decided.text) as ConnectMessage) : null;
+        if (msg?.t === 'error' && msg.code === 'declined') {
+          set({ pairing: { status: 'declined', host: parsed.host, port: parsed.port, name: back.name } });
+          sock.ws.close();
+          return;
+        }
+        throw new Error('Pairing cancelled or timed out');
+      }
+
+      const keyBytes = await pairingKey(shared, script);
+      const [c2s, s2c] = await sessionKeys(keyBytes, clientNonce, serverNonce);
+      const channel = await CryptoChannel.create(c2s, s2c);
+      const readyOpened = await channel.open(decided.bytes);
+      if (!readyOpened) throw new Error('Failed to verify phone confirmation');
+
+      const nextPaired: PairedDevice[] = [
+        ...get().pairedDevices.filter((p) => p.id !== back.id),
+        {
+          id: back.id,
+          name: back.name,
+          platform: back.platform,
+          form: back.form,
+          key: toBase64(keyBytes),
+          pairedAt: Date.now(),
+          host: parsed.host,
+          port: parsed.port,
+        },
+      ];
+      savePaired(nextPaired);
+      const myReady = textEncoder.encode(JSON.stringify({ t: 'ready', name: deviceName }));
+      sock.ws.send(await channel.seal(myReady));
+      set({
+        pairedDevices: nextPaired,
+        pairing: { status: 'paired', host: parsed.host, port: parsed.port, name: back.name, code },
       });
 
       // Poll status
