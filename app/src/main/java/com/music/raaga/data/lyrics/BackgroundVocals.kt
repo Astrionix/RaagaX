@@ -67,6 +67,52 @@ private fun LyricLine.splitTrailingBracket(): LyricLine {
 }
 
 /**
+ * One row of an LRC file, with the `[bg:...]` rows written under it.
+ */
+internal class LrcRow(val line: String) {
+    val backgrounds = ArrayList<String>()
+}
+
+/**
+ * [lrc]'s rows, each `[bg:...]` row hung on the last row before it that
+ * [isLead] accepts. A `[bg:...]` row before any such row is dropped.
+ */
+internal fun lrcRows(lrc: String, isLead: (String) -> Boolean): List<LrcRow> {
+    val rows = ArrayList<LrcRow>()
+    var lead: LrcRow? = null
+    for (line in lrc.lineSequence()) {
+        val body = BACKGROUND_TAG.matchEntire(line)?.groupValues?.get(1)
+        if (body != null) {
+            lead?.backgrounds?.add(body)
+            continue
+        }
+        val row = LrcRow(line)
+        rows += row
+        if (isLead(line)) lead = row
+    }
+    return rows
+}
+
+/**
+ * This line with each of [bodies], the `[bg:...]` rows written under it, as its
+ * [LyricLine.background]. Two of them under one line merge into one backing line.
+ */
+internal fun LyricLine.withBackgroundRows(bodies: List<String>): LyricLine =
+    bodies.fold(this) { line, body ->
+        val backing = LrcLib.backgroundLine(body, line.timeMs) ?: return@fold line
+        val merged = line.background?.let { earlier ->
+            LyricLine(
+                timeMs = minOf(earlier.timeMs, backing.timeMs),
+                text = earlier.text + " " + backing.text,
+                words = if (earlier.isWordSynced && backing.isWordSynced) earlier.words + backing.words else emptyList(),
+            )
+        } ?: backing
+        line.copy(background = merged)
+    }
+
+private val BACKGROUND_TAG = Regex("""^\s*\[bg:(.*)]\s*$""", RegexOption.IGNORE_CASE)
+
+/**
  * Index of the word starting at character [offset] in the joined text, or null
  * if no word starts there.
  */
