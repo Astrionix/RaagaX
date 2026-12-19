@@ -1504,16 +1504,8 @@ private fun RaagaApp(
         val remoteDevice = AndroidConnect.manager.activeRemoteDevice.value
         if (remoteDevice != null) {
             scope.launch {
-                val connectTrack = ConnectTrack(
-                    videoId = song.videoId,
-                    title = song.title,
-                    artist = song.artist,
-                    thumbnailUrl = song.thumbnailUrl,
-                    durationText = song.durationText,
-                    albumName = song.albumName,
-                )
                 controller?.pause()
-                AndroidConnect.manager.transferTo(remoteDevice, connectTrack, 0L, true)
+                AndroidConnect.manager.loadSongsOnRemote(listOf(song), 0, 0L, true)
             }
         } else {
             val originalController = controller
@@ -2286,9 +2278,49 @@ private fun RaagaApp(
     }
     val activeRemoteDevice by AndroidConnect.manager.activeRemoteDevice.collectAsStateWithLifecycle()
     val remoteStatus by AndroidConnect.manager.remoteStatus.collectAsStateWithLifecycle()
+    val pendingPairRequest by LanConnect.pairing.collectAsStateWithLifecycle()
+
+    if (pendingPairRequest != null) {
+        val req = pendingPairRequest!!
+        val formattedCode = if (req.code.length == 6) {
+            "${req.code.substring(0, 3)} ${req.code.substring(3)}"
+        } else req.code
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { LanConnect.declinePairing() },
+            title = {
+                Text(
+                    text = "Pair with ${req.name}?",
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Confirm that the same 6-digit code appears on ${req.name} (${req.platform}):")
+                    Text(
+                        text = formattedCode,
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.ExtraBold,
+                        letterSpacing = with(LocalDensity.current) { 4.dp.toSp() },
+                        modifier = Modifier.fillMaxWidth(),
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    )
+                }
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = { LanConnect.acceptPairing() }) {
+                    Text("Pair")
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { LanConnect.declinePairing() }) {
+                    Text("Decline")
+                }
+            },
+        )
+    }
 
     val remotePlaybackPosition = remember { com.music.raaga.playback.PlaybackPosition() }
-    LaunchedEffect(remoteStatus?.positionMs, remoteStatus?.isPlaying) {
+    LaunchedEffect(remoteStatus?.positionMs, remoteStatus?.playing) {
         val pos = remoteStatus?.positionMs ?: 0L
         val isPlaying = remoteStatus?.isPlaying == true
         remotePlaybackPosition.report(pos, System.nanoTime())
