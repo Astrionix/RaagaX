@@ -101,7 +101,7 @@ object ProfilePinSecurity {
         CoroutineScope(Dispatchers.IO).launch {
             runCatching {
                 // 1. Disconnect Raaga Connect / Party mesh session
-                AndroidConnect.manager.transferBackToThisDevice()
+                AndroidConnect.manager.leavePeer(resumeHere = false)
             }
             runCatching {
                 // 2. Clear Discord RPC presence
