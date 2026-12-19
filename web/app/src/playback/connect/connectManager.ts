@@ -53,33 +53,30 @@ function getOrCreateDeviceId(): string {
   return id;
 }
 
-function getStoredPairedDevices(): PairedDevice[] {
+function loadPaired(): PairedDevice[] {
   try {
     const raw = localStorage.getItem(PAIRED_KEY);
-    return raw ? JSON.parse(raw) : [];
+    return raw ? (JSON.parse(raw) as PairedDevice[]) : [];
   } catch {
     return [];
   }
 }
 
-function saveStoredPairedDevices(list: PairedDevice[]) {
+function savePaired(list: PairedDevice[]) {
   localStorage.setItem(PAIRED_KEY, JSON.stringify(list));
 }
 
-async function sha256Hex(str: string): Promise<string> {
-  try {
-    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(str));
-    return Array.from(new Uint8Array(buf))
-      .map((b) => b.toString(16).padStart(2, '0'))
-      .join('');
-  } catch {
-    let hash = 0;
-    for (let i = 0; i < str.length; i++) {
-      hash = (hash << 5) - hash + str.charCodeAt(i);
-      hash |= 0;
-    }
-    return Math.abs(hash).toString(16);
+function parseAddress(input: string): { host: string; port: number } | null {
+  const trimmed = input.trim().replace(/^wss?:\/\//i, '').replace(/\/.*$/, '');
+  if (!trimmed) return null;
+  const lastColon = trimmed.lastIndexOf(':');
+  if (lastColon > 0 && !trimmed.endsWith(']')) {
+    const host = trimmed.slice(0, lastColon).replace(/^\[|\]$/g, '');
+    const port = Number(trimmed.slice(lastColon + 1));
+    if (!host || !Number.isInteger(port) || port <= 0 || port > 65535) return null;
+    return { host, port };
   }
+  return { host: trimmed.replace(/^\[|\]$/g, ''), port: CONNECT_DEFAULT_PORT };
 }
 
 interface ConnectState {
