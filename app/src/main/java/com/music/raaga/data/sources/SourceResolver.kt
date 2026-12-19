@@ -299,6 +299,73 @@ object SourceResolver {
     }
 
     /**
+     * The audio row an enabled addon holds for [target], for replacing music
+     * videos with catalogue tracks, or null when no addon matches.
+     * Asks all enabled addons in parallel and prefers registry order on ties.
+     */
+    suspend fun addonAudioFor(target: TrackMatcher.Target): Song? {
+        if (target.title.isBlank()) return null
+        val addons = SourceRegistry.activeForPlayback().filter { it.kind == SourceKind.ADDON }
+        if (addons.isEmpty()) return null
+        return audioTrackAcross(addons, target)
+    }
+
+    internal suspend fun audioTrackAcross(
+        sources: List<MusicSource>,
+        target: TrackMatcher.Target,
+    ): Song? = coroutineScope {
+        val queries = TrackMatcher.queries(target)
+        if (queries.isEmpty()) return@coroutineScope null
+        val rank = sources.withIndex().associate { (index, source) -> source to index }
+        val request = requestForNow()
+        val running: MutableList<Deferred<Pair<MusicSource, Song?>>> = sources.map { source ->
+            async {
+                source to searchAudioTrack(source, queries, target, request)
+            }
+        }.toMutableList()
+        try {
+            while (running.isNotEmpty()) {
+                val first = select<Deferred<Pair<MusicSource, Song?>>> {
+                    running.forEach { candidate -> candidate.onAwait { candidate } }
+                }
+                val ready = listOf(first) + running.filter { it !== first && it.isCompleted }
+                running.removeAll(ready.toSet())
+                val winner = ready
+                    .map { it.await() }
+                    .filter { it.second != null }
+                    .minByOrNull { rank.getValue(it.first) }
+                if (winner != null) return@coroutineScope winner.second
+            }
+            null
+        } finally {
+            running.forEach { it.cancel() }
+        }
+    }
+
+    private suspend fun searchAudioTrack(
+        source: MusicSource,
+        queries: List<String>,
+        target: TrackMatcher.Target,
+        request: StreamRequest,
+    ): Song? {
+        for (query in queries) {
+            val candidates = attempt(source) {
+                source.search(
+                    query,
+                    limit = MATCH_CANDIDATES,
+                    request = request,
+                )
+            } ?: return null
+            val audio = candidates.filterNot { it.isVideo }
+            TrackMatcher.best(audio, target)?.let { return it }
+            if (target.isVideo) {
+                TrackMatcher.bestOfficialAudioForVideo(audio, target)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    /**
      * The sources Direct Source Stream plays from: enabled, inside the connection's ceiling,
      * and ranked above YouTube — in rank order.
      */
@@ -1056,6 +1123,7 @@ object SourceResolver {
         for (match in ordered.take(STREAM_ATTEMPTS)) {
             val trackId = SourceRegistry.parseTrackKey(match.videoId)?.second ?: match.videoId
             val opened = attempt(source) { source.stream(trackId, request) } ?: continue
+            com.music.raaga.data.proxy.ProxyRouter.rememberStreamHost(source.configId, opened.url)
             // The row this URL came from knows how long the recording is; the
             // URL itself doesn't. Carried along so a caller swapping this into
             // a track already playing can check it — see [SourceStream.durationSec].
