@@ -582,50 +582,23 @@ private fun AudioRow(
                 .border(1.dp, if (chosen) ConnectGreen.copy(alpha = 0.60f) else Color.White.copy(alpha = 0.15f), CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Headphones,
-                contentDescription = null,
-                tint = if (chosen) ConnectGreen else Color.White.copy(alpha = 0.85f),
-                modifier = Modifier.size(18.dp),
-            )
+            Icon(Icons.Rounded.Headphones, contentDescription = null, tint = if (chosen) ConnectGreen else Color.White.copy(alpha = 0.85f), modifier = Modifier.size(18.dp))
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(
-                text = name,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Medium,
-                color = if (chosen) Color.White else Color.White.copy(alpha = 0.85f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Text(name, style = MaterialTheme.typography.bodyMedium, fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Medium, color = if (chosen) Color.White else Color.White.copy(alpha = 0.85f), maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (description.isNotBlank()) {
                 Spacer(Modifier.height(1.dp))
-                Text(
-                    text = description,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (chosen) ConnectGreen.copy(alpha = 0.85f) else DesktopSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Text(description, style = MaterialTheme.typography.bodySmall, color = if (chosen) ConnectGreen.copy(alpha = 0.85f) else DesktopSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         if (chosen) {
             Spacer(Modifier.width(8.dp))
             Box(
-                modifier = Modifier
-                    .size(22.dp)
-                    .clip(CircleShape)
-                    .background(ConnectGreen)
-                    .border(1.dp, Color.White.copy(alpha = 0.4f), CircleShape),
+                modifier = Modifier.size(22.dp).clip(CircleShape).background(ConnectGreen).border(1.dp, Color.White.copy(alpha = 0.4f), CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Check,
-                    contentDescription = "Selected",
-                    tint = Color.Black,
-                    modifier = Modifier.size(14.dp),
-                )
+                Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = Color.Black, modifier = Modifier.size(14.dp))
             }
         }
     }
