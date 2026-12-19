@@ -68,6 +68,12 @@ object InnerTubeXResolver {
 
     fun init(context: Context) {
         val app = context.applicationContext
+        val networkPrefs = app.getSharedPreferences("youtube_network", Context.MODE_PRIVATE)
+        YouTubeAddressFamily.install(object : YouTubeAddressFamily.Store {
+            override fun read(): String? = networkPrefs.getString("ipv4_networks", null)
+            override fun write(value: String) = networkPrefs.edit().putString("ipv4_networks", value).apply()
+        })
+        AndroidNetworkKey.install(app)
         prefs = app.getSharedPreferences("innertubex_player_config", Context.MODE_PRIVATE)
         poTokens = PoTokenGenerator(app)
         playerDir = File(app.filesDir, "innertubex_players").apply { mkdirs() }
@@ -144,7 +150,7 @@ object InnerTubeXResolver {
     }
 
     private val http = HttpClient(OkHttp) {
-        engine { preconfigured = Http.client }
+        engine { preconfigured = Http.client.newBuilder().addInterceptor(PlayabilityLog.interceptor).build() }
         install(ContentNegotiation) {
             json(Json { ignoreUnknownKeys = true; explicitNulls = false; encodeDefaults = true })
         }
@@ -224,12 +230,53 @@ object InnerTubeXResolver {
         skipClients: Set<String> = emptySet(),
         requireM4a: Boolean = false,
         premium: Boolean = false,
+        anonymousOnly: Boolean = false,
+        client: String? = null,
     ): Extracted? {
         innerTube.cookie = Innertube.cookie
         innerTube.visitorData = Innertube.ensureVisitorData()
         innerTube.locale = YouTubeLocale(gl = "US", hl = Innertube.currentLanguage)
         // Premium's rung is ~256kbps; a ceiling under that couldn't keep it.
         val premiumOpus = premium && !requireM4a && maxKbps >= PREMIUM_OPUS_KBPS
+        val hints = ContentHints()
+            .withPremium(premiumOpus)
+            .withStreamCapabilities(allowHls = false, allowSabr = false, allowBoundedRange = true)
+        val excludedClients = excludedFor(videoId) + skipClients +
+            (if (anonymousOnly) ACCOUNT_CLIENT_IDS else emptySet())
+        val audioQuality = when {
+            requireM4a -> AudioQuality.MP4
+            maxKbps <= LOW_KBPS -> AudioQuality.LOW
+            premiumOpus -> AudioQuality.HIGH
+            else -> AudioQuality.AUTO
+        }
+        if (client != null) {
+            val named = extractor.extract(
+                videoId = videoId,
+                hints = hints.copy(playbackClientOverrideId = client),
+                excludedClients = excludedClients,
+                audioQuality = audioQuality,
+                clientPlaybackNonce = generateClientPlaybackNonce(),
+            ) ?: return null
+            return remember(videoId, named)
+        }
+        if (signedInFirst(premiumOpus, excludedClients)) {
+            val signedIn = try {
+                extractor.extract(
+                    videoId = videoId,
+                    hints = hints.copy(playbackClientOverrideId = SIGNED_IN_CLIENT),
+                    excludedClients = excludedClients,
+                    audioQuality = audioQuality,
+                    clientPlaybackNonce = generateClientPlaybackNonce(),
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                TrackLog.d(TAG, "signed-in $SIGNED_IN_CLIENT found nothing for $videoId: ${e.message}", about = videoId)
+                null
+            }
+            if (signedIn != null && signedIn.sabrBootstrap == null) return remember(videoId, signedIn)
+            onSignedInFirstFailed()
+        }
         val stream = extractor.extract(
             videoId = videoId,
             hints = ContentHints()
