@@ -121,44 +121,261 @@ function startPublishing() {
   }, 250);
 }
 
-function stopRemoteStatusPolling() {
-  if (remoteStatusPollTimer) {
-    clearInterval(remoteStatusPollTimer);
-    remoteStatusPollTimer = null;
+function stopPublishing() {
+  if (publishTimer) {
+    clearInterval(publishTimer);
+    publishTimer = null;
   }
+}
+
+async function publishLocalState() {
+  if (!activeLink) return;
+  const { activeRemoteId } = useConnect.getState();
+  if (activeRemoteId) return;
+  const player = usePlayer.getState();
+  const np = player.nowPlaying;
+  const playhead = getPlayhead();
+  const state: StateMessage = {
+    t: 'state',
+    active: Boolean(np),
+    playing: player.status === 'playing',
+    buffering: player.status === 'buffering' || player.status === 'loading',
+    ended: false,
+    track: np
+      ? {
+          id: np.videoId,
+          title: np.title,
+          artist: np.artist,
+          thumbnail: np.artworkUrl ?? undefined,
+          durationMs: np.durationSec > 0 ? Math.round(np.durationSec * 1000) : undefined,
+        }
+      : undefined,
+    positionMs: Math.round((playhead?.sec ?? 0) * 1000),
+    durationMs: np ? Math.round(np.durationSec * 1000) : 0,
+    volume: player.volume,
+    repeat: player.repeat,
+    shuffle: player.shuffle,
+    rate: 1,
+  };
+  const key = JSON.stringify({ ...state, positionMs: 0 });
+  const now = Date.now();
+  if (key !== lastSentStateJson || now - lastSentAt > 15_000) {
+    lastSentStateJson = key;
+    lastSentAt = now;
+    await activeLink.send(state);
+  }
+}
+
+function handleSessionMessage(fromId: string, msg: ConnectMessage) {
+  switch (msg.t) {
+    case 'state':
+      useConnect.setState({ remoteStatus: msg });
+      break;
+    case 'ping':
+      void activeLink?.send({ t: 'pong', at: msg.at });
+      break;
+    case 'load': {
+      const target = msg.tracks[msg.index];
+      if (!target || !isPortableTrackId(target.id)) {
+        void activeLink?.send({ t: 'error', code: 'unplayable' });
+        return;
+      }
+      useConnect.setState({ activeRemoteId: null });
+      usePlayer.getState().playVideo(target.id, {
+        title: target.title,
+        artist: target.artist ?? '',
+        artworkUrl: target.thumbnail ?? null,
+      });
+      if (msg.positionMs > 0) {
+        setTimeout(() => usePlayer.getState().seek(msg.positionMs / 1000), 350);
+      }
+      break;
+    }
+    case 'release':
+      if (useConnect.getState().activeRemoteId !== fromId) {
+        if (usePlayer.getState().status === 'playing') usePlayer.getState().togglePlay();
+      }
+      break;
+    case 'control': {
+      const player = usePlayer.getState();
+      switch (msg.action) {
+        case 'play':
+          if (player.status !== 'playing') player.togglePlay();
+          break;
+        case 'pause':
+        case 'stop':
+          if (player.status === 'playing') player.togglePlay();
+          break;
+        case 'seek':
+          if (typeof msg.positionMs === 'number') player.seek(msg.positionMs / 1000);
+          break;
+        case 'next':
+          player.next();
+          break;
+        case 'previous':
+          player.previous();
+          break;
+        case 'volume':
+          if (typeof msg.volume === 'number') player.setVolume(msg.volume);
+          break;
+      }
+      break;
+    }
+  }
+}
+
+type IncomingFrame = { text: string } | { bytes: Uint8Array } | { closed: true; reason: string };
+
+function openSocket(host: string, port: number): Promise<{
+  ws: WebSocket;
+  next: (timeoutMs: number) => Promise<IncomingFrame>;
+  drain: (cb: (frame: IncomingFrame) => void) => void;
+}> {
+  return new Promise((resolve, reject) => {
+    const formattedHost = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
+    let ws: WebSocket;
+    try {
+      ws = new WebSocket(`ws://${formattedHost}:${port}${CONNECT_PATH}`);
+    } catch (err) {
+      reject(err);
+      return;
+    }
+    ws.binaryType = 'arraybuffer';
+    const queue: IncomingFrame[] = [];
+    let waiter: ((f: IncomingFrame) => void) | null = null;
+    let closed = false;
+
+    const push = (f: IncomingFrame) => {
+      if (waiter) {
+        const w = waiter;
+        waiter = null;
+        w(f);
+      } else {
+        queue.push(f);
+      }
+    };
+
+    const connectTimer = setTimeout(() => {
+      ws.close();
+      reject(new Error('Connection timed out'));
+    }, 4000);
+
+    ws.onopen = () => {
+      clearTimeout(connectTimer);
+      resolve({
+        ws,
+        next: (timeoutMs) => {
+          const queued = queue.shift();
+          if (queued) return Promise.resolve(queued);
+          return new Promise((res, rej) => {
+            const t = setTimeout(() => {
+              waiter = null;
+              rej(new Error('Timed out waiting for response'));
+            }, timeoutMs);
+            waiter = (item) => {
+              clearTimeout(t);
+              res(item);
+            };
+          });
+        },
+        drain: (cb) => {
+          for (const item of queue.splice(0)) cb(item);
+          waiter = (item) => {
+            cb(item);
+            if (!('closed' in item) && !closed) {
+              waiter = cb;
+            }
+          };
+        },
+      });
+    };
+
+    ws.onmessage = (e) => {
+      if (typeof e.data === 'string') push({ text: e.data });
+      else if (e.data instanceof ArrayBuffer) push({ bytes: new Uint8Array(e.data) });
+    };
+
+    ws.onerror = () => {
+      clearTimeout(connectTimer);
+      if (!closed) {
+        closed = true;
+        push({ closed: true, reason: 'error' });
+      }
+      reject(new Error('WebSocket connection failed (check IP, port 47231, or HTTPS mixed-content block)'));
+    };
+
+    ws.onclose = (e) => {
+      if (!closed) {
+        closed = true;
+        push({ closed: true, reason: e.reason || String(e.code) });
+      }
+    };
+  });
+}
+
+function attachLink(deviceId: string, ws: WebSocket, channel: CryptoChannel, drain: (cb: (f: IncomingFrame) => void) => void) {
+  activeLink?.close();
+  const link: ActiveLink = {
+    deviceId,
+    ws,
+    channel,
+    send: async (msg) => {
+      if (ws.readyState !== WebSocket.OPEN) return false;
+      try {
+        const plain = textEncoder.encode(JSON.stringify(msg));
+        const sealed = await channel.seal(plain);
+        ws.send(sealed);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    close: () => {
+      try {
+        ws.close(1000, 'bye');
+      } catch {}
+    },
+  };
+  activeLink = link;
+  useConnect.setState({ connectedDeviceId: deviceId });
+  startPublishing();
+  void link.send({ t: 'addonsRequest' });
+
+  drain((item) => {
+    if ('closed' in item) {
+      if (activeLink === link) {
+        activeLink = null;
+        stopPublishing();
+        useConnect.setState({ connectedDeviceId: null, activeRemoteId: null, remoteStatus: null });
+      }
+      return;
+    }
+    if (!('bytes' in item)) return;
+    void channel.open(item.bytes).then((plain) => {
+      if (!plain) return;
+      try {
+        const msg = JSON.parse(textDecoder.decode(plain)) as ConnectMessage;
+        handleSessionMessage(deviceId, msg);
+      } catch {}
+    });
+  });
 }
 
 export const useConnect = create<ConnectState>()((set, get) => ({
   deviceId: getOrCreateDeviceId(),
   deviceName: `Raaga Web (${navigator.platform?.includes('Win') ? 'Windows' : 'Browser'})`,
-  isConnected: false,
-  discoveredDevices: [],
-  pairedDevices: getStoredPairedDevices(),
-  activeRemoteDevice: null,
+  lastHost: localStorage.getItem(LAST_HOST_KEY) || '',
+  isHttpsBlocked: typeof window !== 'undefined' && window.location.protocol === 'https:',
+  pairedDevices: loadPaired(),
+  connectedDeviceId: null,
+  activeRemoteId: null,
   remoteStatus: null,
-  connectingDeviceId: null,
-  pairCode: null,
-  pairCodeExpiresAt: 0,
-  pairingFeedback: null,
+  pairing: { status: 'idle', host: '', port: CONNECT_DEFAULT_PORT },
 
-  start: () => {
-    connectRelay();
-  },
-
-  stop: () => {
-    disconnectRelay();
-  },
-
-  transferTo: async (target: ConnectDevice) => {
-    const { deviceId, deviceName } = get();
-    const player = usePlayer.getState();
-    const nowPlaying = player.nowPlaying;
-
-    if (!nowPlaying) {
-      get().pairDeviceDirectly(target);
-      set({ activeRemoteDevice: target });
-      get().sendControl('QUERY_STATUS');
-      startRemoteStatusPolling();
+  connectToAddress: async (address) => {
+    const parsed = parseAddress(address);
+    if (!parsed) {
+      set({ pairing: { status: 'failed', host: '', port: CONNECT_DEFAULT_PORT, message: 'Enter a valid IP or host:port' } });
       return;
     }
 
