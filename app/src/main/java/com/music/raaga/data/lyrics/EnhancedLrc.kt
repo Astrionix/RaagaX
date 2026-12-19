@@ -48,23 +48,28 @@ object EnhancedLrc {
             val lineEnd = rows.getOrNull(index + 1)?.timeMs
                 ?: (stamp(row.words.last()) + TAIL_MS)
 
-            val words = row.words.mapIndexedNotNull { i, match ->
-                val text = decodeEntities(if (match.groupValues[5].isNotEmpty()) match.groupValues[5] else match.groupValues[4]).trim()
-                if (text.isEmpty()) return@mapIndexedNotNull null
+            val runs = row.words.mapIndexed { i, match ->
                 val wordStart = stamp(match)
                 val wordEnd = row.words.getOrNull(i + 1)?.let { stamp(it) } ?: lineEnd
-                LyricWord(wordStart, wordEnd.coerceAtLeast(wordStart), text)
+                val rawText = if (match.groupValues[5].isNotEmpty()) match.groupValues[5] else match.groupValues[4]
+                TimedRun(wordStart, wordEnd.coerceAtLeast(wordStart), decodeEntities(rawText))
             }
+            val words = wordsFromRuns(runs.withoutClosingStamps())
             if (words.isEmpty()) return@mapIndexedNotNull null
             LyricLine(
                 timeMs = minOf(row.timeMs, words.first().startMs),
                 text = words.joinToString(" ") { it.text },
                 words = words,
-            )
+            ).withBackgroundRows(row.backgrounds)
         }.withInstrumentalGaps()
     }
 
-    private class Row(val timeMs: Long, val words: List<MatchResult>, val plain: String)
+    private class Row(
+        val timeMs: Long,
+        val words: List<MatchResult>,
+        val plain: String,
+        val backgrounds: List<String>,
+    )
 
     private fun stamp(match: MatchResult): Long {
         val min = match.groupValues[1]
