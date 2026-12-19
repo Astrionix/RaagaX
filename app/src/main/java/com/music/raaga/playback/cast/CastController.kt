@@ -64,7 +64,7 @@ object CastController {
 
     private val volumeListener = object : Cast.Listener() {
         override fun onVolumeChanged() {
-            watched?.let { _volume.value = it.volume.toFloat().coerceIn(0f, 1f) }
+            watched?.let(::readVolume)
         }
     }
 
@@ -205,6 +205,7 @@ object CastController {
     }
 
     fun setVolume(level: Float) {
+        val session = watched ?: return
         val value = level.coerceIn(0f, 1f)
         _volume.value = value
         try {
