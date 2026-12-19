@@ -5496,7 +5496,7 @@ class PlaybackService : MediaLibraryService() {
             return
         }
         val isRemotePlaying = if (remoteDevice != null && remoteStatus != null) {
-            remoteStatus.isPlaying
+            remoteStatus.playing
         } else {
             playing ?: exoPlayer?.playWhenReady ?: false
         }
@@ -5624,15 +5624,26 @@ class PlaybackService : MediaLibraryService() {
         // unchanged result is the fallback and is warmed on the same path.
         AudioCache.cancel()
         preferredPrefetchJob = scope.launch {
-            val preferred = runCatching { YtMusicRepository.resolveAudio(next) }
-                .onFailure {
-                    TrackLog.d(
-                        "Raaga",
-                        "music-only queue warm-up fell back to video: ${it.message}",
-                        about = next.videoId,
-                    )
-                }
-                .getOrDefault(next)
+            val ytAudio = async {
+                runCatching { YtMusicRepository.resolveAudio(next) }
+                    .onFailure {
+                        TrackLog.d(
+                            "Raaga",
+                            "music-only queue warm-up fell back to video: ${it.message}",
+                            about = next.videoId,
+                        )
+                    }
+                    .getOrNull()
+            }
+            val addonAudio = async {
+                runCatching {
+                    com.music.raaga.data.sources.SourceResolver.addonAudioFor(TrackMatcher.targetOf(next))
+                }.getOrNull()
+            }
+            val ytResult = ytAudio.await()
+            val addonResult = withTimeoutOrNull(400L) { addonAudio.await() }
+            addonAudio.cancel()
+            val preferred = addonResult ?: ytResult ?: next
             if (preferredPrefetchRequest != request) return@launch
             warm(listOf(preferred) + upcomingSongs.drop(1))
         }
@@ -6922,19 +6933,42 @@ class PlaybackService : MediaLibraryService() {
      * stays a no-op whenever ListenBrainz is switched off.
      */
     private fun submitListenBrainzFinished(song: Song, startMs: Long, durationMs: Long?) {
+        val endMs = System.currentTimeMillis()
         val lbEnabled = AppSettings.scrobblingAvailable && AppSettings.listenBrainzEnabled.value
         val lbToken = AppSettings.listenBrainzToken.value
-        if (!lbEnabled || lbToken.isBlank()) return
-        val endMs = System.currentTimeMillis()
-        scope.launch {
-            // Queued first, sent second: the listen survives the process now.
-            ScrobbleRetry.submitListenBrainz(
-                song = song,
-                startMs = startMs,
-                endMs = endMs,
-                durationMs = durationMs,
-                primaryArtistOnly = AppSettings.listenBrainzPrimaryArtistOnly.value,
-            )
+        if (lbEnabled && lbToken.isNotBlank()) {
+            scope.launch {
+                ScrobbleRetry.submitListenBrainz(
+                    song = song,
+                    startMs = startMs,
+                    endMs = endMs,
+                    durationMs = durationMs,
+                    primaryArtistOnly = AppSettings.listenBrainzPrimaryArtistOnly.value,
+                )
+            }
+        }
+        val resEnabled = AppSettings.scrobblingAvailable && AppSettings.resonanceEnabled.value
+        val resServer = AppSettings.resonanceServer.value
+        val resUser = AppSettings.resonanceUsername.value
+        val resKey = AppSettings.resonanceApiKey.value
+        if (resEnabled && com.music.raaga.data.scrobbling.ResonanceManager.isConfigured(resServer, resUser, resKey)) {
+            val artist = if (AppSettings.resonancePrimaryArtistOnly.value) {
+                song.artist.primaryArtist()
+            } else {
+                song.artist
+            }
+            scope.launch {
+                com.music.raaga.data.scrobbling.ResonanceManager.submitListen(
+                    server = resServer,
+                    username = resUser,
+                    apiKey = resKey,
+                    artist = artist,
+                    track = song.title,
+                    album = song.albumName,
+                    durationMs = durationMs,
+                    listenedAtSeconds = startMs / 1000L,
+                )
+            }
         }
     }
 
