@@ -797,22 +797,15 @@ private fun RaagaConnectSection(
                             overflow = TextOverflow.Ellipsis,
                         )
                         val trackInfo = remoteStatus?.track
-                        val subText = if (trackInfo != null) {
-                            "${trackInfo.title} • ${trackInfo.artist}"
-                        } else {
-                            "Remote playback active"
-                        }
                         Text(
-                            text = subText,
+                            text = if (trackInfo != null) "${trackInfo.title} • ${trackInfo.artist}" else "Encrypted LAN session",
                             style = MaterialTheme.typography.labelMedium,
                             color = ConnectGreen,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-
-                    // Play / Pause toggle
-                    val isPlaying = remoteStatus?.isPlaying ?: true
+                    val isPlaying = remoteStatus?.playing ?: true
                     Box(
                         modifier = Modifier
                             .size(38.dp)
@@ -832,8 +825,6 @@ private fun RaagaConnectSection(
                         )
                     }
                 }
-
-                // Switch back button
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -841,7 +832,7 @@ private fun RaagaConnectSection(
                         .background(Color.White.copy(alpha = 0.12f))
                         .clickable {
                             haptics.play(Haptic.Select)
-                            connectManager.transferBackToThisDevice()
+                            connectManager.leavePeer(resumeHere = true)
                         }
                         .padding(vertical = 9.dp),
                     contentAlignment = Alignment.Center,
