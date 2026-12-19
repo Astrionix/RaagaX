@@ -294,69 +294,30 @@ internal fun ConnectDeviceContent(
                                 },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(
-                                    Icons.Rounded.Close,
-                                    contentDescription = "Cancel",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(14.dp),
-                                )
+                                Icon(Icons.Rounded.Close, contentDescription = "Cancel", tint = Color.White, modifier = Modifier.size(14.dp))
                             }
                         }
                     } else {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text(
-                                text = localDeviceName,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(localDeviceName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                             Icon(
-                                imageVector = Icons.Rounded.Edit,
+                                Icons.Rounded.Edit,
                                 contentDescription = "Edit device name",
                                 tint = Color.White.copy(alpha = 0.45f),
-                                modifier = Modifier
-                                    .size(14.dp)
-                                    .clickable {
-                                        editedName = localDeviceName
-                                        isEditingName = true
-                                    },
+                                modifier = Modifier.size(14.dp).clickable {
+                                    editedName = localDeviceName
+                                    isEditingName = true
+                                },
                             )
                         }
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.weight(1f, fill = false),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.GraphicEq,
-                                contentDescription = null,
-                                tint = ConnectGreen,
-                                modifier = Modifier.size(14.dp),
-                            )
-                            Spacer(Modifier.width(5.dp))
-                            val statusDesc = if (controlledByDevice != null) {
-                                "Listening on this computer • Controlled by $controlledByDevice"
-                            } else {
-                                "Listening on this computer"
-                            }
-                            Text(
-                                text = statusDesc,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = ConnectGreen,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = if (enabled) ConnectGreen else DesktopSecondary, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(5.dp))
+                        val desc = when {
+                            !enabled -> "Raaga Connect turned off"
+                            controlledByDevice != null -> "Controlled by $controlledByDevice"
+                            else -> "Scanning local Wi-Fi & hotspot"
                         }
                         if (controlledByDevice != null) {
                             Spacer(Modifier.width(8.dp))
