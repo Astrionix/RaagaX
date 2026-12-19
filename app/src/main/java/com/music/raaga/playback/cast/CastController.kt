@@ -207,12 +207,17 @@ object CastController {
     fun setVolume(level: Float) {
         val session = watched ?: return
         val value = level.coerceIn(0f, 1f)
-        _volume.value = value
         try {
-            castContext?.sessionManager?.currentCastSession?.volume = value.toDouble()
+            session.volume = value.toDouble()
+            _volume.value = value
         } catch (e: Exception) {
             Log.w(TAG, "could not set receiver volume", e)
         }
+    }
+
+    private fun readVolume(session: CastSession) {
+        val level = session.volume.toFloat()
+        if (level.isFinite()) _volume.value = level.coerceIn(0f, 1f)
     }
 
     private fun began(session: CastSession, resumed: Boolean) {
