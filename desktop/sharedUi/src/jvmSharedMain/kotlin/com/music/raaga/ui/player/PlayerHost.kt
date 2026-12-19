@@ -111,8 +111,8 @@ interface PlayerHost {
      */
     val lyricsShareAvailable: Boolean get() = false
 
-    /** Raaga Connect manager for 2-way playback transfer and remote control. */
-    val connectManager: com.music.raaga.data.connect.RaagaConnectManager? get() = null
+    /** Raaga Connect manager for LAN-only encrypted WebSocket playback transfer and remote control. */
+    val connectManager: com.music.raaga.data.connect.DesktopConnectManager? get() = null
 
     /**
      * The picked lines, drawn as a picture this platform can write out and send.
