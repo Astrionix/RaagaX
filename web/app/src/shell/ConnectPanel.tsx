@@ -7,36 +7,30 @@ import {
   Smartphone,
   Trash2,
   X,
-  Copy,
-  Check,
-  Trash2,
-  RefreshCw,
-  Radio,
 } from 'lucide-react';
 import { ConnectIcon } from '@/components/icons/ConnectIcon';
 import { useConnect } from '@/playback/connect/connectManager';
-import type { ConnectDevice } from '@/playback/connect/types';
+import { CONNECT_DEFAULT_PORT } from '@/playback/connect/types';
 import { useUi } from '@/state/ui';
 
 export function ConnectPanel() {
   const closeSidePanel = useUi((s) => s.closeSidePanel);
   const {
-    isConnected,
-    discoveredDevices,
+    lastHost,
+    isHttpsBlocked,
     pairedDevices,
-    activeRemoteDevice,
-    connectingDeviceId,
-    pairCode,
-    pairCodeExpiresAt,
-    pairingFeedback,
-    transferTo,
-    transferBack,
-    pairDeviceDirectly,
-    unpairDevice,
-    generatePairCode,
-    cancelPairCode,
-    submitPairCode,
-    start,
+    connectedDeviceId,
+    activeRemoteId,
+    remoteStatus,
+    pairing,
+    connectToAddress,
+    connectToPaired,
+    disconnect,
+    cancelPairing,
+    forgetDevice,
+    transferToRemote,
+    takeBack,
+    sendControl,
   } = useConnect();
 
   const [activeTab, setActiveTab] = useState<'devices' | 'pair'>('devices');
