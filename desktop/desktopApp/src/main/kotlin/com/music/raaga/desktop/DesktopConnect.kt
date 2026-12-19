@@ -70,45 +70,36 @@ object DesktopConnect {
         appVersion = System.getProperty("raaga.version") ?: "2.1.4",
         getLocalState = {
             val engine = playbackEngine
-            val state = engine?.state?.value
-            val song = state?.song
-            val dur = state?.durationMs?.takeIf { it > 0L }
-                ?: com.music.raaga.data.connect.parseDurationTextToMs(song?.durationText)
-            ConnectDeviceStatus(
-                deviceId = "",
-                deviceName = "",
-                deviceType = ConnectDeviceType.DESKTOP,
-                isPlaying = state?.isPlaying ?: false,
-                track = song?.let {
-                    ConnectTrack(
-                        videoId = it.videoId,
-                        title = it.title,
-                        artist = it.artist,
-                        thumbnailUrl = it.thumbnailUrl,
-                        durationText = it.durationText,
-                        albumName = it.albumName,
-                    )
-                },
-                positionMs = state?.positionMs ?: 0L,
+            val s = engine?.state?.value
+            val song = s?.song
+            val dur = s?.durationMs?.takeIf { it > 0L } ?: parseConnectDurationMs(song?.durationText) ?: 0L
+            State(
+                active = song != null,
+                playing = s?.isPlaying == true,
+                buffering = s?.isLoading == true,
+                ended = false,
+                track = song?.toConnect(),
+                positionMs = s?.positionMs ?: 0L,
                 durationMs = dur,
-                volume = state?.volume ?: 1.0f,
-                playbackSpeed = 1.0f,
-                anchorMonotonicMs = MonotonicClock.nowMs(),
+                volume = s?.volume ?: 1f,
+                repeat = "off",
+                shuffle = false,
+                rate = 1f,
             )
         },
-        getLocalPlaybackQueue = {
-            liveQueueProvider?.invoke()?.map { s ->
-                ConnectTrack(
-                    videoId = s.videoId,
-                    title = s.title,
-                    artist = s.artist,
-                    thumbnailUrl = s.thumbnailUrl,
-                    durationText = s.durationText,
-                    albumName = s.albumName,
-                )
-            } ?: emptyList()
+        getLocalQueue = {
+            val songs = liveQueueProvider?.invoke().orEmpty()
+            if (songs.isEmpty()) return@DesktopConnectManager null
+            val currentId = playbackEngine?.state?.value?.song?.videoId
+            val currentIdx = songs.indexOfFirst { it.videoId == currentId }.takeIf { it >= 0 } ?: 0
+            val start = (currentIdx - ConnectProtocol.QUEUE_BEHIND).coerceAtLeast(0)
+            val end = (currentIdx + ConnectProtocol.QUEUE_AHEAD).coerceAtMost(songs.lastIndex)
+            Queue(
+                tracks = songs.subList(start, end + 1).map { it.toConnect() },
+                index = currentIdx - start,
+            )
         },
-        onPlaybackTransferredToMe = { transfer ->
+        onLoadReceived = { fromName, load ->
             scope.launch {
                 controlledByDeviceName.value = transfer.sourceDeviceName.ifBlank { "Mobile Phone" }
                 transfer.volume?.let { playbackEngine?.setVolume(it) }
