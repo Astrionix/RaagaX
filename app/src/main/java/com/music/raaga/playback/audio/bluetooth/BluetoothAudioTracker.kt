@@ -389,9 +389,40 @@ class BluetoothAudioTracker(private val context: Context) {
         )
     }
 
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    private fun typedCodecName(codecConfig: android.bluetooth.BluetoothCodecConfig): String {
+        val extendedName = if (Build.VERSION.SDK_INT >= 35) {
+            runCatching { codecConfig.extendedCodecType?.codecName }.getOrNull()?.takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+        return extendedName ?: reflectiveCodecName(codecConfig) ?: mapCodecType(codecConfig.codecType)
+    }
+
+    private fun reflectiveCodecName(codecConfig: Any): String? = try {
+        (codecConfig.javaClass.getMethod("getCodecName").invoke(codecConfig) as? String)?.takeIf { it.isNotBlank() }
+    } catch (_: Throwable) {
+        null
+    }
+
+    private fun reflectiveSelectable(codecStatus: Any): List<String> = runCatching {
+        val raw = codecStatus.javaClass.getMethod("getCodecsSelectableCapabilities").invoke(codecStatus)
+        val configs: List<Any?> = when (raw) {
+            is Array<*> -> raw.toList()
+            is Collection<*> -> raw.toList()
+            else -> emptyList()
+        }
+        configs.filterNotNull().map { config ->
+            reflectiveCodecName(config) ?: mapCodecType(
+                runCatching { config.javaClass.getMethod("getCodecType").invoke(config) as? Int }.getOrNull() ?: -1,
+            )
+        }.distinct()
+    }.getOrDefault(emptyList())
+
     internal fun parseCodecConfigReflective(
         codecConfig: Any,
         deviceName: String,
+        selectableCodecs: List<String> = emptyList(),
     ): BluetoothTelemetry {
         val clazz = codecConfig.javaClass
 
@@ -420,12 +451,7 @@ class BluetoothAudioTracker(private val context: Context) {
             0L
         }
 
-        val codecName = try {
-            val nameMethod = clazz.getMethod("getCodecName")
-            (nameMethod.invoke(codecConfig) as? String)?.takeIf { it.isNotBlank() }
-        } catch (_: Throwable) {
-            null
-        } ?: mapCodecType(codecType)
+        val codecName = reflectiveCodecName(codecConfig) ?: mapCodecType(codecType)
 
         val sampleRateHz = mapSampleRate(sampleRateMask)
         val bitDepth = mapBitDepth(bitsMask)
@@ -457,6 +483,7 @@ class BluetoothAudioTracker(private val context: Context) {
             mode = mode,
             isAuthoritative = true,
             lastUpdatedMs = SystemClock.elapsedRealtime(),
+            selectableCodecs = selectableCodecs,
         )
     }
 
