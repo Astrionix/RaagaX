@@ -66,14 +66,14 @@ export function ConnectPanel() {
             <ConnectIcon size={18} connected={Boolean(connectedDeviceId)} />
           </div>
           <div>
-            <h3 className="type-title-3-emphasized leading-none text-primary">Connect to a Device</h3>
+            <h3 className="type-title-3-emphasized leading-none text-primary">Connect to Phone (LAN)</h3>
             <p className="type-caption-1 text-secondary mt-1 flex items-center gap-1.5">
               <span
                 className={`size-1.5 rounded-full ${
-                  isConnected ? 'bg-emerald-400' : 'bg-amber-400 animate-pulse'
+                  connectedDeviceId ? 'bg-emerald-400' : 'bg-white/30'
                 }`}
               />
-              {isConnected ? 'Cloud Relay Active' : 'Connecting to Relay...'}
+              {connectedDeviceId ? 'Encrypted E2EE Session' : 'Direct WebSocket • No Cloud'}
             </p>
           </div>
         </div>
@@ -86,53 +86,30 @@ export function ConnectPanel() {
         </button>
       </div>
 
-      {/* Segmented Top Tabs */}
-      <div className="flex px-4 pt-3 pb-1 border-b border-quaternary/40 gap-2">
-        <button
-          onClick={() => setActiveTab('devices')}
-          className={`flex-1 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-            activeTab === 'devices'
-              ? 'bg-white/15 text-white shadow-sm'
-              : 'text-secondary hover:text-primary'
-          }`}
-        >
-          Devices
-        </button>
-        <button
-          onClick={() => setActiveTab('pair')}
-          className={`flex-1 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-            activeTab === 'pair'
-              ? 'bg-white/15 text-white shadow-sm'
-              : 'text-secondary hover:text-primary'
-          }`}
-        >
-          Pair with PIN
-        </button>
-      </div>
-
-      {/* Main Content Area */}
       <div className="flex-1 overflow-y-auto p-4 space-y-4">
-        {activeTab === 'devices' ? (
-          <>
-            {/* Current Playing Speaker */}
-            <div className="rounded-xl border border-quaternary bg-secondary/25 p-3.5 backdrop-blur-md">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-3">
-                  <div className="grid size-10 place-items-center rounded-full bg-emerald-500/20 text-emerald-400">
-                    {activeRemoteDevice ? (
-                      renderDeviceIcon(activeRemoteDevice.type, 20)
-                    ) : (
-                      <Laptop size={20} />
-                    )}
-                  </div>
-                  <div>
-                    <div className="type-body-emphasized text-primary">
-                      {activeRemoteDevice ? activeRemoteDevice.name : 'This Web Browser'}
-                    </div>
-                    <div className="type-caption-1 text-emerald-400 flex items-center gap-1.5 mt-0.5">
-                      <span className="size-2 rounded-full bg-emerald-400 animate-pulse" />
-                      {activeRemoteDevice ? 'Playing on Remote Device' : 'Current Audio Output'}
-                    </div>
+        {isHttpsBlocked && (
+          <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-amber-300">
+            <AlertTriangle size={16} className="mt-0.5 flex-none" />
+            <p className="type-caption-1 leading-relaxed">
+              This page is served over HTTPS. Browsers block plain <code>ws://</code> connections to LAN phones as mixed content. Use Raaga Desktop for automatic mDNS/hotspot Connect, or run Web locally over <code>http://localhost</code>.
+            </p>
+          </div>
+        )}
+
+        {/* Active Session Card */}
+        {connectedDevice ? (
+          <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-3.5 space-y-3">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="grid size-10 place-items-center rounded-full bg-emerald-500 text-black flex-none">
+                  <Smartphone size={20} />
+                </div>
+                <div className="min-w-0">
+                  <div className="type-body-emphasized truncate text-primary">{connectedDevice.name}</div>
+                  <div className="type-caption-1 truncate text-emerald-400">
+                    {activeRemoteId && remoteStatus?.track
+                      ? `${remoteStatus.track.title} • ${remoteStatus.track.artist ?? ''}`
+                      : 'Connected over AES-256-GCM'}
                   </div>
                 </div>
               </div>
