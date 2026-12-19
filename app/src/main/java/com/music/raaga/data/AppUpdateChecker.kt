@@ -278,19 +278,17 @@ object AppUpdateChecker {
             var downloadSuccess = false
 
             for ((url, isApiAsset) in candidates) {
-                if (downloadCancelled) break
-
+                if (downloadCancelled) {
+                    _download.value = DownloadState.Idle
+                    return@withContext null
+                }
                 var attempt = 0
-                val maxAttempts = if (isApiAsset) 2 else 3
+                val maxAttempts = if (isApiAsset) 2 else MAX_RETRIES
                 while (attempt < maxAttempts && !downloadCancelled) {
-                    attempt++
                     try {
-                        val requestBuilder = Request.Builder()
-                            .url(url)
-                            .header("User-Agent", "RaagaX-Android")
-
-                        if (isApiAsset) {
-                            requestBuilder.header("Accept", "application/octet-stream")
+                        if (!transfer(downloadClient, url, isApiAsset, partial)) {
+                            _download.value = DownloadState.Idle
+                            return@withContext null
                         }
 
                         val digest = MessageDigest.getInstance("SHA-256")
