@@ -63,12 +63,13 @@ class LocaleStringsTest(private val tag: String) {
 
     @Test
     fun strings_containsAllBaseKeys() {
-        val localeFile = File(resDir, "values-$tag/strings.xml")
-        assertTrue("values-$tag/strings.xml must exist", localeFile.exists())
+        val dirName = if ('-' in tag) "values-b+${tag.replace('-', '+')}" else "values-$tag"
+        val localeFile = File(resDir, "$dirName/strings.xml")
+        assertTrue("$dirName/strings.xml must exist", localeFile.exists())
 
         val missingKeys = (baseKeys - pendingTranslationKeys) - translatableKeys(parse(localeFile))
         assertTrue(
-            "values-$tag/strings.xml is missing ${missingKeys.size} keys from values/strings.xml: $missingKeys",
+            "$dirName/strings.xml is missing ${missingKeys.size} keys from values/strings.xml: $missingKeys",
             missingKeys.isEmpty(),
         )
     }
