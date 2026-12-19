@@ -169,31 +169,18 @@ internal fun ConnectDeviceContent(
                         onClick = { connectManager.refreshDiscovery() },
                         modifier = Modifier.size(32.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "Refresh",
-                            tint = DesktopSecondary,
-                            modifier = Modifier.size(18.dp),
-                        )
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Rescan", tint = DesktopSecondary, modifier = Modifier.size(18.dp))
                     }
                     if (onDismiss != null) {
-                        IconButton(
-                            onClick = onDismiss,
-                            modifier = Modifier.size(32.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "Close",
-                                tint = DesktopSecondary,
-                                modifier = Modifier.size(18.dp),
-                            )
+                        IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Close", tint = DesktopSecondary, modifier = Modifier.size(18.dp))
                         }
                     }
                 }
             }
         }
 
-        // Active Remote Controller Banner (if currently controlling another device)
+        // Active remote banner OR local device card
         if (activeRemote != null) {
             val remote = activeRemote!!
             Column(
@@ -210,10 +197,7 @@ internal fun ConnectDeviceContent(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(ConnectGreen),
+                        modifier = Modifier.size(38.dp).clip(CircleShape).background(ConnectGreen),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
@@ -227,7 +211,6 @@ internal fun ConnectDeviceContent(
                             modifier = Modifier.size(20.dp),
                         )
                     }
-
                     Spacer(Modifier.width(12.dp))
 
                     Column(Modifier.weight(1f)) {
