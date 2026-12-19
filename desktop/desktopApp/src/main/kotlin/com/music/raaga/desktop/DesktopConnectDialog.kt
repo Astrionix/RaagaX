@@ -501,45 +501,26 @@ internal fun ConnectDeviceContent(
                         Icon(Icons.Rounded.PhoneAndroid, contentDescription = null, tint = ConnectGreen, modifier = Modifier.size(22.dp))
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(
-                                text = device.name,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            val statusText = when {
-                                isConnecting -> "Connecting to ${device.name}..."
-                                device.isCloud -> "Discovered via Cloud • Click to connect"
-                                else -> "Discovered on Local Wi-Fi • Click to connect"
-                            }
-                            Text(
-                                text = statusText,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = ConnectGreen,
-                            )
+                            Text(device.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("Found on LAN (${device.host ?: "mDNS"})", style = MaterialTheme.typography.bodySmall, color = DesktopSecondary)
                         }
-
-                        if (isConnecting) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                color = ConnectGreen,
-                                strokeWidth = 2.dp,
-                            )
-                            Spacer(Modifier.width(6.dp))
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(ConnectGreen.copy(alpha = 0.2f))
+                                .clickable { connectManager.pair(device.id) }
+                                .padding(horizontal = 12.dp, vertical = 5.dp),
+                        ) {
+                            Text("Pair", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = ConnectGreen)
                         }
                     }
                 }
             }
         }
 
-        HorizontalDivider(
-            thickness = 1.dp,
-            color = Color.White.copy(alpha = 0.08f),
-        )
+        HorizontalDivider(thickness = 1.dp, color = Color.White.copy(alpha = 0.08f))
 
-        // HARDWARE AUDIO OUTPUT ROUTING
+        // Hardware audio outputs
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
                 text = DesktopStrings["audio_output", "AUDIO OUTPUT HARDWARE"],
@@ -548,8 +529,6 @@ internal fun ConnectDeviceContent(
                 color = DesktopSecondary,
                 letterSpacing = 1.2.sp,
             )
-
-            // System Default
             AudioRow(
                 name = DesktopStrings["d_system_default", "System default"],
                 description = "Operating system default audio route",
