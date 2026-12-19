@@ -1908,6 +1908,64 @@ fun SettingsScreen(
                     onClick = { AppSettings.setShowHomeMoods(!showHomeMoods) },
                 )
             }
+            row("Auto-play on Bluetooth connect", "bluetooth", "headphones", "car", "autoplay") {
+                SettingsRow(
+                    icon = Icons.Rounded.Bluetooth,
+                    title = "Auto-play on Bluetooth connect",
+                    subtitle = "Resume playback when headphones or a car connect",
+                    trailing = {
+                        Switch(
+                            checked = autoPlayOnBluetooth,
+                            onCheckedChange = AppSettings::setAutoPlayOnBluetoothConnection,
+                            colors = settingsSwitchColors(),
+                        )
+                    },
+                    onClick = { AppSettings.setAutoPlayOnBluetoothConnection(!autoPlayOnBluetooth) },
+                )
+            }
+            row("Haptic feedback", "haptics", "vibration", "buzz", "playback") {
+                SettingsRow(
+                    icon = Icons.Rounded.Vibration,
+                    title = "Haptic feedback",
+                    subtitle = "Subtle vibration for controls and manual playback changes",
+                    trailing = {
+                        Switch(
+                            checked = hapticFeedbackEnabled,
+                            onCheckedChange = AppSettings::setHapticFeedbackEnabled,
+                            colors = settingsSwitchColors(),
+                        )
+                    },
+                    onClick = { AppSettings.setHapticFeedbackEnabled(!hapticFeedbackEnabled) },
+                )
+            }
+            row("Keep screen on", "awake", "player", "screen", "timeout") {
+                SettingsRow(
+                    icon = Icons.Rounded.Fullscreen,
+                    title = "Keep screen on",
+                    subtitle = "Keep the screen awake while Now Playing is open",
+                    trailing = {
+                        Switch(
+                            checked = keepScreenOn,
+                            onCheckedChange = AppSettings::setKeepScreenOn,
+                            colors = settingsSwitchColors(),
+                        )
+                    },
+                    onClick = { AppSettings.setKeepScreenOn(!keepScreenOn) },
+                )
+            }
+            row("Network proxy", "proxy", "http", "socks5", "network", "addon") {
+                SettingsRow(
+                    icon = Icons.Rounded.Dns,
+                    title = "Network proxy",
+                    subtitle = if (proxyEnabled && proxyHost.isNotBlank() && proxyPort > 0) "$proxyHost:$proxyPort" else "Off",
+                    onClick = { showProxyEditor = true },
+                )
+            }
+            if (showProxyEditor) {
+                com.music.raaga.ui.components.GlobalProxyEditorAlert(
+                    onDismiss = { showProxyEditor = false },
+                )
+            }
             val squareThumbsTitle = stringResource(R.string.square_video_thumbnails)
             row(squareThumbsTitle, "video thumbnail", "square", "aspect ratio", "1:1") {
                 SettingsRow(
@@ -2569,11 +2627,11 @@ fun SettingsScreen(
                     trailing = {
                         Switch(
                             checked = raagaConnectAutoDiscovery,
-                            onCheckedChange = AppSettings::setRaagaConnectAutoDiscovery,
+                            onCheckedChange = com.music.raaga.data.connect.LanConnect::setEnabled,
                             colors = settingsSwitchColors(),
                         )
                     },
-                    onClick = { AppSettings.setRaagaConnectAutoDiscovery(!raagaConnectAutoDiscovery) },
+                    onClick = { com.music.raaga.data.connect.LanConnect.setEnabled(!raagaConnectAutoDiscovery) },
                 )
             }
             row("Website", "raaga.me", "url", "links") {
