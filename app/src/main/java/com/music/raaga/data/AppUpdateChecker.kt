@@ -318,25 +318,20 @@ object AppUpdateChecker {
             }
 
             if (!downloadSuccess) {
-                target.delete()
-                val errorMsg = lastError?.message ?: "Failed to download update APK"
-                throw IllegalStateException("Download failed: $errorMsg")
+                _download.value = DownloadState.Failed("Download failed: ${lastError?.message ?: "Failed to download update APK"}")
+                return@withContext null
             }
 
-            val expectedSize = info.apkSize
-            val failure = when {
-                expectedSize != null && verifiedBytes != expectedSize ->
-                    "Downloaded APK size does not match the release"
-                info.apkSha256 != null && !info.apkSha256.equals(verifiedDigest, ignoreCase = true) ->
-                    "Downloaded APK failed its SHA-256 check"
-                else -> null
-            }
+            val failure = verifyDownload(info.apkSize, info.apkSha256, partial)
             if (failure != null) {
-                // Never leave a file that failed verification where a later install could pick it up.
-                target.delete()
-                error(failure)
+                partial.delete()
+                _download.value = DownloadState.Failed(failure)
+                return@withContext null
             }
-
+            if (!partial.renameTo(target)) {
+                _download.value = DownloadState.Failed("Couldn't save the downloaded update")
+                return@withContext null
+            }
             _download.value = DownloadState.Ready(target)
             target
         }.onFailure { error ->
