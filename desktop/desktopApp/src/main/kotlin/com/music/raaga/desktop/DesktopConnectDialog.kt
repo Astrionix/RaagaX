@@ -424,38 +424,28 @@ internal fun ConnectDeviceContent(
 
             if (pairedDevices.isEmpty()) {
                 Text(
-                    text = "No paired devices yet. Click 'Pair Device' above to link your Phone or PC.",
+                    text = "No paired phones yet. Keep Raaga open on your phone on the same Wi-Fi, hotspot, or USB tether and tap Pair below.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = DesktopSecondary.copy(alpha = 0.7f),
+                    color = DesktopSecondary.copy(alpha = 0.75f),
                     modifier = Modifier.padding(vertical = 4.dp),
                 )
             } else {
-                pairedDevicesWithStatus.forEach { item ->
-                    val paired = item.paired
-                    val isOnline = item.isOnline
-                    val onlineDev = item.onlineDevice
-                    val isConnecting = connectingDeviceId == paired.id
-                    val isCurrentlyActive = activeRemote?.id == paired.id
-
+                pairedDevices.forEach { device ->
+                    val isOnline = device.connected
+                    val isCurrent = activeRemote?.id == device.id
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RowShape)
-                            .background(if (isCurrentlyActive) ConnectGreen.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.04f))
-                            .clickable(enabled = isOnline && !isCurrentlyActive && !isConnecting) {
-                                if (onlineDev != null) {
-                                    connectManager.transferLocalPlaybackTo(onlineDev)
-                                }
+                            .background(if (isCurrent) ConnectGreen.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.04f))
+                            .clickable(enabled = isOnline && !isCurrent) {
+                                connectManager.transferTo(device.id)
                             }
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(
-                            imageVector = when (paired.type) {
-                                ConnectDeviceType.PHONE -> Icons.Rounded.PhoneAndroid
-                                ConnectDeviceType.DESKTOP -> Icons.Rounded.Tv
-                                ConnectDeviceType.SPEAKER -> Icons.Rounded.Speaker
-                            },
+                            imageVector = Icons.Rounded.PhoneAndroid,
                             contentDescription = null,
                             tint = if (isOnline) ConnectGreen else DesktopSecondary,
                             modifier = Modifier.size(22.dp),
