@@ -755,15 +755,6 @@ private fun RaagaConnectSection(
 
         // Active remote PC banner or local phone card
         if (activeRemote != null) {
-            val remote = activeRemote
-            Text(
-                text = "CURRENTLY PLAYING ON",
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.Bold,
-                color = Color.White.copy(alpha = 0.5f),
-                letterSpacing = 1.2.sp,
-                modifier = Modifier.padding(horizontal = 2.dp),
-            )
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -785,7 +776,7 @@ private fun RaagaConnectSection(
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            imageVector = when (remote.type) {
+                            imageVector = when (activeRemote.type) {
                                 ConnectDeviceType.PHONE -> Icons.Rounded.PhoneAndroid
                                 ConnectDeviceType.DESKTOP -> Icons.Rounded.Tv
                                 ConnectDeviceType.SPEAKER -> Icons.Rounded.Speaker
@@ -795,12 +786,10 @@ private fun RaagaConnectSection(
                             modifier = Modifier.size(22.dp),
                         )
                     }
-
                     Spacer(Modifier.width(12.dp))
-
                     Column(Modifier.weight(1f)) {
                         Text(
-                            text = remote.name,
+                            text = activeRemote.name,
                             style = MaterialTheme.typography.bodyLarge,
                             fontWeight = FontWeight.Bold,
                             color = Color.White,
