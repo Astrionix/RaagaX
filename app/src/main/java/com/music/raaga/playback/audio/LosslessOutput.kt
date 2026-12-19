@@ -55,6 +55,8 @@ object LosslessOutput {
         val bluetoothCodec: String? = null,
         /** A Bluetooth output is connected but its codec could not be read — usually a missing permission. */
         val bluetoothCodecUnknown: Boolean = false,
+        /** A lossless-capable codec the headphones offer while connected on a lossy one (e.g. LDAC vs AAC). */
+        val betterBluetoothCodec: String? = null,
     )
 
     private val _state = MutableStateFlow(State())
@@ -104,7 +106,13 @@ object LosslessOutput {
         val named = telemetry?.takeIf { it.hasNamedCodec }
         @Suppress("DEPRECATION")
         val bluetoothActive = audioManager?.isBluetoothA2dpOn == true
-        val next = decide(outputs, named?.codecName, named?.sampleRateHz, bluetoothActive)
+        val next = decide(
+            outputs,
+            named?.codecName,
+            named?.sampleRateHz,
+            bluetoothActive,
+            named?.selectableCodecs.orEmpty(),
+        )
         if (next != _state.value) {
             // The rate is here for codecs we have never seen a phone name —
             // Wi-Fi earbuds, vendor codecs — so a pasted log shows what to match.
@@ -123,10 +131,13 @@ object LosslessOutput {
         bluetoothCodec: String?,
         bluetoothSampleRateHz: Int? = null,
         bluetoothActive: Boolean = false,
+        bluetoothSelectable: List<String> = emptyList(),
     ): State {
         // A connected DAC does not make A2DP lossless. When Android says A2DP
         // is the active route, only the Bluetooth codec decides.
-        if (bluetoothActive) return bluetoothDecision(outputTypes, bluetoothCodec, bluetoothSampleRateHz)
+        if (bluetoothActive) {
+            return bluetoothDecision(outputTypes, bluetoothCodec, bluetoothSampleRateHz, bluetoothSelectable)
+        }
         val cabled = when {
             outputTypes.any { it in WIRED } -> Kind.WIRED
             outputTypes.any { it in USB } -> Kind.USB
