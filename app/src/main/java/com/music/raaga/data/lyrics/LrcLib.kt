@@ -131,29 +131,53 @@ object LrcLib {
      * with nothing after it closes the final line, so it always survives.
      */
     internal fun parseLrc(lrc: String): List<LyricLine> {
-        val all = lrc.lineSequence().mapNotNull { line ->
-            val match = STAMP.find(line) ?: return@mapNotNull null
-            val (minutes, seconds, fraction) = match.destructured
-            // Two digits mean centiseconds, three mean milliseconds.
-            val fractionMs = when (fraction.length) {
-                2 -> fraction.toLong() * 10
-                3 -> fraction.toLong()
-                else -> 0L
+        val all = lrcRows(lrc) { STAMP.containsMatchIn(it) }.asSequence().flatMap { row ->
+            val line = row.line
+            val stamps = ArrayList<MatchResult>()
+            var pos = 0
+            while (pos < line.length) {
+                val match = STAMP.matchAt(line, pos) ?: break
+                stamps += match
+                pos = match.range.last + 1
+                while (pos < line.length && line[pos] == ' ') pos++
             }
-            val body = line.substring(match.range.last + 1)
-            // Detect the RTL marker that was written by [toEnhancedLrc].
-            val (text, alignment) = stripAlignmentMarker(body)
-            LyricLine(
-                timeMs = minutes.toLong() * 60_000 + seconds.toLong() * 1_000 + fractionMs,
-                // Stripped rather than rebuilt from the runs below: the spacing
-                // and punctuation between two words belong to the line, and
-                // re-joining the words with single spaces would quietly rewrite
-                // a line that never had them.
-                text = text.replace(WORD_STAMP, "").trim(),
-                words = parseWordRuns(text),
-                alignment = alignment,
-            )
-        }.sortedBy { it.timeMs }.toList()
+            if (stamps.isEmpty()) return@flatMap emptySequence()
+            val body = line.substring(stamps.last().range.last + 1)
+            val (marked, alignment) = stripAlignmentMarker(body)
+            val voice = VOICE_TAG.find(marked)
+            val text = voice?.let { marked.substring(it.range.last + 1) } ?: marked
+            val singer = voice?.groupValues?.get(1)?.lowercase()
+            val sung = stamps.map { match ->
+                val (minutes, seconds, fraction) = match.destructured
+                val fractionMs = when (fraction.length) {
+                    2 -> fraction.toLong() * 10
+                    3 -> fraction.toLong()
+                    else -> 0L
+                }
+                singer to LyricLine(
+                    timeMs = minutes.toLong() * 60_000 + seconds.toLong() * 1_000 + fractionMs,
+                    text = EnhancedLrc.decodeEntities(text.replace(WORD_STAMP, "")).trim(),
+                    words = parseWordRuns(text),
+                    alignment = alignment,
+                )
+            }
+            if (row.backgrounds.isEmpty()) return@flatMap sung.asSequence()
+            val backed = sung.map { (voiceTag, lyric) -> voiceTag to lyric.withBackgroundRows(row.backgrounds) }
+            val backing = backed.first().second.background
+            val owner = if (backing?.isWordSynced == true) {
+                backed.indexOfLast { it.second.timeMs <= backing.timeMs }.coerceAtLeast(0)
+            } else {
+                -1
+            }
+            backed.mapIndexed { index, pair ->
+                if (owner < 0 || index == owner) pair else sung[index]
+            }.asSequence()
+        }.sortedBy { it.second.timeMs }.toList()
+            .let { voiced ->
+                if (voiced.none { it.first != null }) return@let voiced.map { it.second }
+                val sides = lineAlignments(voiced.map { it.first }, emptyMap())
+                voiced.mapIndexed { i, (voice, line) -> if (voice == null) line else line.copy(alignment = sides[i]) }
+            }
 
         val kept = all.filterIndexed { index, line ->
             if (!line.isGap) return@filterIndexed true
@@ -219,14 +243,18 @@ object LrcLib {
             val until = marks.getOrNull(index + 1)?.range?.first ?: body.length
             msOf(mark) to body.substring(mark.range.last + 1, until)
         }
-        return runs.mapIndexedNotNull { index, (startMs, text) ->
-            if (text.isBlank()) return@mapIndexedNotNull null
-            // The next run's stamp is this word's end — including when that run
-            // is the closing terminator, which is the only thing that gives the
-            // last word of a line an end at all.
-            val endMs = runs.getOrNull(index + 1)?.first ?: startMs
-            LyricWord(startMs = startMs, endMs = maxOf(endMs, startMs), text = text.trim())
-        }
+        return wordsFromRuns(
+            runs.mapIndexed { index, (startMs, text) ->
+                TimedRun(startMs, runs.getOrNull(index + 1)?.first ?: startMs, EnhancedLrc.decodeEntities(text))
+            }.withoutClosingStamps(),
+        )
+    }
+
+    internal fun backgroundLine(body: String, leadMs: Long): LyricLine? {
+        val text = EnhancedLrc.decodeEntities(body.replace(WORD_STAMP, "")).trim()
+        if (text.isEmpty()) return null
+        val words = parseWordRuns(body)
+        return LyricLine(timeMs = words.firstOrNull()?.startMs ?: leadMs, text = text, words = words)
     }
 
     private fun msOf(mark: MatchResult): Long {
@@ -240,6 +268,7 @@ object LrcLib {
     }
 
     private val STAMP = Regex("""\[(\d{1,2}):(\d{2})[.:](\d{2,3})]""")
+    private val VOICE_TAG = Regex("""^\s*(v\d+):\s*""", RegexOption.IGNORE_CASE)
     private val WORD_STAMP = Regex("""<(\d{1,3}):(\d{2})[.:](\d{2,3})>""")
     private val NOISE = Regex(
         """\((?:from|feat\.?|official|lyrical|video|audio|remix)[^)]*\)|\[[^]]*]|""" +
