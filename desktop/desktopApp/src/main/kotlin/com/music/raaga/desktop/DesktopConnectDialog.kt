@@ -212,34 +212,20 @@ internal fun ConnectDeviceContent(
                         )
                     }
                     Spacer(Modifier.width(12.dp))
-
                     Column(Modifier.weight(1f)) {
-                        Text(
-                            text = remote.name,
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Text(remote.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         val track = remoteStatus?.track
-                        val caption = if (track != null) "${track.title} • ${track.artist}" else "Remote playback active"
                         Text(
-                            text = caption,
+                            text = if (track != null) "${track.title} • ${track.artist}" else "Encrypted remote session",
                             style = MaterialTheme.typography.bodySmall,
                             color = ConnectGreen,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-
-                    // Play/Pause button for remote
                     IconButton(
                         onClick = { connectManager.sendToggle() },
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.15f)),
+                        modifier = Modifier.size(34.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.15f)),
                     ) {
                         val isPlaying = remoteStatus?.isPlaying ?: true
                         Icon(
