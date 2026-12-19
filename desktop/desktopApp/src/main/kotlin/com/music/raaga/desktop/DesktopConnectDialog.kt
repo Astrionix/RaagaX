@@ -266,17 +266,11 @@ internal fun ConnectDeviceContent(
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     if (isEditingName) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             BasicTextField(
                                 value = editedName,
-                                onValueChange = { editedName = it },
-                                textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                    color = Color.White,
-                                    fontWeight = FontWeight.SemiBold,
-                                ),
+                                onValueChange = { editedName = it.take(60) },
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = Color.White, fontWeight = FontWeight.SemiBold),
                                 singleLine = true,
                                 modifier = Modifier
                                     .weight(1f)
@@ -285,32 +279,19 @@ internal fun ConnectDeviceContent(
                                     .padding(horizontal = 8.dp, vertical = 4.dp),
                             )
                             Box(
-                                modifier = Modifier
-                                    .size(24.dp)
-                                    .clip(CircleShape)
-                                    .background(ConnectGreen)
-                                    .clickable {
-                                        connectManager.updateDeviceName(editedName)
-                                        isEditingName = false
-                                    },
+                                modifier = Modifier.size(24.dp).clip(CircleShape).background(ConnectGreen).clickable {
+                                    connectManager.updateDeviceName(editedName)
+                                    isEditingName = false
+                                },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(
-                                    Icons.Rounded.Check,
-                                    contentDescription = "Save",
-                                    tint = Color.Black,
-                                    modifier = Modifier.size(14.dp),
-                                )
+                                Icon(Icons.Rounded.Check, contentDescription = "Save", tint = Color.Black, modifier = Modifier.size(14.dp))
                             }
                             Box(
-                                modifier = Modifier
-                                    .size(24.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.White.copy(alpha = 0.1f))
-                                    .clickable {
-                                        editedName = localDeviceName
-                                        isEditingName = false
-                                    },
+                                modifier = Modifier.size(24.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.1f)).clickable {
+                                    editedName = localDeviceName
+                                    isEditingName = false
+                                },
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
