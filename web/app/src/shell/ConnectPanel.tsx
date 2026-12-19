@@ -160,221 +160,108 @@ export function ConnectPanel() {
           </div>
         )}
 
-                    return (
-                      <div
-                        key={paired.id}
-                        className={`flex items-center justify-between p-2.5 rounded-xl border transition-all ${
-                          isCurrent
-                            ? 'border-emerald-500/40 bg-emerald-500/10'
-                            : 'border-quaternary/60 bg-quaternary/20 hover:bg-quaternary/40'
-                        } ${isOnline ? 'cursor-pointer' : 'opacity-60'}`}
-                        onClick={() => {
-                          if (isOnline && onlineDev) handleDeviceClick(onlineDev);
-                        }}
-                      >
-                        <div className="flex items-center gap-3 min-w-0">
-                          <div
-                            className={`grid size-9 place-items-center rounded-full ${
-                              isOnline ? 'bg-emerald-500/15 text-emerald-400' : 'bg-white/5 text-secondary'
-                            }`}
-                          >
-                            {renderDeviceIcon(paired.type)}
-                          </div>
-                          <div className="min-w-0">
-                            <div className="type-body-emphasized truncate text-primary">{paired.name}</div>
-                            <div className="type-caption-1 text-secondary truncate">
-                              {isConnecting
-                                ? 'Connecting...'
-                                : isCurrent
-                                ? 'Currently Playing'
-                                : isOnline
-                                ? `${onlineDev?.isCloud ? '☁️ Cloud' : '🟢 Local Wi-Fi'} • Tap to switch`
-                                : 'Offline'}
-                            </div>
-                          </div>
-                        </div>
+        {/* Direct LAN Connect Form */}
+        <form onSubmit={handleConnect} className="rounded-xl border border-quaternary bg-secondary/20 p-3.5 space-y-2.5">
+          <label className="block text-[11px] font-bold tracking-wider text-secondary uppercase">
+            Dial Phone Address (Wi-Fi / Hotspot)
+          </label>
+          <div className="flex gap-2">
+            <input
+              type="text"
+              value={address}
+              onChange={(e) => setAddress(e.target.value)}
+              placeholder={`192.168.1.42:${CONNECT_DEFAULT_PORT}`}
+              className="flex-1 min-w-0 bg-black/40 border border-quaternary rounded-lg px-3 py-2 text-sm text-primary focus:border-emerald-400 focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={pairing.status === 'connecting' || pairing.status === 'waiting'}
+              className="px-4 py-2 rounded-lg bg-emerald-500 disabled:opacity-40 text-black text-xs font-bold hover:bg-emerald-400 cursor-pointer flex-none"
+            >
+              Connect
+            </button>
+          </div>
+          <p className="type-caption-2 text-secondary/75">
+            Default port is {CONNECT_DEFAULT_PORT}. First connection displays a 6-digit P-256 ECDH confirmation code on both screens.
+          </p>
+        </form>
 
-                        <div className="flex items-center gap-2">
-                          {isConnecting && (
-                            <RefreshCw size={16} className="text-emerald-400 animate-spin" />
-                          )}
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              unpairDevice(paired.id);
-                            }}
-                            className="p-1.5 rounded-lg text-secondary hover:text-red-400 hover:bg-red-500/10 transition-colors cursor-pointer"
-                            title="Unpair"
-                          >
-                            <Trash2 size={15} />
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
+        {/* Active Pairing Confirmation Card */}
+        {pairing.status !== 'idle' && pairing.status !== 'paired' && (
+          <div className="rounded-xl border border-emerald-500/35 bg-black/40 p-4 text-center space-y-2.5">
+            <p className="type-subheadline font-semibold text-primary">
+              {pairing.status === 'connecting' && 'Connecting to phone...'}
+              {pairing.status === 'waiting' && `Confirm this code on ${pairing.name ?? 'your phone'}`}
+              {pairing.status === 'declined' && 'Pairing declined on phone.'}
+              {pairing.status === 'failed' && (pairing.message || 'Connection failed')}
+            </p>
+            {pairing.status === 'waiting' && pairing.code && (
+              <div className="font-mono text-3xl font-bold tracking-widest text-emerald-400 bg-black/50 py-3 rounded-xl border border-emerald-500/30">
+                {pairing.code.slice(0, 3)} - {pairing.code.slice(3)}
               </div>
             )}
+            <button
+              onClick={cancelPairing}
+              className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-semibold text-secondary cursor-pointer"
+            >
+              {pairing.status === 'waiting' || pairing.status === 'connecting' ? 'Cancel' : 'Dismiss'}
+            </button>
+          </div>
+        )}
 
-            {/* Available Nearby / Cloud Devices */}
-            <div>
-              <div className="px-1 mb-2 text-[11px] font-bold tracking-wider text-secondary uppercase">
-                Available Devices ({otherDiscovered.length})
-              </div>
+        {error && (
+          <p className="type-caption-1 text-red-400 px-1">{error}</p>
+        )}
 
-              {otherDiscovered.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-quaternary/60 p-6 text-center text-secondary">
-                  <Radio size={24} className="mx-auto mb-2 opacity-50 text-key" />
-                  <p className="type-body text-sm font-medium">Looking for nearby devices...</p>
-                  <p className="type-caption-1 mt-1 text-secondary">
-                    Open Raaga on your Android phone or PC. Make sure both devices are logged into the same account or paired with PIN.
-                  </p>
-                </div>
-              ) : (
-                <div className="space-y-1.5">
-                  {otherDiscovered.map((dev) => {
-                    const isConnecting = connectingDeviceId === dev.id;
-                    return (
-                      <div
-                        key={dev.id}
-                        className="flex items-center justify-between p-2.5 rounded-xl border border-quaternary/60 bg-quaternary/20 hover:bg-quaternary/40 transition-all cursor-pointer"
-                        onClick={() => handleDeviceClick(dev)}
-                      >
-                        <div className="flex items-center gap-3 min-w-0">
-                          <div className="grid size-9 place-items-center rounded-full bg-emerald-500/15 text-emerald-400">
-                            {renderDeviceIcon(dev.type)}
-                          </div>
-                          <div className="min-w-0">
-                            <div className="type-body-emphasized truncate text-primary">{dev.name}</div>
-                            <div className="type-caption-1 text-emerald-400 truncate">
-                              {isConnecting
-                                ? 'Connecting...'
-                                : dev.isCloud
-                                ? '☁️ Cloud • Tap to play'
-                                : '🟢 Local Wi-Fi • Tap to play'}
-                            </div>
-                          </div>
-                        </div>
-
-                        <div className="flex items-center gap-2">
-                          {isConnecting ? (
-                            <RefreshCw size={16} className="text-emerald-400 animate-spin" />
-                          ) : (
-                            <button
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                pairDeviceDirectly(dev);
-                              }}
-                              className="px-2.5 py-1 rounded-full bg-emerald-500/20 text-emerald-400 text-xs font-semibold hover:bg-emerald-500/30 transition-colors cursor-pointer"
-                            >
-                              + Pair
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
+        {/* Paired Devices */}
+        {pairedDevices.length > 0 && (
+          <div>
+            <div className="px-1 mb-2 text-[11px] font-bold tracking-wider text-secondary uppercase">
+              Paired Phones ({pairedDevices.length})
             </div>
-          </>
-        ) : (
-          /* 6-Digit PIN Pairing Sub-tab */
-          <div className="space-y-4">
-            <div className="flex bg-quaternary/30 p-1 rounded-lg gap-1">
-              <button
-                onClick={() => setPairTab('show')}
-                className={`flex-1 py-1.5 rounded-md text-xs font-semibold transition-all cursor-pointer ${
-                  pairTab === 'show' ? 'bg-white/15 text-white' : 'text-secondary'
-                }`}
-              >
-                Show PIN Code
-              </button>
-              <button
-                onClick={() => setPairTab('enter')}
-                className={`flex-1 py-1.5 rounded-md text-xs font-semibold transition-all cursor-pointer ${
-                  pairTab === 'enter' ? 'bg-white/15 text-white' : 'text-secondary'
-                }`}
-              >
-                Enter PIN Code
-              </button>
-            </div>
-
-            {pairTab === 'show' ? (
-              <div className="rounded-xl border border-quaternary bg-secondary/20 p-5 text-center space-y-4">
-                <p className="type-subheadline text-secondary">
-                  Generate a 6-digit PIN code to pair this browser with your phone or desktop:
-                </p>
-
-                {pairCode ? (
-                  <div className="space-y-3">
-                    <div className="flex items-center justify-center gap-2 font-mono text-3xl font-bold tracking-widest text-emerald-400 bg-black/40 py-3 px-4 rounded-xl border border-emerald-500/30">
-                      {pairCode}
-                    </div>
-                    <div className="flex items-center justify-center gap-3">
-                      <button
-                        onClick={handleCopyCode}
-                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-semibold transition-colors cursor-pointer"
-                      >
-                        {copied ? <Check size={14} className="text-emerald-400" /> : <Copy size={14} />}
-                        {copied ? 'Copied' : 'Copy PIN'}
-                      </button>
-                      <button
-                        onClick={cancelPairCode}
-                        className="px-3 py-1.5 rounded-lg bg-red-500/10 text-red-400 hover:bg-red-500/20 text-xs font-semibold transition-colors cursor-pointer"
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                    <p className="type-caption-1 text-secondary">Expires in {timeLeft}s</p>
-                  </div>
-                ) : (
-                  <button
-                    onClick={() => generatePairCode()}
-                    className="w-full py-2.5 rounded-xl bg-emerald-500 text-black font-semibold hover:bg-emerald-400 transition-colors cursor-pointer"
+            <div className="space-y-1.5">
+              {pairedDevices.map((p) => {
+                const isConnected = connectedDeviceId === p.id;
+                return (
+                  <div
+                    key={p.id}
+                    onClick={() => {
+                      if (!isConnected) void connectToPaired(p);
+                    }}
+                    className={`flex items-center justify-between p-2.5 rounded-xl border transition-all cursor-pointer ${
+                      isConnected
+                        ? 'border-emerald-500/40 bg-emerald-500/10'
+                        : 'border-quaternary/60 bg-quaternary/20 hover:bg-quaternary/40'
+                    }`}
                   >
-                    Generate Pairing PIN
-                  </button>
-                )}
-
-                <p className="type-caption-2 text-secondary/70">
-                  On your Android phone, go to Audio Output &gt; Pair Device &gt; Enter Code, and type this PIN.
-                </p>
-              </div>
-            ) : (
-              <form onSubmit={handleSubmitCode} className="rounded-xl border border-quaternary bg-secondary/20 p-5 space-y-4">
-                <p className="type-subheadline text-secondary">
-                  Enter the 6-digit PIN code displayed on your phone or desktop:
-                </p>
-
-                <input
-                  type="text"
-                  maxLength={6}
-                  placeholder="000000"
-                  value={enteredCode}
-                  onChange={(e) => setEnteredCode(e.target.value.replace(/\D/g, ''))}
-                  className="w-full bg-black/40 border border-quaternary rounded-xl px-4 py-3 text-center font-mono text-2xl font-bold tracking-widest text-primary focus:border-emerald-400 focus:outline-none transition-colors"
-                />
-
-                <button
-                  type="submit"
-                  disabled={enteredCode.length !== 6}
-                  className="w-full py-2.5 rounded-xl bg-emerald-500 disabled:opacity-40 text-black font-semibold hover:bg-emerald-400 transition-colors cursor-pointer"
-                >
-                  Pair Device
-                </button>
-
-                {pairingFeedback && (
-                  <p className="type-caption-1 text-emerald-400 text-center font-medium">
-                    {pairingFeedback}
-                  </p>
-                )}
-              </form>
-            )}
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="grid size-9 place-items-center rounded-full bg-emerald-500/15 text-emerald-400">
+                        <Smartphone size={17} />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="type-body-emphasized truncate text-primary">{p.name}</div>
+                        <div className="type-caption-1 text-secondary truncate">
+                          {isConnected ? 'Connected' : `${p.host}:${p.port} • Click to connect`}
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        forgetDevice(p.id);
+                      }}
+                      className="p-1.5 rounded-lg text-secondary hover:text-red-400 hover:bg-red-500/10 cursor-pointer"
+                      title="Forget"
+                    >
+                      <Trash2 size={15} />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         )}
       </div>
     </div>
   );
 }
-
