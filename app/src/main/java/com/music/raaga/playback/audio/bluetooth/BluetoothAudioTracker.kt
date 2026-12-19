@@ -40,6 +40,8 @@ data class BluetoothTelemetry(
     val mode: String? = null,
     val isAuthoritative: Boolean = false,
     val lastUpdatedMs: Long = 0L,
+    /** Every codec the headphones and phone could agree on right now, by name. */
+    val selectableCodecs: List<String> = emptyList(),
 ) {
     val isHighRes: Boolean
         get() = (sampleRateHz != null && sampleRateHz > 48000) || (bitDepth != null && bitDepth > 16)
@@ -325,11 +327,14 @@ class BluetoothAudioTracker(private val context: Context) {
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && codecStatus is android.bluetooth.BluetoothCodecStatus) {
                 val codecConfig = codecStatus.codecConfig ?: return null
-                parseCodecConfigTyped(codecConfig, deviceName)
+                val selectable = runCatching {
+                    codecStatus.codecsSelectableCapabilities.map { typedCodecName(it) }.distinct()
+                }.getOrDefault(emptyList())
+                parseCodecConfigTyped(codecConfig, deviceName, selectable)
             } else {
                 val getCodecConfigMethod = codecStatus.javaClass.getMethod("getCodecConfig")
                 val codecConfig = getCodecConfigMethod.invoke(codecStatus) ?: return null
-                parseCodecConfigReflective(codecConfig, deviceName)
+                parseCodecConfigReflective(codecConfig, deviceName, reflectiveSelectable(codecStatus))
             }
         } catch (e: Throwable) {
             Log.d(TAG, "Failed to parse BluetoothCodecStatus: ${e.message}")
