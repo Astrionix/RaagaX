@@ -79,53 +79,46 @@ function parseAddress(input: string): { host: string; port: number } | null {
   return { host: trimmed.replace(/^\[|\]$/g, ''), port: CONNECT_DEFAULT_PORT };
 }
 
+interface ActiveLink {
+  deviceId: string;
+  ws: WebSocket;
+  channel: CryptoChannel;
+  send: (msg: ConnectMessage) => Promise<boolean>;
+  close: () => void;
+}
+
+let activeLink: ActiveLink | null = null;
+let publishTimer: ReturnType<typeof setInterval> | null = null;
+let lastSentAt = 0;
+let lastSentStateJson = '';
+let pendingCancel: (() => void) | null = null;
+
 interface ConnectState {
   deviceId: string;
   deviceName: string;
-  isConnected: boolean;
-  discoveredDevices: ConnectDevice[];
+  lastHost: string;
+  isHttpsBlocked: boolean;
   pairedDevices: PairedDevice[];
-  activeRemoteDevice: ConnectDevice | null;
-  remoteStatus: ConnectDeviceStatus | null;
-  connectingDeviceId: string | null;
-  pairCode: string | null;
-  pairCodeExpiresAt: number;
-  pairingFeedback: string | null;
+  connectedDeviceId: string | null;
+  activeRemoteId: string | null;
+  remoteStatus: StateMessage | null;
+  pairing: OutgoingPairingState;
 
-  start: () => void;
-  stop: () => void;
-  transferTo: (device: ConnectDevice) => Promise<void>;
-  transferBack: () => void;
-  sendControl: (action: ConnectControlCommand['action'], extra?: Partial<ConnectControlCommand>) => void;
-  pairDeviceDirectly: (device: ConnectDevice) => void;
-  unpairDevice: (id: string) => void;
-  generatePairCode: () => string;
-  cancelPairCode: () => void;
-  submitPairCode: (code: string) => Promise<boolean>;
+  connectToAddress: (address: string) => Promise<void>;
+  connectToPaired: (device: PairedDevice) => Promise<void>;
+  disconnect: () => void;
+  cancelPairing: () => void;
+  forgetDevice: (id: string) => void;
+  transferToRemote: () => Promise<void>;
+  takeBack: () => void;
+  sendControl: (action: ControlMessage['action'], extra?: Partial<Omit<ControlMessage, 't' | 'action'>>) => void;
 }
 
-let socket: WebSocket | null = null;
-let heartbeatTimer: any = null;
-let announceTimer: any = null;
-let reconnectTimer: any = null;
-let activeChannel: string | null = null;
-let usingCloudflare = true;
-let lastCloudflareFailureTime = 0;
-let temporaryPairCode: string | null = null;
-let pairSubmitTimer: any = null;
-let remoteStatusPollTimer: any = null;
-const pendingHandoffs = new Map<string, (packet: ConnectHandoffPacket) => void>();
-
-function startRemoteStatusPolling() {
-  stopRemoteStatusPolling();
-  remoteStatusPollTimer = setInterval(() => {
-    const { activeRemoteDevice } = useConnect.getState();
-    if (activeRemoteDevice) {
-      useConnect.getState().sendControl('QUERY_STATUS');
-    } else {
-      stopRemoteStatusPolling();
-    }
-  }, 4000);
+function startPublishing() {
+  stopPublishing();
+  publishTimer = setInterval(() => {
+    void publishLocalState();
+  }, 250);
 }
 
 function stopRemoteStatusPolling() {
