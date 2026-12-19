@@ -33,66 +33,52 @@ export interface HelloMessage {
   v: number;
   id: string;
   name: string;
-  type: ConnectDeviceType;
-  host: string;
-  port: number;
-  lastSeenTimestamp: number;
-  isCloud: boolean;
+  platform: string;
+  form: string;
+  app?: string;
+  nonce: string;
+  known?: boolean;
 }
 
-export type HandoffPhase = 'PREPARE' | 'READY' | 'COMMIT' | 'CONFIRMED' | 'ABORT';
-
-export interface ConnectHandoffPacket {
-  handoffId: string;
-  phase: HandoffPhase;
-  protocolVersion: number;
-  sessionId: string;
-  sourceDeviceId: string;
-  sourceDeviceName: string;
-  targetDeviceId: string;
-  track?: ConnectTrack | null;
-  positionMs: number;
-  isPlaying: boolean;
-  volume?: number | null;
-  queue: ConnectTrack[];
-  queueIndex: number;
-  scheduledStartEpochMs?: number | null;
-  bufferReadyDurationMs: number;
-  errorCode?: string | null;
-  errorMessage?: string | null;
-  timestampMs: number;
-  syncKey?: string | null;
+export interface PairOfferMessage {
+  t: 'pair';
+  pub: string;
 }
 
-export interface ConnectControlCommand {
-  action: 'PLAY' | 'PAUSE' | 'TOGGLE' | 'NEXT' | 'PREV' | 'SEEK' | 'VOLUME' | 'SPEED' | 'QUERY_STATUS';
-  positionMs?: number | null;
-  volume?: number | null;
-  playbackSpeed?: number | null;
-  targetDeviceId: string;
-  commandId: string;
-  seq: number;
-  protocolVersion: number;
-  sessionId?: string | null;
-  senderDeviceId: string;
-  syncKey?: string | null;
+export interface ReadyMessage {
+  t: 'ready';
+  name?: string;
 }
 
-export interface ConnectDeviceStatus {
-  deviceId: string;
-  deviceName: string;
-  deviceType: ConnectDeviceType;
-  isPlaying: boolean;
-  track?: ConnectTrack | null;
+export interface ConnectErrorMessage {
+  t: 'error';
+  code: string;
+  message?: string;
+}
+
+export interface PingMessage {
+  t: 'ping';
+  at: number;
+}
+
+export interface PongMessage {
+  t: 'pong';
+  at: number;
+}
+
+export interface StateMessage {
+  t: 'state';
+  active: boolean;
+  playing: boolean;
+  buffering?: boolean;
+  ended?: boolean;
+  track?: ConnectTrack;
   positionMs: number;
   durationMs: number;
   volume: number;
-  playbackSpeed: number;
-  anchorMonotonicMs: number;
-  protocolVersion: number;
-  sessionId?: string | null;
-  activeSpeakerDeviceId?: string | null;
-  localReceiptMonotonicMs?: number;
+  repeat: ConnectRepeatMode;
+  shuffle: boolean;
+  rate: number;
 }
 
 export interface PairedDevice {
