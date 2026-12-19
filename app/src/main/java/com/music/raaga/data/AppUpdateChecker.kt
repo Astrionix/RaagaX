@@ -29,6 +29,8 @@ import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Call
 import okhttp3.Request
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 import java.security.MessageDigest
 
 /**
@@ -66,6 +68,15 @@ object AppUpdateChecker {
     }
 
     private const val CACHE_SUBDIR = "updates"
+    private const val PARTIAL_SUFFIX = ".part"
+    private const val MAX_RETRIES = 5
+    private const val RETRY_BASE_DELAY_MS = 1_000L
+
+    private val downloadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var downloadJob: Job? = null
+
+    @Volatile
+    private var activeCall: Call? = null
 
     private const val RELEASES_URL =
         "https://api.github.com/repos/Astrionix/RaagaX/releases"
@@ -144,7 +155,10 @@ object AppUpdateChecker {
      * out whether a leftover file is still good.
      */
     suspend fun clearCache(context: Context) = withContext(Dispatchers.IO) {
-        File(context.cacheDir, CACHE_SUBDIR).listFiles()?.forEach { it.delete() }
+        if (downloadJob?.isActive == true || _download.value is DownloadState.Ready) return@withContext
+        File(context.cacheDir, CACHE_SUBDIR).listFiles()?.forEach {
+            if (!it.name.endsWith(PARTIAL_SUFFIX)) it.delete()
+        }
     }
 
     internal data class SelectedAsset(
@@ -223,6 +237,16 @@ object AppUpdateChecker {
      * the state is reset, "Install Now" comes straight back without a second
      * download.
      */
+    fun startDownload(context: Context, updateInfo: UpdateInfo? = null) {
+        if (downloadJob?.isActive == true) return
+        val appContext = context.applicationContext
+        val previous = downloadJob
+        downloadJob = downloadScope.launch {
+            previous?.join()
+            downloadApk(appContext, updateInfo)
+        }
+    }
+
     suspend fun downloadApk(context: Context, updateInfo: UpdateInfo? = null): File? = withContext(Dispatchers.IO) {
         val info = updateInfo ?: _available.value ?: return@withContext null
         downloadCancelled = false
