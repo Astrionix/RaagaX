@@ -131,6 +131,7 @@ import com.music.raaga.data.model.Song
 import com.music.raaga.data.remote.RemoteArtworkStore
 import com.music.raaga.data.scrobbling.LastFM
 import com.music.raaga.data.scrobbling.ListenBrainzManager
+import com.music.raaga.data.scrobbling.primaryArtist
 import com.music.raaga.data.scrobbling.ScrobbleRetry
 import com.music.raaga.data.scrobbling.ScrobbleManager
 import com.music.raaga.data.settings.AppSettings
@@ -557,6 +558,7 @@ class PlaybackService : MediaLibraryService() {
             // picker for "go back to following the system", so a stuck choice
             // would be a picker that had quietly broken the obvious behaviour.
             AudioRouting.forget()
+            resumeAfterBluetoothAudioConnects(addedDevices)
             requestOutputReconfiguration()
         }
         override fun onAudioDevicesRemoved(removedDevices: Array<AudioDeviceInfo>) {
@@ -567,7 +569,28 @@ class PlaybackService : MediaLibraryService() {
             if (removedDevices.any { it.id == AudioRouting.selectedId.value }) {
                 AudioRouting.forget()
             }
+            removedDevices.forEach { connectedBluetoothSinks.remove(it.id) }
             requestOutputReconfiguration()
+        }
+    }
+
+    @Volatile
+    private var manuallyPaused = false
+
+    private val connectedBluetoothSinks = HashSet<Int>()
+
+    private val playbackHaptics by lazy { com.music.raaga.ui.haptics.hapticsFor(this) }
+
+    private fun isBluetoothAudioOutput(info: AudioDeviceInfo): Boolean =
+        info.isSink && AudioRouting.kindOf(info.type) == AudioRouting.Kind.BLUETOOTH
+
+    private fun resumeAfterBluetoothAudioConnects(added: Array<out AudioDeviceInfo>) {
+        val fresh = added.filter { isBluetoothAudioOutput(it) && connectedBluetoothSinks.add(it.id) }
+        if (fresh.isEmpty()) return
+        if (!AppSettings.autoPlayOnBluetoothConnection.value || manuallyPaused) return
+        val p = mediaSession?.player ?: return
+        if (p.mediaItemCount > 0 && !p.playWhenReady) {
+            p.play()
         }
     }
 
