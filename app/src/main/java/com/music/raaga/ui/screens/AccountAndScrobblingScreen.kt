@@ -45,6 +45,11 @@ import com.music.raaga.ui.theme.settingsSwitchColors
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
@@ -85,6 +90,12 @@ fun AccountAndScrobblingScreen(
     val listenBrainzEnabled by AppSettings.listenBrainzEnabled.collectAsStateWithLifecycle()
     val listenBrainzToken by AppSettings.listenBrainzToken.collectAsStateWithLifecycle()
     val listenBrainzPrimaryArtistOnly by AppSettings.listenBrainzPrimaryArtistOnly.collectAsStateWithLifecycle()
+    val resonanceEnabled by AppSettings.resonanceEnabled.collectAsStateWithLifecycle()
+    val resonanceServer by AppSettings.resonanceServer.collectAsStateWithLifecycle()
+    val resonanceUsername by AppSettings.resonanceUsername.collectAsStateWithLifecycle()
+    val resonanceApiKey by AppSettings.resonanceApiKey.collectAsStateWithLifecycle()
+    val resonancePrimaryArtistOnly by AppSettings.resonancePrimaryArtistOnly.collectAsStateWithLifecycle()
+    var showResonanceDialog by remember { mutableStateOf(false) }
     val discordToken by AppSettings.discordToken.collectAsStateWithLifecycle()
     val discordUsername by AppSettings.discordUsername.collectAsStateWithLifecycle()
     val discordRpcEnabled by AppSettings.discordRpcEnabled.collectAsStateWithLifecycle()
@@ -252,6 +263,54 @@ fun AccountAndScrobblingScreen(
                 }
                 RowDivider()
                 SettingsRow(
+                    icon = Icons.Rounded.Cloud,
+                    title = "Resonance",
+                    subtitle = if (ResonanceManager.isConfigured(resonanceServer, resonanceUsername, resonanceApiKey)) {
+                        if (resonanceEnabled) "$resonanceUsername · $resonanceServer" else "Configured (off)"
+                    } else {
+                        "Tap to configure self-hosted server"
+                    },
+                    trailing = {
+                        Switch(
+                            checked = resonanceEnabled,
+                            onCheckedChange = { checked ->
+                                if (checked && !ResonanceManager.isConfigured(resonanceServer, resonanceUsername, resonanceApiKey)) {
+                                    showResonanceDialog = true
+                                } else {
+                                    AppSettings.setResonanceEnabled(checked)
+                                }
+                            },
+                            colors = settingsSwitchColors(),
+                        )
+                    },
+                    onClick = { showResonanceDialog = true },
+                )
+                if (resonanceEnabled && resonanceApiKey.isNotBlank()) {
+                    RowDivider()
+                    SettingsRow(
+                        icon = Icons.Rounded.GraphicEq,
+                        title = stringResource(R.string.scrobble_primary_artist_only),
+                        subtitle = "Send only the lead artist to Resonance",
+                        trailing = {
+                            Switch(
+                                checked = resonancePrimaryArtistOnly,
+                                onCheckedChange = AppSettings::setResonancePrimaryArtistOnly,
+                                colors = settingsSwitchColors(),
+                            )
+                        },
+                        onClick = { AppSettings.setResonancePrimaryArtistOnly(!resonancePrimaryArtistOnly) },
+                    )
+                }
+                if (showResonanceDialog) {
+                    ResonanceConfigDialog(
+                        initialServer = resonanceServer,
+                        initialUsername = resonanceUsername,
+                        initialApiKey = resonanceApiKey,
+                        onDismiss = { showResonanceDialog = false },
+                    )
+                }
+                RowDivider()
+                SettingsRow(
                     icon = Icons.Rounded.History,
                     title = "Last.fm",
                     subtitle = if (lastfmSessionKey.isNotBlank()) {
@@ -391,5 +450,86 @@ fun AccountAndScrobblingScreen(
         }
 
         Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun ResonanceConfigDialog(
+    initialServer: String,
+    initialUsername: String,
+    initialApiKey: String,
+    onDismiss: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var server by remember { mutableStateOf(initialServer) }
+    var username by remember { mutableStateOf(initialUsername) }
+    var apiKey by remember { mutableStateOf(initialApiKey) }
+    var checking by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+
+    Dialog(onDismissRequest = { if (!checking) onDismiss() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Column(
+            modifier = Modifier
+                .width(320.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(MaterialTheme.colorScheme.surface)
+                .padding(bottom = 4.dp),
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "Resonance",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.W600),
+                    modifier = Modifier.fillMaxWidth(),
+                    textAlign = TextAlign.Center,
+                )
+                OutlinedTextField(value = server, onValueChange = { server = it; status = null }, label = { Text("Server URL") }, singleLine = true, enabled = !checking, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = username, onValueChange = { username = it; status = null }, label = { Text("Username") }, singleLine = true, enabled = !checking, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = apiKey, onValueChange = { apiKey = it; status = null }, label = { Text("API Key") }, singleLine = true, enabled = !checking, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+                status?.let { (msg, good) ->
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (good) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+            AlertRule()
+            AlertAction(
+                label = if (checking) "Checking..." else "Save & Verify",
+                emphasised = true,
+                enabled = !checking && ResonanceManager.isConfigured(server, username, apiKey),
+                onClick = {
+                    checking = true
+                    status = null
+                    scope.launch {
+                        val ok = ResonanceManager.checkCredentials(server, username, apiKey)
+                        checking = false
+                        if (ok) {
+                            AppSettings.setResonanceConfig(server, username, apiKey)
+                            AppSettings.setResonanceEnabled(true)
+                            onDismiss()
+                        } else {
+                            status = "Could not verify credentials (check URL/key)" to false
+                        }
+                    }
+                },
+            )
+            AlertRule()
+            AlertAction(
+                label = "Save Without Verifying",
+                emphasised = false,
+                enabled = !checking && ResonanceManager.isConfigured(server, username, apiKey),
+                onClick = {
+                    AppSettings.setResonanceConfig(server, username, apiKey)
+                    AppSettings.setResonanceEnabled(true)
+                    onDismiss()
+                },
+            )
+            AlertRule()
+            AlertAction(label = "Cancel", emphasised = false, enabled = !checking, onClick = onDismiss)
+        }
     }
 }
