@@ -227,7 +227,7 @@ internal fun ConnectDeviceContent(
                         onClick = { connectManager.sendToggle() },
                         modifier = Modifier.size(34.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.15f)),
                     ) {
-                        val isPlaying = remoteStatus?.isPlaying ?: true
+                        val isPlaying = remoteStatus?.playing ?: false
                         Icon(
                             imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                             contentDescription = if (isPlaying) "Pause" else "Play",
@@ -236,29 +236,19 @@ internal fun ConnectDeviceContent(
                         )
                     }
                 }
-
-                // Button to transfer playback back to PC
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(CircleShape)
                         .background(Color.White.copy(alpha = 0.12f))
-                        .clickable {
-                            connectManager.transferBackToThisDevice()
-                        }
+                        .clickable { connectManager.takeBack() }
                         .padding(vertical = 8.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        text = "Play on this computer instead",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color.White,
-                    )
+                    Text("Play on this computer instead", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = Color.White)
                 }
             }
         } else {
-            // CURRENT LOCAL DEVICE CARD
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
