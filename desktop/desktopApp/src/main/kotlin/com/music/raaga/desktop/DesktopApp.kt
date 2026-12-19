@@ -2134,7 +2134,7 @@ fun RaagaDesktopApp() {
         if (activeRemoteDeviceState != null && remoteStatusState != null) {
             playback.copy(
                 song = effectiveSong,
-                isPlaying = remoteStatusState!!.isPlaying,
+                isPlaying = remoteStatusState!!.playing,
                 positionMs = remoteStatusState!!.positionMs,
                 durationMs = remoteStatusState!!.durationMs,
                 volume = remoteStatusState!!.volume,
@@ -2160,16 +2160,16 @@ fun RaagaDesktopApp() {
     }
     LaunchedEffect(
         activeRemoteDeviceState,
-        remoteStatusState?.isPlaying,
+        remoteStatusState?.playing,
         remoteStatusState?.positionMs,
         remoteStatusState?.durationMs,
-        remoteStatusState?.track?.videoId,
+        remoteStatusState?.track?.id,
     ) {
         if (activeRemoteDeviceState != null && remoteStatusState != null) {
             val status = remoteStatusState!!
             val basePos = status.positionMs
             val baseTime = System.currentTimeMillis()
-            val isPlaying = status.isPlaying
+            val isPlaying = status.playing
             val duration = status.durationMs
             playerPosition.report(basePos, System.nanoTime())
             playerPosition.advancing = isPlaying
@@ -3632,7 +3632,7 @@ fun RaagaDesktopApp() {
                     val current = effectiveSong
                     val effectiveDur = if (activeRemoteDeviceState != null && remoteStatusState != null) {
                         if (remoteStatusState!!.durationMs > 0L) remoteStatusState!!.durationMs
-                        else com.music.raaga.data.connect.parseDurationTextToMs(remoteStatusState!!.track?.durationText)
+                        else (remoteStatusState!!.track?.durationMs ?: 0L)
                     } else {
                         playback.durationMs
                     }
