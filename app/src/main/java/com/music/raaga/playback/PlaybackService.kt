@@ -7484,7 +7484,7 @@ class PlaybackService : MediaLibraryService() {
             }
             val remote = com.music.raaga.data.connect.AndroidConnect.manager.activeRemoteDevice.value
             if (remote != null) {
-                return com.music.raaga.data.connect.AndroidConnect.manager.remoteStatus.value?.isPlaying == true
+                return com.music.raaga.data.connect.AndroidConnect.manager.remoteStatus.value?.playing == true
             }
             return super.playWhenReady
         }
@@ -7507,17 +7507,7 @@ class PlaybackService : MediaLibraryService() {
             }
             val remote = com.music.raaga.data.connect.AndroidConnect.manager.activeRemoteDevice.value
             if (remote != null) {
-                val st = com.music.raaga.data.connect.AndroidConnect.manager.remoteStatus.value
-                val pos = st?.positionMs ?: 0L
-                if (st?.isPlaying == true && pos > 0L) {
-                    val anchor = st.anchorMonotonicMs
-                    val elapsed = if (anchor > 0L) {
-                        (com.music.raaga.data.MonotonicClock.nowMs() - anchor).coerceAtLeast(0L)
-                    } else 0L
-                    val dur = if (st.durationMs > 0L) st.durationMs else Long.MAX_VALUE
-                    return (pos + elapsed).coerceAtMost(dur)
-                }
-                return pos
+                return com.music.raaga.data.connect.AndroidConnect.manager.remotePositionNow()
             }
             return super.currentPosition
         }
@@ -7553,11 +7543,11 @@ class PlaybackService : MediaLibraryService() {
                 val rTrack = com.music.raaga.data.connect.AndroidConnect.manager.remoteStatus.value?.track
                 if (rTrack != null) {
                     val remoteName = remote.name.ifBlank { "Connected Device" }
-                    val artUri = rTrack.thumbnailUrl?.artworkAt(NOTIFICATION_ART_PX)?.let(Uri::parse)
-                        ?: rTrack.thumbnailUrl?.let(Uri::parse)
+                    val artUri = rTrack.thumbnail?.artworkAt(NOTIFICATION_ART_PX)?.let(Uri::parse)
+                        ?: rTrack.thumbnail?.let(Uri::parse)
                     return MediaItem.Builder()
-                        .setMediaId(rTrack.videoId)
-                        .setUri(rTrack.videoId)
+                        .setMediaId(rTrack.id)
+                        .setUri(rTrack.id)
                         .setMediaMetadata(
                             MediaMetadata.Builder()
                                 .setTitle(rTrack.title)
