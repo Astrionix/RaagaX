@@ -348,161 +348,25 @@ internal fun ConnectDeviceContent(
                         OutgoingPairingStatus.DECLINED -> "Pairing declined on ${p.name}"
                         OutgoingPairingStatus.FAILED -> p.message ?: "Pairing failed"
                     },
-                    modifier = Modifier.fillMaxWidth(),
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (p.status == OutgoingPairingStatus.FAILED || p.status == OutgoingPairingStatus.DECLINED) Color(0xFFFF6B6B) else Color.White,
+                    textAlign = TextAlign.Center,
                 )
-
-                if (pairTab == 0) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = "Enter this code in Raaga on your phone or other device:",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = DesktopSecondary,
-                            textAlign = TextAlign.Center,
-                        )
-
-                        val code = activePairCode ?: "------"
-                        val formattedCode = if (code.length == 6) {
-                            "${code.substring(0, 3)} - ${code.substring(3)}"
-                        } else {
-                            code
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(Color.Black.copy(alpha = 0.5f))
-                                .border(1.dp, ConnectGreen.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
-                                .padding(vertical = 10.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = formattedCode,
-                                style = MaterialTheme.typography.headlineMedium,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = ConnectGreen,
-                                letterSpacing = 4.sp,
-                            )
-                        }
-
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = "Expires in 5 minutes",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = DesktopSecondary,
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(Color.White.copy(alpha = 0.1f))
-                                    .clickable { connectManager.generatePairCode() }
-                                    .padding(horizontal = 8.dp, vertical = 3.dp),
-                            ) {
-                                Text(
-                                    text = "New Code",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White,
-                                )
-                            }
-                        }
-                    }
-                } else {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = "Enter the 6-digit code displayed on your other device:",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = DesktopSecondary,
-                            textAlign = TextAlign.Center,
-                        )
-
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(Color.Black.copy(alpha = 0.5f))
-                                .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(10.dp))
-                                .padding(horizontal = 14.dp, vertical = 8.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            BasicTextField(
-                                value = enteredCode,
-                                onValueChange = {
-                                    val digitsOnly = it.filter { c -> c.isDigit() }
-                                    if (digitsOnly.length <= 6) enteredCode = digitsOnly
-                                },
-                                textStyle = TextStyle(
-                                    color = Color.White,
-                                    fontSize = 22.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    textAlign = TextAlign.Center,
-                                    letterSpacing = 5.sp,
-                                ),
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            if (enteredCode.isEmpty()) {
-                                Text(
-                                    text = "000000",
-                                    style = TextStyle(
-                                        color = Color.White.copy(alpha = 0.2f),
-                                        fontSize = 22.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        textAlign = TextAlign.Center,
-                                        letterSpacing = 5.sp,
-                                    ),
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            }
-                        }
-
-                        val canSubmit = enteredCode.length == 6 && !isPairingSubmitting
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(CircleShape)
-                                .background(if (canSubmit) ConnectGreen else Color.White.copy(alpha = 0.12f))
-                                .clickable(enabled = canSubmit) {
-                                    connectManager.submitPairCode(enteredCode)
-                                }
-                                .padding(vertical = 9.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = if (isPairingSubmitting) "Connecting..." else "Pair Device",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = if (canSubmit) Color.Black else Color.White.copy(alpha = 0.4f),
-                            )
-                        }
-                    }
-                }
-
-                if (pairingFeedback != null) {
+                if (formattedCode != null && (p.status == OutgoingPairingStatus.WAITING || p.status == OutgoingPairingStatus.PAIRED)) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(ConnectGreen.copy(alpha = 0.15f))
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color.Black.copy(alpha = 0.5f))
+                            .border(1.dp, ConnectGreen.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                            .padding(vertical = 10.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = pairingFeedback!!,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
+                            text = formattedCode,
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.ExtraBold,
                             color = ConnectGreen,
                             textAlign = TextAlign.Center,
                         )
