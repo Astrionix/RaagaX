@@ -1,15 +1,36 @@
-export type ConnectDeviceType = 'PHONE' | 'DESKTOP' | 'SPEAKER';
+export const CONNECT_VERSION = 1;
+export const CONNECT_DEFAULT_PORT = 47231;
+export const CONNECT_PATH = '/connect';
+export const CONNECT_QUEUE_AHEAD = 150;
+export const CONNECT_QUEUE_BEHIND = 20;
+
+const PORTABLE_ID_REGEX = /^[A-Za-z0-9_-]{11}$/;
+export const isPortableTrackId = (id: string): boolean => PORTABLE_ID_REGEX.test(id);
+
+export type ConnectRepeatMode = 'off' | 'all' | 'one';
 
 export interface ConnectTrack {
-  videoId: string;
+  id: string;
   title: string;
-  artist: string;
-  thumbnailUrl?: string | null;
-  durationText?: string | null;
-  albumName?: string | null;
+  artist?: string;
+  artistId?: string;
+  album?: string;
+  albumId?: string;
+  durationMs?: number;
+  thumbnail?: string;
+  explicit?: boolean;
+  video?: boolean;
 }
 
-export interface ConnectDevice {
+export interface ConnectAddon {
+  url: string;
+  name: string;
+  kind?: 'addon' | 'module';
+}
+
+export interface HelloMessage {
+  t: 'hello';
+  v: number;
   id: string;
   name: string;
   type: ConnectDeviceType;
