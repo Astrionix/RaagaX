@@ -243,7 +243,8 @@ import com.music.raaga.ui.components.rememberAudioPermissionState
 import androidx.media3.session.MediaController
 import android.view.KeyEvent
 import com.music.raaga.data.connect.AndroidConnect
-import com.music.raaga.data.connect.ConnectTrack
+import com.music.raaga.data.connect.LanConnect
+import com.music.raaga.data.connect.formatConnectDuration
 import com.music.raaga.playback.QualityUpgrade
 import com.music.raaga.playback.rememberMediaController
 import com.music.raaga.playback.rememberPlayerState
@@ -1328,36 +1329,9 @@ private fun RaagaApp(
                 activeRadioSeed = null
                 val remoteDevice = AndroidConnect.manager.activeRemoteDevice.value
                 if (remoteDevice != null) {
-                    val selectedSong = songs.getOrNull(index)
-                    if (selectedSong != null) {
-                        scope.launch {
-                            val connectTrack = ConnectTrack(
-                                videoId = selectedSong.videoId,
-                                title = selectedSong.title,
-                                artist = selectedSong.artist,
-                                thumbnailUrl = selectedSong.thumbnailUrl,
-                                durationText = selectedSong.durationText,
-                                albumName = selectedSong.albumName,
-                            )
-                            val connectQueue = songs.map { s ->
-                                ConnectTrack(
-                                    videoId = s.videoId,
-                                    title = s.title,
-                                    artist = s.artist,
-                                    thumbnailUrl = s.thumbnailUrl,
-                                    durationText = s.durationText,
-                                    albumName = s.albumName,
-                                )
-                            }
-                            controller?.pause()
-                            AndroidConnect.manager.transferTo(
-                                target = remoteDevice,
-                                currentTrack = connectTrack,
-                                positionMs = 0L,
-                                isPlaying = true,
-                                queue = connectQueue,
-                            )
-                        }
+                    scope.launch {
+                        controller?.pause()
+                        AndroidConnect.manager.loadSongsOnRemote(songs, index, 0L, true)
                     }
                 } else {
                     scope.launch {
@@ -1496,16 +1470,8 @@ private fun RaagaApp(
         val remoteDevice = AndroidConnect.manager.activeRemoteDevice.value
         if (remoteDevice != null) {
             scope.launch {
-                val connectTrack = ConnectTrack(
-                    videoId = song.videoId,
-                    title = song.title,
-                    artist = song.artist,
-                    thumbnailUrl = song.thumbnailUrl,
-                    durationText = song.durationText,
-                    albumName = song.albumName,
-                )
                 controller?.pause()
-                AndroidConnect.manager.transferTo(remoteDevice, connectTrack, 0L, true)
+                AndroidConnect.manager.loadSongsOnRemote(listOf(song), 0, 0L, true)
             }
         } else {
             scope.launch {
