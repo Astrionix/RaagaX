@@ -728,36 +728,32 @@ private fun RaagaConnectSection(
     modifier: Modifier = Modifier,
 ) {
     val haptics = rememberHaptics()
-    val clipboardManager = LocalClipboardManager.current
+    val enabled by connectManager.enabled.collectAsStateWithLifecycle()
+    val peers by connectManager.peers.collectAsStateWithLifecycle()
+    val paired by connectManager.paired.collectAsStateWithLifecycle()
     val remoteStatus by connectManager.remoteStatus.collectAsStateWithLifecycle()
-    val pairedDevicesWithStatus by connectManager.pairedDevicesWithStatus.collectAsStateWithLifecycle()
-    val unpairedDevices by connectManager.unpairedDiscoveredDevices.collectAsStateWithLifecycle()
-    val activePairCode by connectManager.activePairCode.collectAsStateWithLifecycle()
-    val pairingFeedback by connectManager.pairingFeedback.collectAsStateWithLifecycle()
-    val isPairingSubmitting by connectManager.isPairingSubmitting.collectAsStateWithLifecycle()
-    val localDeviceName by connectManager.currentDeviceName.collectAsStateWithLifecycle()
-    val connectingDeviceId by connectManager.connectingDeviceId.collectAsStateWithLifecycle()
-
-    var showPairingCard by remember { mutableStateOf(false) }
-    var pairTab by remember { mutableIntStateOf(0) } // 0 = Show Code, 1 = Enter Code
-    var enteredCode by remember { mutableStateOf("") }
-    var copiedToast by remember { mutableStateOf(false) }
+    val localDeviceName by connectManager.name.collectAsStateWithLifecycle()
+    // Observe configs so installing an addon from a PC flips it to "Added" immediately.
+    @Suppress("UNUSED_VARIABLE")
+    val sources by com.music.raaga.data.sources.SourceRegistry.configs.collectAsStateWithLifecycle()
 
     var isEditingName by remember { mutableStateOf(false) }
     var editedName by remember(localDeviceName) { mutableStateOf(localDeviceName) }
 
-    LaunchedEffect(copiedToast) {
-        if (copiedToast) {
-            delay(2000L)
-            copiedToast = false
-        }
-    }
-
     Column(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // 1. ACTIVE REMOTE CONTROLLER CARD OR CURRENT LOCAL DEVICE CARD
+        Text(
+            text = "CONNECT TO PC (LAN)",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = Color.White.copy(alpha = 0.5f),
+            letterSpacing = 1.2.sp,
+            modifier = Modifier.padding(horizontal = 2.dp),
+        )
+
+        // Active remote PC banner or local phone card
         if (activeRemote != null) {
             val remote = activeRemote
             Text(
