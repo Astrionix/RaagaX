@@ -77,6 +77,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.raaga.R
 import com.music.raaga.data.NerdStats
@@ -651,6 +652,35 @@ fun AudioPipelineDialog(
                                 bt.bitDepth?.let { PipelinePropertyRow("Codec Bits", "$it-bit") }
                                 bt.sampleRateHz?.let { PipelinePropertyRow("Codec Rate", "$it Hz") }
                                 PipelinePropertyRow("Codec Bitrate", bt.bitrateLabel)
+                            }
+                            val betterCodec = LosslessOutput.state.collectAsStateWithLifecycle().value.betterBluetoothCodec
+                            if (betterCodec != null) {
+                                val ctx = LocalContext.current
+                                val devOn = com.music.raaga.playback.audio.bluetooth.CodecSettings.developerOptionsEnabled(ctx)
+                                val hint = if (devOn) {
+                                    "Tap to open Developer options → $betterCodec"
+                                } else {
+                                    "Enable Developer options to switch to $betterCodec"
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { com.music.raaga.playback.audio.bluetooth.CodecSettings.open(ctx) }
+                                        .padding(vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "Better Codec ($betterCodec)",
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, fontWeight = FontWeight.W500),
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                    Text(
+                                        text = hint,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                             }
                         }
 
