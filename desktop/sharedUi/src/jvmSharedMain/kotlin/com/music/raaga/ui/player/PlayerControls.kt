@@ -65,7 +65,7 @@ import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material3.CircularProgressIndicator
-import com.music.raaga.data.connect.ConnectDevice
+import com.music.raaga.data.connect.ConnectPeer
 import kotlinx.coroutines.flow.MutableStateFlow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -902,7 +902,7 @@ private fun OutputPartyPill(
 ) {
     val badge = rememberPartyBadge()
     val connectManager = PlayerPlatform.host.connectManager
-    val activeRemoteDevice by (connectManager?.activeRemoteDevice ?: remember { MutableStateFlow<ConnectDevice?>(null) })
+    val activeRemoteDevice by (connectManager?.activeRemoteDevice ?: remember { MutableStateFlow<ConnectPeer?>(null) })
         .collectAsStateWithLifecycle()
     Pill {
         PillSegment(
@@ -1083,7 +1083,7 @@ internal fun OutputCaption(
     onOpenMembers: () -> Unit,
 ) {
     val connectManager = PlayerPlatform.host.connectManager
-    val activeRemoteDevice by (connectManager?.activeRemoteDevice ?: remember { MutableStateFlow<ConnectDevice?>(null) })
+    val activeRemoteDevice by (connectManager?.activeRemoteDevice ?: remember { MutableStateFlow<ConnectPeer?>(null) })
         .collectAsStateWithLifecycle()
     if (activeRemoteDevice != null) {
         val captionModifier = Modifier
