@@ -319,102 +319,17 @@ internal fun ConnectDeviceContent(
                             controlledByDevice != null -> "Controlled by $controlledByDevice"
                             else -> "Scanning local Wi-Fi & hotspot"
                         }
-                        if (controlledByDevice != null) {
-                            Spacer(Modifier.width(8.dp))
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(Color.White.copy(alpha = 0.12f))
-                                    .clickable {
-                                        DesktopConnect.disconnectController()
-                                    }
-                                    .padding(horizontal = 8.dp, vertical = 3.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = "Disconnect",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = Color.White,
-                                )
-                            }
-                        }
+                        Text(desc, style = MaterialTheme.typography.bodySmall, color = if (enabled) ConnectGreen else DesktopSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
+                Switch(checked = enabled, onCheckedChange = connectManager::setEnabled)
             }
         }
 
-        // Pair Device button and Header
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = "PAIRING & DISCOVERY",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = DesktopSecondary,
-                    letterSpacing = 1.2.sp,
-                )
-                if (!showHeader) {
-                    IconButton(
-                        onClick = { connectManager.refreshDiscovery() },
-                        modifier = Modifier.size(22.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "Refresh",
-                            tint = DesktopSecondary,
-                            modifier = Modifier.size(14.dp),
-                        )
-                    }
-                }
-            }
-
-            Box(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(if (showPairingCard) ConnectGreen else ConnectGreen.copy(alpha = 0.16f))
-                    .clickable {
-                        showPairingCard = !showPairingCard
-                        if (showPairingCard) {
-                            if (pairTab == 0 && activePairCode == null) {
-                                connectManager.generatePairCode()
-                            }
-                        } else {
-                            connectManager.cancelPairCode()
-                        }
-                    }
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(
-                        imageVector = if (showPairingCard) Icons.Rounded.Close else Icons.Rounded.Key,
-                        contentDescription = null,
-                        tint = if (showPairingCard) Color.Black else ConnectGreen,
-                        modifier = Modifier.size(13.dp),
-                    )
-                    Text(
-                        text = if (showPairingCard) "Close" else "Pair Device",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = if (showPairingCard) Color.Black else ConnectGreen,
-                    )
-                }
-            }
-        }
-
-        // Pairing Card (6-Digit PIN)
-        AnimatedVisibility(visible = showPairingCard, enter = fadeIn(), exit = fadeOut()) {
+        // Active outgoing ECDH pairing card
+        if (pairing != null) {
+            val p = pairing!!
+            val formattedCode = p.code?.let { if (it.length == 6) "${it.substring(0, 3)} - ${it.substring(3)}" else it }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -422,19 +337,16 @@ internal fun ConnectDeviceContent(
                     .background(Color(0xFF18181A))
                     .border(1.dp, ConnectGreen.copy(alpha = 0.35f), RowShape)
                     .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                // Switcher tabs (Apple Music Liquid Glass)
-                LiquidGlassSegmentedControl(
-                    items = listOf("Show Code", "Enter Code"),
-                    selectedIndex = pairTab,
-                    onItemSelected = { index ->
-                        pairTab = index
-                        if (index == 0) {
-                            if (activePairCode == null) connectManager.generatePairCode()
-                        } else {
-                            connectManager.cancelPairCode()
-                        }
+                Text(
+                    text = when (p.status) {
+                        OutgoingPairingStatus.CONNECTING -> "Connecting to ${p.name}..."
+                        OutgoingPairingStatus.WAITING -> "Confirm this code on ${p.name}"
+                        OutgoingPairingStatus.PAIRED -> "Paired with ${p.name}"
+                        OutgoingPairingStatus.DECLINED -> "Pairing declined on ${p.name}"
+                        OutgoingPairingStatus.FAILED -> p.message ?: "Pairing failed"
                     },
                     modifier = Modifier.fillMaxWidth(),
                 )
