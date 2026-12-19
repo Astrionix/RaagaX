@@ -89,9 +89,6 @@ internal fun ConnectSidePanel(modifier: Modifier = Modifier) {
     )
 }
 
-/**
- * Main content body for Raaga Connect & device discovery.
- */
 @Composable
 internal fun ConnectDeviceContent(
     modifier: Modifier = Modifier,
@@ -99,21 +96,14 @@ internal fun ConnectDeviceContent(
     onDismiss: (() -> Unit)? = null,
 ) {
     val connectManager = DesktopConnect.manager
+    val enabled by connectManager.enabled.collectAsState()
+    val devices by connectManager.devices.collectAsState()
     val activeRemote by connectManager.activeRemoteDevice.collectAsState()
     val remoteStatus by connectManager.remoteStatus.collectAsState()
-    val pairedDevicesWithStatus by connectManager.pairedDevicesWithStatus.collectAsState()
-    val unpairedDevices by connectManager.unpairedDiscoveredDevices.collectAsState()
-    val activePairCode by connectManager.activePairCode.collectAsState()
-    val pairingFeedback by connectManager.pairingFeedback.collectAsState()
-    val isPairingSubmitting by connectManager.isPairingSubmitting.collectAsState()
-    val connectingDeviceId by connectManager.connectingDeviceId.collectAsState()
+    val pairing by connectManager.pairing.collectAsState()
     val controlledByDevice by DesktopConnect.controlledByDeviceName.collectAsState()
-
-    var showPairingCard by remember { mutableStateOf(false) }
-    var pairTab by remember { mutableIntStateOf(0) } // 0 = Show Code, 1 = Enter Code
-    var enteredCode by remember { mutableStateOf("") }
-
     val localDeviceName by connectManager.currentDeviceName.collectAsState()
+
     var isEditingName by remember { mutableStateOf(false) }
     var editedName by remember(localDeviceName) { mutableStateOf(localDeviceName) }
 
