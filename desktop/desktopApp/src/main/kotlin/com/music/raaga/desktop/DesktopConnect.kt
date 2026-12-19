@@ -19,12 +19,37 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import java.util.Base64
 
 /**
- * Singleton managing Raaga Connect lifecycle on the Desktop application.
- * Connects the desktop audio engine to local Wi-Fi discovery, 2PC playback transfers,
- * and clock-synchronized handoffs.
+ * Windows DPAPI protector for Desktop Connect pairing keys (falls back to plaintext
+ * only on non-Windows hosts or if DPAPI is unavailable, with 0600 file perms on POSIX).
+ */
+private object PlatformSecretProtector : ConnectSecretProtector {
+    private val isWindows = System.getProperty("os.name", "").contains("Windows", ignoreCase = true)
+
+    override fun seal(plain: String): SealedBlob {
+        if (!isWindows) return PlainSecretProtector.seal(plain)
+        return runCatching {
+            val encrypted = Crypt32Util.cryptProtectData(plain.toByteArray(Charsets.UTF_8))
+            SealedBlob(sealed = true, data = Base64.getEncoder().encodeToString(encrypted))
+        }.getOrElse {
+            PlainSecretProtector.seal(plain)
+        }
+    }
+
+    override fun unseal(blob: SealedBlob): String? {
+        if (!blob.sealed) return blob.data
+        if (!isWindows) return null
+        return runCatching {
+            val bytes = Base64.getDecoder().decode(blob.data)
+            Crypt32Util.cryptUnprotectData(bytes).toString(Charsets.UTF_8)
+        }.getOrNull()
+    }
+}
+
+/**
+ * Desktop lifecycle entry point for Raaga Connect (LAN-only encrypted WebSocket).
  */
 object DesktopConnect {
     private val scope = CoroutineScope(Dispatchers.Main)
@@ -36,12 +61,14 @@ object DesktopConnect {
     var onNext: (() -> Unit)? = null
     var onPrevious: (() -> Unit)? = null
 
-    val controlledByDeviceName = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    val controlledByDeviceName = MutableStateFlow<String?>(null)
 
-    val manager: RaagaConnectManager = RaagaConnectManager(
-        initialDeviceName = getHostDeviceName(),
-        deviceType = ConnectDeviceType.DESKTOP,
-        getLocalPlaybackStatus = {
+    private val store = ConnectStore(protector = PlatformSecretProtector)
+
+    val manager: DesktopConnectManager = DesktopConnectManager(
+        store = store,
+        appVersion = System.getProperty("raaga.version") ?: "2.1.4",
+        getLocalState = {
             val engine = playbackEngine
             val state = engine?.state?.value
             val song = state?.song
