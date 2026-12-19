@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
+import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material3.SwitchDefaults
 import com.music.raaga.ui.theme.settingsSwitchColors
 import androidx.compose.material3.Text
@@ -302,6 +303,46 @@ fun SourcesScreen(
             AddSourceRow(
                 onClick = { onEditSource(SourceConfig(kind = SourceKind.ADDON)) },
             )
+            if (addons.isNotEmpty()) {
+                var proxySource by remember { mutableStateOf<SourceConfig?>(null) }
+                addons.forEach { addon ->
+                    RowDivider()
+                    SettingsRow(
+                        icon = Icons.Rounded.Dns,
+                        title = "${addon.displayName} proxy",
+                        subtitle = addon.proxy.mode.name.lowercase().replaceFirstChar(Char::uppercase) +
+                            if (addon.proxy.mode == com.music.raaga.data.proxy.ProxyMode.CUSTOM && addon.proxy.host.isNotBlank()) {
+                                " (${addon.proxy.host}:${addon.proxy.port})"
+                            } else {
+                                ""
+                            },
+                        onClick = { proxySource = addon },
+                    )
+                }
+                proxySource?.let { target ->
+                    com.music.raaga.ui.components.SourceProxyEditorAlert(
+                        config = target,
+                        onDismiss = { proxySource = null },
+                    )
+                }
+            }
+            val losslessState by com.music.raaga.playback.audio.LosslessOutput.state.collectAsStateWithLifecycle()
+            val betterCodec = losslessState.betterBluetoothCodec
+            if (betterCodec != null) {
+                val codecCtx = androidx.compose.ui.platform.LocalContext.current
+                val devEnabled = com.music.raaga.playback.audio.bluetooth.CodecSettings.developerOptionsEnabled(codecCtx)
+                RowDivider()
+                SettingsRow(
+                    icon = Icons.Rounded.Bluetooth,
+                    title = "Switch Bluetooth codec to $betterCodec",
+                    subtitle = if (devEnabled) {
+                        "Your headphones support $betterCodec; tap to open Developer options."
+                    } else {
+                        "Your headphones support $betterCodec; enable Developer options to switch."
+                    },
+                    onClick = { com.music.raaga.playback.audio.bluetooth.CodecSettings.open(codecCtx) },
+                )
+            }
         }
 
         // A personal library rather than a catalogue in the order above: it
