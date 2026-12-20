@@ -99,15 +99,15 @@ jobs:
         path: xcodebuild.log
         if-no-files-found: ignore
 
-    - name: Check if tag targets mobile release
+    - name: Check if tag targets iOS release
       id: release_check
       if: startsWith(github.ref, 'refs/tags/v')
       run: |
         TAG_VER="${GITHUB_REF_NAME#v}"
-        if grep -q "versionName = \"${TAG_VER}\"" app/build.gradle.kts; then
+        if grep -q "<string>${TAG_VER}</string>" iosApp/Raaga/Info.plist; then
           echo "should_release=true" >> "$GITHUB_OUTPUT"
         else
-          echo "Skipping iOS release for ${GITHUB_REF_NAME} because app/build.gradle.kts is not at ${TAG_VER}."
+          echo "Skipping iOS release for ${GITHUB_REF_NAME} because iosApp/Raaga/Info.plist is not at ${TAG_VER}."
           echo "should_release=false" >> "$GITHUB_OUTPUT"
         fi
 

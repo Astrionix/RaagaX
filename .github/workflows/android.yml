@@ -141,13 +141,12 @@ jobs:
         files: ${{ steps.release_assets.outputs.files }}
         name: "Raaga ${{ github.ref_name }}"
         body: |
-          ### Raaga ${{ github.ref_name }} — Neural Karaoke, Reverb DSP, Lossless Sources & Spotify Sync
+          ### Raaga ${{ github.ref_name }} — Raaga Connect LAN, Spotify Matching & Playback Hardening
 
           #### What's New & Improved:
-          - **Neural Karaoke & Vocal Isolation**: Real-time ONNX (`UVR_MDXNET_9482`) stem separation with live vocal and instrumental level sliders.
-          - **Studio Reverb DSP**: Customisable Room Size, Damping, Wet/Dry, and Stereo Width effects across Android playback.
-          - **Lossless Tidal/Qobuz & Direct Source Stream**: Upgraded verification, session expiry reminders, addon quality picker, and hardened stream probing.
-          - **Two-Way Spotify Sync & Personalization**: Account library/playlist/likes sync, cover cropper, Add Songs search/selection, smart song ordering, AI song filter, Lyrics Picks, and Customize Home layout.
+          - **Raaga Connect LAN Rewrite**: Direct mDNS/hotspot encrypted P-256 ECDH device pairing and playback control on port `47232`, manual IP connection, serialized encrypted frames, and two-way queue/transport sync across Android, Web, and Desktop.
+          - **Spotify Playlist Matching & Playback**: Duration-free track matching (`SpotifyImporter` & `SpotifyLoginScreen`), album disambiguation, regional language hints, cached match lookups, and unplayable track re-resolution.
+          - **Lossless Sources, Lyrics & Library Polish**: Tidal/Qobuz verification & stream probing improvements, syllable/enhanced lyrics refinements, downloaded song deduplication, and network/proxy hardening.
 
           ---
 
