@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -483,6 +484,8 @@ private fun FullLibraryImportCard(
     val selectedIds = remember { mutableStateListOf<String>() }
     var isLoadingPlaylists by remember { mutableStateOf(false) }
     var loadError by remember { mutableStateOf<String?>(null) }
+    var selectedLanguage by remember { mutableStateOf("No Preference") }
+    var customLanguage by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
 
     fun loadPlaylists() {
@@ -660,6 +663,16 @@ private fun FullLibraryImportCard(
 
             Spacer(Modifier.height(12.dp))
 
+            DesktopSpotifyLanguageRow(
+                selectedLanguage = selectedLanguage,
+                onLanguageChange = { selectedLanguage = it },
+                customLanguage = customLanguage,
+                onCustomLanguageChange = { customLanguage = it },
+                enabled = !isSyncing,
+            )
+
+            Spacer(Modifier.height(12.dp))
+
             // Action row
             if (!isSyncing) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -669,7 +682,16 @@ private fun FullLibraryImportCard(
                             .background(if (selectedIds.isNotEmpty()) SpotifyGreen else Color.White.copy(alpha = 0.1f))
                             .clickable(enabled = selectedIds.isNotEmpty()) {
                                 val chosen = playlists.filter { it.id in selectedIds }
-                                DesktopSpotifySyncManager.importPlaylists(chosen, onPlaylistsChanged = onPlaylistsChanged)
+                                val effectiveLanguage = if (selectedLanguage == "Manual / Other") {
+                                    customLanguage.trim().ifBlank { null }
+                                } else {
+                                    selectedLanguage
+                                }
+                                DesktopSpotifySyncManager.importPlaylists(
+                                    chosen,
+                                    language = effectiveLanguage,
+                                    onPlaylistsChanged = onPlaylistsChanged,
+                                )
                             }
                             .padding(horizontal = 16.dp, vertical = 9.dp),
                     ) {
@@ -904,6 +926,8 @@ private fun LinkImportTab(
     onPlaylistsChanged: ((List<DesktopPlaylist>) -> Unit)?,
 ) {
     var urlText by remember { mutableStateOf("") }
+    var selectedLanguage by remember { mutableStateOf("No Preference") }
+    var customLanguage by remember { mutableStateOf("") }
     var isImporting by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf<String?>(null) }
     var isSuccess by remember { mutableStateOf(false) }
@@ -968,6 +992,16 @@ private fun LinkImportTab(
 
         Spacer(Modifier.height(14.dp))
 
+        DesktopSpotifyLanguageRow(
+            selectedLanguage = selectedLanguage,
+            onLanguageChange = { selectedLanguage = it },
+            customLanguage = customLanguage,
+            onCustomLanguageChange = { customLanguage = it },
+            enabled = !isImporting,
+        )
+
+        Spacer(Modifier.height(14.dp))
+
         if (isImporting) {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)), color = SpotifyGreen)
             Spacer(Modifier.height(8.dp))
@@ -1006,7 +1040,12 @@ private fun LinkImportTab(
                                 val videoIds = mutableListOf<String>()
 
                                 for (track in info.tracks) {
-                                    val song = DesktopSpotifySyncManager.resolveTrack(track)
+                                    val effectiveLanguage = if (selectedLanguage == "Manual / Other") {
+                                        customLanguage.trim().ifBlank { null }
+                                    } else {
+                                        selectedLanguage
+                                    }
+                                    val song = DesktopSpotifySyncManager.resolveTrack(track, effectiveLanguage)
                                     if (song != null) {
                                         songs.add(song)
                                         videoIds.add(song.videoId)
@@ -1044,6 +1083,90 @@ private fun LinkImportTab(
                     color = if (urlText.isNotBlank() && !isImporting) Color.Black else DesktopSecondary,
                     fontWeight = FontWeight.Bold,
                     style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+    }
+}
+
+private val DESKTOP_SPOTIFY_LANGUAGES = listOf(
+    "No Preference",
+    "Telugu",
+    "Tamil",
+    "Hindi",
+    "Kannada",
+    "Malayalam",
+    "English",
+    "Multilingual",
+    "Manual / Other",
+)
+
+@Composable
+private fun DesktopSpotifyLanguageRow(
+    selectedLanguage: String,
+    onLanguageChange: (String) -> Unit,
+    customLanguage: String,
+    onCustomLanguageChange: (String) -> Unit,
+    enabled: Boolean = true,
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = "PREFERRED LANGUAGE",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = DesktopSecondary,
+            letterSpacing = 1.sp,
+            modifier = Modifier.padding(bottom = 6.dp),
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            DESKTOP_SPOTIFY_LANGUAGES.forEach { lang ->
+                val selected = lang == selectedLanguage
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(percent = 50))
+                        .background(if (selected) SpotifyGreen else Color.White.copy(alpha = 0.08f))
+                        .clickable(enabled = enabled) { onLanguageChange(lang) }
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = lang,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        color = if (selected) Color.Black else DesktopSecondary,
+                    )
+                }
+            }
+        }
+        if (selectedLanguage == "Manual / Other") {
+            Spacer(Modifier.height(8.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color.White.copy(alpha = 0.07f))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+            ) {
+                if (customLanguage.isEmpty()) {
+                    Text(
+                        text = "Enter language (e.g. Bengali, Marathi, Punjabi)",
+                        color = DesktopSecondary,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                BasicTextField(
+                    value = customLanguage,
+                    onValueChange = onCustomLanguageChange,
+                    enabled = enabled,
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodySmall.copy(color = Color.White),
+                    cursorBrush = SolidColor(SpotifyGreen),
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         }

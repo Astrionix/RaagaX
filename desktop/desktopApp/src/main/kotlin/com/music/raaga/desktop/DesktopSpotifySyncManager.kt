@@ -66,6 +66,7 @@ object DesktopSpotifySyncManager {
      */
     fun syncLikedSongs(
         createDedicatedPlaylist: Boolean = true,
+        language: String? = null,
         onLikedIdsChanged: ((Set<String>) -> Unit)? = null,
         onPlaylistsChanged: ((List<DesktopPlaylist>) -> Unit)? = null,
         onComplete: ((Result<Int>) -> Unit)? = null,
@@ -127,7 +128,7 @@ object DesktopSpotifySyncManager {
                     )
 
                     val matchedSong = semaphore.withPermit {
-                        resolveTrack(track)
+                        resolveTrack(track, language)
                     }
 
                     if (matchedSong != null) {
@@ -214,6 +215,7 @@ object DesktopSpotifySyncManager {
      */
     fun importPlaylists(
         playlists: List<DesktopSpotifyUserPlaylistSummary>,
+        language: String? = null,
         onPlaylistsChanged: ((List<DesktopPlaylist>) -> Unit)? = null,
         onComplete: ((Result<Int>) -> Unit)? = null,
     ) {
@@ -262,7 +264,7 @@ object DesktopSpotifySyncManager {
                         )
 
                         val song = semaphore.withPermit {
-                            resolveTrack(track)
+                            resolveTrack(track, language)
                         }
 
                         if (song != null) {
@@ -330,36 +332,25 @@ object DesktopSpotifySyncManager {
         title: String,
         artist: String,
         album: String? = null,
+        language: String? = null,
         search: suspend (query: String, filter: SearchFilter) -> List<Song>,
-    ): Song? {
-        val target = TrackMatcher.Target(
-            title = title,
-            artist = artist,
-            durationSec = null,
-            album = album,
-        )
-        val queries = TrackMatcher.spotifyQueries(target).ifEmpty {
-            listOf(listOf(title, artist).filter { it.isNotBlank() }.joinToString(" ").trim())
-                .filter { it.isNotEmpty() }
-        }
-        for (query in queries) {
-            val candidates = search(query, SearchFilter.SONGS)
-            val hit = TrackMatcher.bestStrict(candidates, target)
-            if (hit != null) return hit
-        }
-        val videoQuery = queries.firstOrNull() ?: return null
-        val videoCandidates = search(videoQuery, SearchFilter.VIDEOS)
-        return TrackMatcher.bestStrict(videoCandidates, target)
-    }
+    ): Song? = com.music.raaga.data.spotify.SpotifyImporter.resolveByMetadata(
+        title = title,
+        artist = artist,
+        album = album,
+        language = language,
+        search = search,
+    )
 
     /**
      * Resolves a Spotify track to a YouTube Music Song object.
      */
-    suspend fun resolveTrack(track: DesktopSpotifyTrack): Song? = withContext(Dispatchers.IO) {
+    suspend fun resolveTrack(track: DesktopSpotifyTrack, language: String? = null): Song? = withContext(Dispatchers.IO) {
         resolveByMetadata(
             title = track.title,
             artist = track.artist,
             album = track.album,
+            language = language,
             search = { query, filter -> searchCandidatesWithRetry(query, filter) },
         )
     }

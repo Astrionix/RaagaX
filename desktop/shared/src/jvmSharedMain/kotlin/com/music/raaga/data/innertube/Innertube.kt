@@ -616,19 +616,53 @@ object Innertube {
         put("params", Base64.getEncoder().encodeToString(bytes))
     }
 
-    suspend fun search(query: String, params: String? = null): JsonObject =
-        postMusic("search") {
-            put("query", query)
-            params?.let { put("params", it) }
+    /**
+     * Country hint for anonymous search (`gl`), matching BitChord: null lets
+     * YouTube resolve the local market from the IP/edge POP, except Chinese locales.
+     */
+    private val searchRegion: String?
+        get() = when {
+            Locale.getDefault().toLanguageTag().startsWith("zh-Hant", ignoreCase = true) -> "TW"
+            currentLanguage == "zh" -> "SG"
+            else -> null
+        }
+
+    /**
+     * Search YouTube Music. Defaults to anonymous `WEB_REMIX` with edge-derived
+     * market ([searchRegion]) because signed-in brand-channel accounts can have
+     * search results suppressed by account-level filters.
+     */
+    suspend fun search(query: String, params: String? = null, anonymous: Boolean = true): JsonObject =
+        if (anonymous) {
+            postMusicAnonymous("search", region = searchRegion) {
+                put("query", query)
+                params?.let { put("params", it) }
+            }
+        } else {
+            postMusic("search") {
+                put("query", query)
+                params?.let { put("params", it) }
+            }
         }
 
     /** The next page of a filtered search result. */
-    suspend fun searchContinuation(token: String): JsonObject = postMusic(
-        endpoint = "search",
-        query = mapOf("ctoken" to token, "continuation" to token, "type" to "next"),
-    ) {
-        put("continuation", token)
-    }
+    suspend fun searchContinuation(token: String, anonymous: Boolean = true): JsonObject =
+        if (anonymous) {
+            postMusicAnonymous(
+                endpoint = "search",
+                query = mapOf("ctoken" to token, "continuation" to token, "type" to "next"),
+                region = searchRegion,
+            ) {
+                put("continuation", token)
+            }
+        } else {
+            postMusic(
+                endpoint = "search",
+                query = mapOf("ctoken" to token, "continuation" to token, "type" to "next"),
+            ) {
+                put("continuation", token)
+            }
+        }
 
     /**
      * The typeahead list YouTube Music's own search box shows for a
@@ -1190,6 +1224,9 @@ object Innertube {
      */
     private suspend fun postMusicAnonymous(
         endpoint: String,
+        query: Map<String, String> = emptyMap(),
+        region: String? = "US",
+        language: String = currentLanguage,
         bodyExtras: JsonObjectBuilder.() -> Unit,
     ): JsonObject {
         val clientVersion = webRemixVersion
@@ -1197,6 +1234,9 @@ object Innertube {
             client.post("$MUSIC_BASE/$endpoint") {
                 contentType(ContentType.Application.Json)
                 parameter("prettyPrint", "false")
+                parameter("hl", language)
+                header("Accept-Language", acceptLanguageHeader)
+                query.forEach { (key, value) -> parameter(key, value) }
                 header("X-Origin", MUSIC_ORIGIN)
                 header("Origin", MUSIC_ORIGIN)
                 header("Referer", "$MUSIC_ORIGIN/")
@@ -1210,8 +1250,8 @@ object Innertube {
                             putJsonObject("client") {
                                 put("clientName", "WEB_REMIX")
                                 put("clientVersion", clientVersion)
-                                put("hl", "en")
-                                put("gl", "US")
+                                put("hl", language)
+                                region?.let { put("gl", it) }
                                 visitorData?.let { put("visitorData", it) }
                             }
                             putJsonObject("user") {

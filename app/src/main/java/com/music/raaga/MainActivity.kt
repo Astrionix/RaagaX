@@ -5558,12 +5558,13 @@ private fun RaagaPlaylistImportAndAddSongs(
     if (importingSpotifyPlaylist) {
         ImportSpotifyPlaylistSheet(
             onDismiss = onDismissImportSpotify,
-            onImportToLibrary = { title, privacy, tracks, thumbnailUrl, onProgress, onComplete ->
+            onImportToLibrary = { title, privacy, tracks, thumbnailUrl, language, onProgress, onComplete ->
                 viewModel.importPlaylistFromSpotify(
                     title = title,
                     privacy = privacy,
                     tracks = tracks,
                     thumbnailUrl = thumbnailUrl,
+                    language = language,
                     onProgress = onProgress,
                     onComplete = { result ->
                         onComplete(result)

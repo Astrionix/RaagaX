@@ -1,6 +1,6 @@
 import type { SpotifyPlaylist, SpotifyTrack } from '@raaga/shared/bridge';
-import { best, bestStrict, spotifyQueries, type MatchCandidate } from '@/data/match/trackMatcher';
-import { searchSongs } from '@/data/music/api';
+import { best, bestStrict, queries, spotifyQueries, type MatchCandidate } from '@/data/match/trackMatcher';
+import { searchSongs, searchVideos } from '@/data/music/api';
 import type { Track } from '@/data/music/types';
 import { getBridge } from '@/extension/bridge';
 
@@ -98,6 +98,18 @@ export async function matchToYouTube(track: SpotifyTrack): Promise<Track | null>
     if (scored?.track) {
       found = scored.track;
       break;
+    }
+  }
+  if (!found) {
+    const base = queries(target);
+    const videoQueries = [...new Set([list[0], base[0]].filter((q): q is string => Boolean(q)))];
+    for (const vq of videoQueries) {
+      const candidates = await searchVideos(vq);
+      const scored = bestStrict(candidates.map((c) => ({ ...candidateOf(c), track: c })), target);
+      if (scored?.track) {
+        found = scored.track;
+        break;
+      }
     }
   }
   const result = found && { ...found, thumbnail: found.thumbnail ?? track.imageUrl };

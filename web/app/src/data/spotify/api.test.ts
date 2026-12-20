@@ -3,9 +3,11 @@ import type { SpotifyTrack } from '@raaga/shared/bridge';
 import type { Track } from '@/data/music/types';
 
 const searchSongsMock = vi.fn<(q: string) => Promise<Track[]>>();
+const searchVideosMock = vi.fn<(q: string) => Promise<Track[]>>();
 
 vi.mock('@/data/music/api', () => ({
   searchSongs: (q: string) => searchSongsMock(q),
+  searchVideos: (q: string) => searchVideosMock(q),
 }));
 
 const { matchToYouTube } = await import('./api');
@@ -24,6 +26,9 @@ function track(videoId: string, title: string, artist: string, durationSec: numb
 describe('matchToYouTube', () => {
   beforeEach(() => {
     searchSongsMock.mockReset();
+    searchVideosMock.mockReset();
+    searchSongsMock.mockResolvedValue([]);
+    searchVideosMock.mockResolvedValue([]);
   });
 
   it('matches longer InnerTube video duration without vetoing', async () => {
@@ -104,5 +109,36 @@ describe('matchToYouTube', () => {
     };
     const matched = await matchToYouTube(sp);
     expect(matched?.videoId).toBe('ok123456789');
+  });
+
+  it('matches dotted initials, compilation releases, and unalbumed video fallbacks', async () => {
+    searchSongsMock.mockResolvedValue([
+      track('AniN-3_k144', 'Thandaane Thandaane', 'Mlr Kartikeyan', 260, 'Vinaya Vidheya Rama'),
+    ]);
+    const thandaane = await matchToYouTube({
+      id: 'sp-thandaane',
+      title: 'Thandaane Thandaane',
+      artist: 'M.L.R. Karthikeyan, Devi Sri Prasad',
+      durationMs: 260_000,
+      album: 'Vinaya Vidheya Rama',
+      imageUrl: null,
+    });
+    expect(thandaane?.videoId).toBe('AniN-3_k144');
+
+    searchSongsMock.mockResolvedValue([]);
+    searchVideosMock.mockImplementation(async (query) =>
+      query.includes('Premikula Roju')
+        ? []
+        : [track('SkTzT9HgpBg', 'Vaalu Kanuladaanaa', 'Unnimenon', 310)],
+    );
+    const vaaluVideo = await matchToYouTube({
+      id: 'sp-vaalu-video',
+      title: 'Vaalu Kanuladaanaa',
+      artist: 'Unni Menon',
+      durationMs: 295_000,
+      album: 'Premikula Roju',
+      imageUrl: null,
+    });
+    expect(vaaluVideo?.videoId).toBe('SkTzT9HgpBg');
   });
 });

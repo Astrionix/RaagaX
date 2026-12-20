@@ -98,6 +98,8 @@ fun SpotifyAccountSyncContent(
 
     var userPlaylists by remember { mutableStateOf<List<SpotifyUserPlaylistSummary>>(emptyList()) }
     var selectedPlaylistIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var selectedLanguage by remember { mutableStateOf("No Preference") }
+    var customLanguageInput by remember { mutableStateOf("") }
     var isLoadingPlaylists by remember { mutableStateOf(false) }
 
     // Auto-load playlists if logged in and playlists list is empty
@@ -180,11 +182,30 @@ fun SpotifyAccountSyncContent(
                 Spacer(Modifier.height(16.dp))
 
                 // ── SECTION 1: LIKED SONGS DIRECT SYNC ──
+                val effectiveLanguage = if (selectedLanguage == "Manual / Other") {
+                    customLanguageInput.trim().ifBlank { null }
+                } else {
+                    selectedLanguage
+                }
+                SpotifyLanguagePreferenceRow(
+                    selectedLanguage = selectedLanguage,
+                    onLanguageChange = { selectedLanguage = it },
+                    customLanguage = customLanguageInput,
+                    onCustomLanguageChange = { customLanguageInput = it },
+                    accentColor = SpotifyGreen,
+                    enabled = !isSyncing,
+                )
+
+                Spacer(Modifier.height(12.dp))
+
                 LikedSongsSyncCard(
                     isSyncing = isSyncing,
                     syncState = syncState,
                     onStartSync = {
-                        SpotifySyncManager.syncLikedSongs(createDedicatedPlaylist = true)
+                        SpotifySyncManager.syncLikedSongs(
+                            createDedicatedPlaylist = true,
+                            language = effectiveLanguage,
+                        )
                     },
                     onCancelSync = {
                         SpotifySyncManager.cancelSync()
@@ -234,7 +255,7 @@ fun SpotifyAccountSyncContent(
                     },
                     onStartImport = {
                         val toImport = userPlaylists.filter { selectedPlaylistIds.contains(it.id) }
-                        SpotifySyncManager.importPlaylists(toImport)
+                        SpotifySyncManager.importPlaylists(toImport, language = effectiveLanguage)
                     },
                     onCancelSync = {
                         SpotifySyncManager.cancelSync()

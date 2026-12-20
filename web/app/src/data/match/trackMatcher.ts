@@ -104,6 +104,7 @@ const NOISE_WORDS = new Set([
 const ALBUM_NOISE_WORDS = new Set([
   'album', 'deluxe', 'edition', 'expanded', 'remaster', 'remastered',
   'version', 'explicit', 'clean', 'bonus', 'anniversary',
+  'single', 'ep', 'ost', 'soundtrack', 'original', 'motion', 'picture',
 ]);
 const TRAILING_NOISE = new Set([
   'song', 'songs', 'video', 'audio', 'lyrics', 'lyric', 'lyrical',
@@ -162,17 +163,61 @@ export function sharesArtist(wanted: string, got: string): boolean {
 
 // ── Judging ────────────────────────────────────────────────────────────────
 
-const FROM_MOVIE_RE = /\(\s*(?:from|ost|original\s+motion\s+picture\s+soundtrack\s+from)\s+["“']?([^"”')]+)["”']?\s*\)/i;
+const FROM_MOVIE_PARENS_RE = /\(\s*(?:from|ost|original\s+motion\s+picture\s+soundtrack\s+from)\s+["“']?([^"”')]+)["”']?\s*\)/i;
+const FROM_MOVIE_DASH_RE = /\s[-–—|]\s*(?:from|ost|original\s+motion\s+picture\s+soundtrack\s+from)\s+["“']?([^"”'[\]()|]+)["”']?/i;
+const RELEASE_TRAILING_LABEL_RE = /\s+[-–—]\s*(?:single|ep|ost|original\s+motion\s+picture\s+soundtrack|soundtrack)\b.*$/i;
+const GENERIC_FALLBACK_CORES = new Set([
+  'theme', 'intro', 'outro', 'title', 'interlude', 'prologue', 'epilogue',
+  'bgm', 'teaser', 'trailer', 'overture', 'finale', 'mashup', 'medley',
+]);
+const DISALLOWED_FALLBACK_VERSIONS = new Set([
+  'cover', 'karaoke', 'tribute', 'instrumental', 'reprise', 'lofi', 'remix',
+]);
 const COMPILATION_NOISE_RE =
-  /\b(best of|greatest hits|top\s+\d+|hits of|collection|compilation|anthology|essential|essentials|evergreen|nonstop|non-stop|party mix|workout|chill|jukebox|favorites|favourites|all time|love songs|sad songs|mashup)\b/i;
+  /\b(best of|greatest hits|top\s+\d+|hits of|collection|compilation|anthology|essential|essentials|evergreen|nonstop|non-stop|party mix|workout|chill|jukebox|favorites|favourites|all time|love songs|sad songs|mashup|musical\s+years|years\s+of|soundtrack\s+from|netflix|season\s+\d+|super\s*hits|super\s*overs|close\s+to\s+heart|enchanting|romantic\s+(?:songs|hits|melodies)|love\s+(?:melodies|tracks)|(?:songs|hits|melodies|specials|classics|tracks|best)\s+by|long\s+drive|road\s+trip|heartbreak|breakup|feel\s+good\s+(?:songs|hits|tracks)|top\s+picks|vinyl\s+classics|chartbusters|blockbusters|gold(?:en)?\s+(?:hits|melodies|memories|era|oldies)|melodies\s+of|memories\s+of|retro|rewind|throwback|tribute|various\s+artists|viral\s+hits|trending\s+now|now\s+that'?s\s+what\s+i\s+call|vol(?:ume)?\.?\s*\d+|(?:tollywood|bollywood|kollywood|mollywood|sandalwood)\s+(?:hits|classics|specials?|mix|beats|tunes|songs|gold|delights?)|(?:hits|classics|best|songs|melodies|beats|stars|sounds)\s+of\s+(?:tollywood|bollywood|kollywood|mollywood|sandalwood|india|\d{4}s?))\b/i;
+
+function extractFromMovie(text: string | null | undefined): string | null {
+  if (!text?.trim()) return null;
+  const hit = FROM_MOVIE_PARENS_RE.exec(text) ?? FROM_MOVIE_DASH_RE.exec(text);
+  return hit?.[1]?.trim() || null;
+}
 
 function releaseHint(title: string, album: string | null | undefined): string | null {
-  const fromTitle = FROM_MOVIE_RE.exec(title)?.[1]?.trim();
-  const raw = fromTitle || album?.trim() || '';
+  const fromTitle = extractFromMovie(title);
+  const fromAlbumMovie = fromTitle ? null : extractFromMovie(album);
+  const raw = fromTitle || fromAlbumMovie || album?.trim() || '';
   if (raw.length < 2) return null;
   if (COMPILATION_NOISE_RE.test(raw)) return null;
   if (/^(single|ep)$/i.test(raw)) return null;
   return raw;
+}
+
+function allowComposerReleaseFallback(core: string, versions: Set<string>): boolean {
+  if (core.length < 5 || GENERIC_FALLBACK_CORES.has(core)) return false;
+  for (const v of versions) {
+    if (DISALLOWED_FALLBACK_VERSIONS.has(v)) return false;
+  }
+  return true;
+}
+
+function releaseQueryHint(title: string, album: string | null | undefined): string | null {
+  let raw = releaseHint(title, album);
+  if (!raw) return null;
+  for (let pass = 0; pass < BRACKET_PASSES; pass++) raw = raw.replace(BRACKETED, ' ');
+  raw = raw.replace(RELEASE_TRAILING_LABEL_RE, '').trim();
+  return raw.length >= 2 ? raw : null;
+}
+
+function releasesCompatible(wantRelease: string, gotRelease: string): boolean {
+  if (wantRelease === gotRelease || wantRelease.includes(gotRelease) || gotRelease.includes(wantRelease)) {
+    return true;
+  }
+  if (wantRelease.length >= 5 && gotRelease.length >= 5) {
+    const w = foldTranslit(wantRelease);
+    const g = foldTranslit(gotRelease);
+    if (w === g || w.includes(g) || g.includes(w)) return true;
+  }
+  return false;
 }
 
 function releaseKey(title: string, album: string | null | undefined): string | null {
@@ -186,7 +231,7 @@ export function spotifyQueries(target: MatchTarget): string[] {
   const title = searchableTitle(target.title, target.artist ?? '');
   if (!title) return base;
   const artist = primaryArtist(target.artist ?? '');
-  const release = releaseHint(target.title, target.album);
+  const release = releaseQueryHint(target.title, target.album);
   if (!release || release.toLowerCase() === title.toLowerCase()) return base;
   const qualified = [title, artist, release].filter(Boolean).join(' ');
   return [...new Set([qualified, ...base])];
@@ -211,23 +256,29 @@ export function bestStrict<T extends MatchCandidate>(candidates: T[], target: Ma
     const albumMarks = albumVersionMarkers(candidate.album);
     const effectiveVersions = union(got.versions, intersect(albumMarks, NOVOCAL_TAKES), intersect(albumMarks, wanted.versions));
     if (!sameSet(wanted.versions, effectiveVersions)) continue;
-    const artist = artistScore(target.artist ?? '', candidate.artist);
-    if (artist === null) continue;
     const gotRelease = releaseKey(candidate.title, candidate.album);
-    if (
+    const releasesAgree = Boolean(wantRelease && gotRelease && releasesCompatible(wantRelease, gotRelease));
+    const selfTitledSingle = Boolean(
       wantRelease &&
-      gotRelease &&
-      wantRelease !== gotRelease &&
-      !wantRelease.includes(gotRelease) &&
-      !gotRelease.includes(wantRelease)
-    ) {
+        gotRelease &&
+        !releasesAgree &&
+        (wantRelease === wanted.core || gotRelease === wanted.core) &&
+        !extractFromMovie(target.title) &&
+        !extractFromMovie(candidate.title) &&
+        wanted.core.length >= 4,
+    );
+    if (wantRelease && gotRelease && !releasesAgree && !selfTitledSingle) {
       continue;
     }
+    const artist =
+      artistScore(target.artist ?? '', candidate.artist) ??
+      (releasesAgree && allowComposerReleaseFallback(wanted.core, effectiveVersions) ? CREDITS_DISAGREE : null);
+    if (artist === null) continue;
     const gotArtists = artistNames(candidate.artist);
     const overlap = wantArtists.filter((w) => gotArtists.some((g) => sameArtist(w, g))).length;
     const explicit = explicitScore(target.isExplicit ?? null, candidate.explicit ?? null);
     if (explicit === null) continue;
-    const releaseBoost = wantRelease && gotRelease && wantRelease === gotRelease ? 50 : 0;
+    const releaseBoost = releasesAgree ? 50 : 0;
     const value =
       BASE +
       artist +
@@ -527,22 +578,72 @@ function artistScore(wanted: string, got: string): number | null {
   return key(want) === key(have) ? ARTIST_EXACT : ARTIST_SHARED;
 }
 
+const LATIN_INITIAL = /^[a-z]$/;
+const ASPIRATED_FOLD = /([bdgjkpt])h/g;
+
+function collapseArtistTokens(tokens: string[]): string[] {
+  const out: string[] = [];
+  let initials = '';
+  const flush = () => {
+    if (initials.length >= 2) out.push(initials);
+    initials = '';
+  };
+  for (const token of tokens) {
+    if (!token) continue;
+    if (LATIN_INITIAL.test(token)) {
+      initials += token;
+    } else {
+      flush();
+      if ([...token].length > 1) out.push(token);
+    }
+  }
+  flush();
+  return out;
+}
+
+function squeezeDuplicates(token: string): string {
+  let out = '';
+  for (const ch of token) {
+    if (!out || out[out.length - 1] !== ch) out += ch;
+  }
+  return out;
+}
+
+function foldTranslit(token: string): string {
+  return squeezeDuplicates(token.replaceAll('chh', 'ch').replaceAll('shr', 'sr').replace(ASPIRATED_FOLD, '$1'));
+}
+
+function sameArtistToken(a: string, b: string): boolean {
+  if (a === b) return true;
+  if (Math.min(a.length, b.length) >= 4 && squeezeDuplicates(a) === squeezeDuplicates(b)) return true;
+  if (a.length < 5 || b.length < 5) return false;
+  return foldTranslit(a) === foldTranslit(b);
+}
+
 /** The credited artists, each as its own list of words; a Set in Kotlin, de-duplicated here. */
 export function artistNames(value: string): string[][] {
   const seen = new Map<string, string[]>();
   for (const name of normalize(value).split(ARTIST_SEPARATORS)) {
-    const words = name.split(WORD_SPLIT).map(strip).filter((w) => [...w].length > 1);
+    const words = collapseArtistTokens(name.split(WORD_SPLIT).map(strip));
     if (words.length) seen.set(words.join(' '), words);
   }
   return [...seen.values()];
 }
 
-const sameArtist = (a: string[], b: string[]) => runOf(a, b) || runOf(b, a);
+function sameArtist(a: string[], b: string[]): boolean {
+  if (runOf(a, b) || runOf(b, a)) return true;
+  if (a.length !== b.length) {
+    const flatA = a.join('');
+    const flatB = b.join('');
+    if (flatA.length >= 6 && flatB.length >= 6 && sameArtistToken(flatA, flatB)) return true;
+  }
+  return false;
+}
 
 function runOf(outer: string[], inner: string[]): boolean {
   if (!inner.length || inner.length > outer.length) return false;
   for (let at = 0; at <= outer.length - inner.length; at++) {
-    if (inner.every((w, i) => outer[at + i] === w)) return true;
+    if (inner.every((w, i) => sameArtistToken(outer[at + i]!, w))) return true;
   }
   return false;
 }

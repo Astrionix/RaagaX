@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
   best,
+  bestStrict,
   hasConflictingAlbums,
   matches,
   queries,
   romajiOf,
+  sharesArtist,
+  spotifyQueries,
   uniquelyMostCreditedCloseMatch,
   type MatchCandidate,
 } from './trackMatcher';
@@ -137,5 +140,81 @@ describe('TrackMatcher', () => {
       'paniyon sa atif aslam',
       'paniyon sa',
     ]);
+  });
+
+  it('matches dotted initials, spaceless artist, transliterated spellings, and compilation releases', () => {
+    expect(sharesArtist('M.L.R. Karthikeyan, Devi Sri Prasad', 'Mlr Kartikeyan')).toBe(true);
+    expect(sharesArtist('Unni Menon', 'Unnimenon')).toBe(true);
+    expect(sharesArtist('Sam', 'Sham')).toBe(false);
+
+    expect(
+      spotifyQueries({
+        title: 'Running Up That Hill (A Deal With God) - 2018 Remaster',
+        artist: 'Kate Bush',
+        album: 'Hounds of Love (2018 Remaster)',
+      })[0],
+    ).toBe('running up that hill kate bush Hounds of Love');
+
+    const picked = bestStrict(
+      [
+        { title: 'Vaalu Kanuladaanaa - Retro Mix', artist: 'Unni Menon', durationSec: null, album: 'Retro Mix' },
+        { title: 'Vaalu Kanuladaanaa', artist: 'Unni Menon', durationSec: null, album: 'Musical Years Of Tollywood' },
+      ],
+      {
+        title: 'Vaalu Kanuladaanaa',
+        artist: 'Unni Menon, A. M. Ratnam',
+        durationSec: null,
+        album: 'Premikula Roju (Original Motion Picture Soundtrack)',
+      },
+    );
+    expect(picked?.album).toBe('Musical Years Of Tollywood');
+
+    const translitRelease = bestStrict(
+      [{ title: 'Uppenantha', artist: 'KK', durationSec: null, album: 'Aarya - 2' }],
+      { title: 'Uppenantha', artist: 'KK, Devi Sri Prasad', durationSec: null, album: 'Arya 2' },
+    );
+    expect(translitRelease?.album).toBe('Aarya - 2');
+
+    expect(sharesArtist('Kala Bhairava', 'Kaala Bhairava')).toBe(true);
+
+    const dimaak = bestStrict(
+      [{ title: 'Dimaak Kharaab (feat. Nabha Natesh)', artist: 'Keerthana Sharma & Saketh', durationSec: null, album: 'Dimaak Kharaab (From "Ismart Shankar")' }],
+      { title: 'Dimaak Kharaab - From "Ismart Shankar"', artist: 'Saketh Komanduri, Keerthana Sharma', durationSec: null, album: 'Ismart Shankar' },
+    );
+    expect(dimaak?.artist).toBe('Keerthana Sharma & Saketh');
+
+    const eeMaya = bestStrict(
+      [{ title: 'Ee Maya Peremito', artist: 'Sid Sriram', durationSec: null, album: 'Orey Bujjiga' }],
+      { title: 'Ee Maya Peremito', artist: 'Sid Sriram', durationSec: null, album: 'Super Overs By Sid Sriram - Telugu' },
+    );
+    expect(eeMaya?.album).toBe('Orey Bujjiga');
+
+    const mantramo = bestStrict(
+      [
+        { title: 'Ye Mantramo (Cover)', artist: 'Other', durationSec: null, album: 'Andala Rakshasi' },
+        { title: 'Ye Mantramo', artist: 'Radhan', durationSec: null, album: 'Andala Rakshasi' },
+      ],
+      { title: 'Ye Mantramo', artist: 'Bobo Shashi', durationSec: null, album: 'Andala Rakshasi' },
+    );
+    expect(mantramo?.artist).toBe('Radhan');
+
+    expect(
+      bestStrict(
+        [{ title: 'Theme', artist: 'Composer', durationSec: null, album: 'Leo' }],
+        { title: 'Theme', artist: 'Singer', durationSec: null, album: 'Leo' },
+      ),
+    ).toBeNull();
+
+    const notionSingle = bestStrict(
+      [{ title: 'Notion', artist: 'The Rare Occasions', durationSec: null, album: 'Notion' }],
+      { title: 'Notion', artist: 'The Rare Occasions', durationSec: null, album: 'Futureproof' },
+    );
+    expect(notionSingle?.album).toBe('Notion');
+
+    const nenu = bestStrict(
+      [{ title: 'Nenu Nuvvantu', artist: 'Naresh Iyer, Nadeesh & U.V.Jackey', durationSec: null, album: 'Orange' }],
+      { title: 'Nenu Nuvvantu', artist: 'Naresh Iyer, Nadeesh, U.V.Jackey', durationSec: null, album: "Enchanting Genelia D'Souza" },
+    );
+    expect(nenu?.album).toBe('Orange');
   });
 });

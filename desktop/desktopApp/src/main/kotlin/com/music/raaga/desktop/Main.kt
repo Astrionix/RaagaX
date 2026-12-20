@@ -54,6 +54,9 @@ fun main() {
     }
     LyricsTranslation.cacheDir = DesktopMediaCache.directory.toFile()
     AiSongs.cacheDir = DesktopMediaCache.directory.toFile()
+    com.music.raaga.data.spotify.SpotifyImporter.initCache(
+        java.io.File(DesktopMediaCache.directory.toFile(), "spotify_match_cache_v1.json"),
+    )
     AiSongs.warmUp()
     // On unless the listener turned it off; see AiSongs.
     AiSongs.hide.value = DesktopPersistence().boolean(KEY_HIDE_AI_SONGS, true)

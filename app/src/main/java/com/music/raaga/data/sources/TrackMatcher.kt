@@ -180,7 +180,7 @@ object TrackMatcher {
         val title = searchableTitle(target.title, target.artist)
         if (title.isBlank()) return base
         val artist = primaryArtist(target.artist)
-        val release = releaseHint(target.title, target.album)
+        val release = releaseQueryHint(target.title, target.album)
             ?.takeIf { !it.equals(title, ignoreCase = true) }
             ?: return base
         val qualified = listOf(title, artist, release).filter { it.isNotBlank() }.joinToString(" ")
@@ -215,19 +215,24 @@ object TrackMatcher {
                 val effectiveVersions = got.versions + (albumMarks intersect NOVOCAL_TAKES) +
                     (albumMarks intersect wanted.versions)
                 if (wanted.versions != effectiveVersions) return@mapNotNull null
-                val artist = artistScore(target.artist, candidate.artist) ?: return@mapNotNull null
                 val gotRelease = releaseKey(candidate.title, candidate.albumName)
-                if (wantRelease != null && gotRelease != null &&
-                    wantRelease != gotRelease &&
-                    !wantRelease.contains(gotRelease) &&
-                    !gotRelease.contains(wantRelease)
-                ) {
+                val releasesAgree = wantRelease != null && gotRelease != null &&
+                    releasesCompatible(wantRelease, gotRelease)
+                val selfTitledSingle = wantRelease != null && gotRelease != null &&
+                    !releasesAgree &&
+                    (wantRelease == wanted.core || gotRelease == wanted.core) &&
+                    extractFromMovie(target.title) == null &&
+                    extractFromMovie(candidate.title) == null &&
+                    wanted.core.length >= 4
+                if (wantRelease != null && gotRelease != null && !releasesAgree && !selfTitledSingle) {
                     return@mapNotNull null
                 }
+                val artist = artistScore(target.artist, candidate.artist)
+                    ?: if (releasesAgree && allowComposerReleaseFallback(wanted, effectiveVersions)) CREDITS_DISAGREE else return@mapNotNull null
                 val gotArtists = artistNames(candidate.artist)
                 val overlap = wantArtists.count { w -> gotArtists.any { g -> sameArtist(w, g) } }
                 val explicit = explicitScore(target.isExplicit, candidate.isExplicit) ?: return@mapNotNull null
-                val releaseBoost = if (wantRelease != null && gotRelease != null && wantRelease == gotRelease) 50 else 0
+                val releaseBoost = if (releasesAgree) 50 else 0
                 val score = BASE + artist + overlap * 8 + releaseBoost +
                     albumScore(target.album, candidate.albumName) + explicit + contextScore(wanted, got)
                 candidate to score
@@ -237,9 +242,41 @@ object TrackMatcher {
             ?.first
     }
 
+    private fun releaseQueryHint(title: String, album: String?): String? {
+        var raw = releaseHint(title, album) ?: return null
+        repeat(BRACKET_PASSES) { raw = BRACKETED.replace(raw, " ") }
+        raw = RELEASE_TRAILING_LABEL.replace(raw, "").trim()
+        return raw.takeIf { it.length >= 2 }
+    }
+
+    private fun releasesCompatible(wantRelease: String, gotRelease: String): Boolean {
+        if (wantRelease == gotRelease ||
+            wantRelease.contains(gotRelease) ||
+            gotRelease.contains(wantRelease)
+        ) return true
+        if (wantRelease.length >= 5 && gotRelease.length >= 5) {
+            val w = foldTranslit(wantRelease)
+            val g = foldTranslit(gotRelease)
+            if (w == g || w.contains(g) || g.contains(w)) return true
+        }
+        return false
+    }
+
+    private fun allowComposerReleaseFallback(wanted: TitleParts, versions: Set<String>): Boolean =
+        wanted.core.length >= 5 &&
+            wanted.core !in GENERIC_FALLBACK_CORES &&
+            (versions intersect DISALLOWED_FALLBACK_VERSIONS).isEmpty()
+
+    private fun extractFromMovie(text: String?): String? {
+        if (text.isNullOrBlank()) return null
+        return (FROM_MOVIE_PARENS.find(text) ?: FROM_MOVIE_DASH.find(text))
+            ?.groupValues?.get(1)?.trim()?.takeIf { it.isNotBlank() }
+    }
+
     private fun releaseHint(title: String, album: String?): String? {
-        val fromTitle = FROM_MOVIE.find(title)?.groupValues?.get(1)?.trim()
-        val raw = fromTitle?.takeIf { it.isNotBlank() } ?: album?.trim().orEmpty()
+        val fromTitle = extractFromMovie(title)
+        val fromAlbumMovie = if (fromTitle == null) extractFromMovie(album) else null
+        val raw = fromTitle ?: fromAlbumMovie ?: album?.trim().orEmpty()
         if (raw.length < 2) return null
         if (COMPILATION_NOISE.containsMatchIn(raw)) return null
         if (raw.equals("single", ignoreCase = true) || raw.equals("ep", ignoreCase = true)) return null
@@ -249,12 +286,27 @@ object TrackMatcher {
     private fun releaseKey(title: String, album: String?): String? =
         releaseHint(title, album)?.let(::albumKey)
 
-    private val FROM_MOVIE = Regex(
+    private val FROM_MOVIE_PARENS = Regex(
         """\(\s*(?:from|ost|original\s+motion\s+picture\s+soundtrack\s+from)\s+["“']?([^"”')]+)["”']?\s*\)""",
         RegexOption.IGNORE_CASE,
     )
+    private val FROM_MOVIE_DASH = Regex(
+        """\s[-–—|]\s*(?:from|ost|original\s+motion\s+picture\s+soundtrack\s+from)\s+["“']?([^"”'\[\]()|]+)["”']?""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val GENERIC_FALLBACK_CORES = setOf(
+        "theme", "intro", "outro", "title", "interlude", "prologue", "epilogue",
+        "bgm", "teaser", "trailer", "overture", "finale", "mashup", "medley",
+    )
+    private val DISALLOWED_FALLBACK_VERSIONS = setOf(
+        "cover", "karaoke", "tribute", "instrumental", "reprise", "lofi", "remix",
+    )
+    private val RELEASE_TRAILING_LABEL = Regex(
+        """\s+[-–—]\s*(?:single|ep|ost|original\s+motion\s+picture\s+soundtrack|soundtrack)\b.*$""",
+        RegexOption.IGNORE_CASE,
+    )
     private val COMPILATION_NOISE = Regex(
-        """\b(best of|greatest hits|top\s+\d+|hits of|collection|compilation|anthology|essential|essentials|evergreen|nonstop|non-stop|party mix|workout|chill|jukebox|favorites|favourites|all time|love songs|sad songs|mashup)\b""",
+        """\b(best of|greatest hits|top\s+\d+|hits of|collection|compilation|anthology|essential|essentials|evergreen|nonstop|non-stop|party mix|workout|chill|jukebox|favorites|favourites|all time|love songs|sad songs|mashup|musical\s+years|years\s+of|soundtrack\s+from|netflix|season\s+\d+|super\s*hits|super\s*overs|close\s+to\s+heart|enchanting|romantic\s+(?:songs|hits|melodies)|love\s+(?:melodies|tracks)|(?:songs|hits|melodies|specials|classics|tracks|best)\s+by|long\s+drive|road\s+trip|heartbreak|breakup|feel\s+good\s+(?:songs|hits|tracks)|top\s+picks|vinyl\s+classics|chartbusters|blockbusters|gold(?:en)?\s+(?:hits|melodies|memories|era|oldies)|melodies\s+of|memories\s+of|retro|rewind|throwback|tribute|various\s+artists|viral\s+hits|trending\s+now|now\s+that'?s\s+what\s+i\s+call|vol(?:ume)?\.?\s*\d+|(?:tollywood|bollywood|kollywood|mollywood|sandalwood)\s+(?:hits|classics|specials?|mix|beats|tunes|songs|gold|delights?)|(?:hits|classics|best|songs|melodies|beats|stars|sounds)\s+of\s+(?:tollywood|bollywood|kollywood|mollywood|sandalwood|india|\d{4}s?))\b""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -788,22 +840,82 @@ object TrackMatcher {
     internal fun artistNames(value: String): Set<List<String>> = normalize(value)
         .split(ARTIST_SEPARATORS)
         .map { name ->
-            name.split(WORD_SPLIT)
-                .map { it.replace(NON_ALNUM, "") }
-                .filter { it.length > 1 }
+            collapseArtistTokens(
+                name.split(WORD_SPLIT).map { it.replace(NON_ALNUM, "") },
+            )
         }
         .filter { it.isNotEmpty() }
         .toSet()
 
-    private fun sameArtist(a: List<String>, b: List<String>) = runOf(a, b) || runOf(b, a)
+    /**
+     * Collapses 2+ adjacent single-letter Latin initials (`M.L.R.` -> `mlr`,
+     * `A. R.` -> `ar`, `G. V.` -> `gv`) while dropping isolated one-letter tokens.
+     */
+    private fun collapseArtistTokens(tokens: List<String>): List<String> {
+        val out = ArrayList<String>(tokens.size)
+        val initials = StringBuilder()
+        fun flushInitials() {
+            if (initials.length >= 2) out += initials.toString()
+            initials.setLength(0)
+        }
+        for (token in tokens) {
+            if (token.isEmpty()) continue
+            if (token.length == 1 && token[0] in 'a'..'z') {
+                initials.append(token[0])
+            } else {
+                flushInitials()
+                if (token.length > 1) out += token
+            }
+        }
+        flushInitials()
+        return out
+    }
+
+    private fun sameArtist(a: List<String>, b: List<String>): Boolean {
+        if (runOf(a, b) || runOf(b, a)) return true
+        if (a.size != b.size) {
+            val flatA = a.joinToString("")
+            val flatB = b.joinToString("")
+            if (flatA.length >= 6 && flatB.length >= 6 && sameArtistToken(flatA, flatB)) return true
+        }
+        return false
+    }
 
     /** Whether [outer] contains [inner] as a run of whole words. */
     private fun runOf(outer: List<String>, inner: List<String>): Boolean {
         if (inner.isEmpty() || inner.size > outer.size) return false
         return (0..outer.size - inner.size).any { at ->
-            outer.subList(at, at + inner.size) == inner
+            inner.indices.all { i -> sameArtistToken(outer[at + i], inner[i]) }
         }
     }
+
+    private fun sameArtistToken(a: String, b: String): Boolean {
+        if (a == b) return true
+        if (minOf(a.length, b.length) >= 4 && squeezeDuplicates(a) == squeezeDuplicates(b)) return true
+        if (a.length < 5 || b.length < 5) return false
+        return foldTranslit(a) == foldTranslit(b)
+    }
+
+    private fun squeezeDuplicates(token: String): String {
+        val out = StringBuilder(token.length)
+        for (ch in token) {
+            if (out.isEmpty() || out[out.length - 1] != ch) out.append(ch)
+        }
+        return out.toString()
+    }
+
+    /**
+     * Conservative transliteration fold for long tokens (`Karthikeyan` vs
+     * `Kartikeyan`, `Aarya2` vs `Arya2`): normalizes aspirated consonants and
+     * consecutive repeated characters without merging short words.
+     */
+    private fun foldTranslit(token: String): String {
+        val step1 = token.replace("chh", "ch").replace("shr", "sr")
+        val step2 = ASPIRATED_FOLD.replace(step1) { it.groupValues[1] }
+        return squeezeDuplicates(step2)
+    }
+
+    private val ASPIRATED_FOLD = Regex("""([bdgjkpt])h""")
 
     // ── Duration ────────────────────────────────────────────────────────────
 
@@ -1080,6 +1192,7 @@ object TrackMatcher {
     private val ALBUM_NOISE_WORDS = setOf(
         "album", "deluxe", "edition", "expanded", "remaster", "remastered",
         "version", "explicit", "clean", "bonus", "anniversary",
+        "single", "ep", "ost", "soundtrack", "original", "motion", "picture",
     )
 
     /** Trailing labels an upload hangs on a title with no brackets to hold them. */

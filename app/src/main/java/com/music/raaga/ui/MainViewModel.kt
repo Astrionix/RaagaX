@@ -27,6 +27,7 @@ import com.music.raaga.data.spotify.spotifyTrackUri
 import com.music.raaga.data.visibleOrder
 import com.music.raaga.data.model.SPOTIFY_MISSING_PREFIX
 import com.music.raaga.data.model.SPOTIFY_PENDING_PREFIX
+import com.music.raaga.data.model.isMatchPending
 import com.music.raaga.ui.screens.library.AdditionSourceType
 import com.music.raaga.data.lyrics.EmbeddedLyrics
 import com.music.raaga.data.lyrics.LyricLine
@@ -1407,6 +1408,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         privacy: PlaylistPrivacy,
         tracks: List<SpotifyTrack>,
         thumbnailUrl: String?,
+        language: String? = null,
         onProgress: (Int, Int, String) -> Unit,
         onComplete: (Result<String>) -> Unit,
     ): Job {
@@ -1431,6 +1433,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                                 title = track.title,
                                 artist = track.artist,
                                 album = track.album,
+                                language = language,
                             ) { query, filter ->
                                 var found: List<Song> = emptyList()
                                 for (attempt in 0..2) {
@@ -1863,6 +1866,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     init {
+        viewModelScope.launch(Dispatchers.IO) {
+            SpotifyImporter.initCache(java.io.File(getApplication<Application>().filesDir, "spotify_match_cache_v1.json"))
+        }
         viewModelScope.launch {
             AppSettings.spotifySpdcToken.map { it.isNotBlank() }.distinctUntilChanged()
                 .collectLatest { SpotifyAccount.refresh(it) }
@@ -3290,7 +3296,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
             val tracks = runCatching {
                 SpotifyLibrary.tracks(playlistId) { soFar ->
-                    setSongs(UiState.Success(soFar.map { it.asPendingSong() }))
+                    setSongs(UiState.Success(soFar.map { SpotifyImporter.resolveRow(it) }))
                 }
             }.getOrElse {
                 setSongs(UiState.Error(it.message ?: text(R.string.failed)))
@@ -3300,7 +3306,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 setSongs(UiState.Success(emptyList()))
                 return@launch
             }
-            val rows = tracks.map { it.asPendingSong() }
+            val rows = tracks.map { SpotifyImporter.resolveRow(it) }
+            setSongs(UiState.Success(rows))
+            if (rows.none { it.isMatchPending }) return@launch
             var orderKey: Pair<SongSort, String?>? = null
             var order = emptyList<Int>()
             matchSpotifyRows(
@@ -3312,6 +3320,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     order
                 },
                 active = ::open,
+                alreadyMatched = { !rows[it].isMatchPending },
             ) { track, found ->
                 val stableId = track.id ?: "${track.title}:${track.artist}"
                 _detailStack.value = _detailStack.value.map { page ->
@@ -4012,7 +4021,7 @@ internal fun listenerCacheKey(accountId: String, profileId: String): String = "$
 internal fun listenerCacheKeysOf(keys: Collection<String>, accountId: String): List<String> =
     keys.filter { key -> key.startsWith("$accountId:") }
 
-private const val SPOTIFY_MATCH_PARALLELISM = 6
+private const val SPOTIFY_MATCH_PARALLELISM = 8
 
 fun SpotifyPlaylist.asUserPlaylist(): UserPlaylist = UserPlaylist(
     playlistId = SPOTIFY_PAGE_PREFIX + id,

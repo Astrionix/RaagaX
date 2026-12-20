@@ -8,6 +8,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -105,6 +107,7 @@ fun ImportSpotifyPlaylistSheet(
         privacy: PlaylistPrivacy,
         tracks: List<SpotifyTrack>,
         thumbnailUrl: String?,
+        language: String?,
         onProgress: (Int, Int, String) -> Unit,
         onComplete: (Result<String>) -> Unit,
     ) -> Unit,
@@ -120,6 +123,8 @@ fun ImportSpotifyPlaylistSheet(
     var selectedTab by remember { mutableIntStateOf(0) }
     var inputUrl by remember { mutableStateOf("") }
     var privacy by remember { mutableStateOf(PlaylistPrivacy.PRIVATE) }
+    var selectedLanguage by remember { mutableStateOf("No Preference") }
+    var customLanguageInput by remember { mutableStateOf("") }
     var editableTitle by remember { mutableStateOf("") }
 
     // Auto-detect Spotify OR Apple Music link on clipboard when opening
@@ -349,13 +354,23 @@ fun ImportSpotifyPlaylistSheet(
                             onTitleChange = { editableTitle = it },
                             privacy = privacy,
                             onPrivacyChange = { privacy = it },
+                            selectedLanguage = selectedLanguage,
+                            onLanguageChange = { selectedLanguage = it },
+                            customLanguage = customLanguageInput,
+                            onCustomLanguageChange = { customLanguageInput = it },
                             onImport = {
+                                val effectiveLanguage = if (selectedLanguage == "Manual / Other") {
+                                    customLanguageInput.trim().ifBlank { null }
+                                } else {
+                                    selectedLanguage
+                                }
                                 state = ImportState.Importing(0, currentState.info.tracks.size, "")
                                 onImportToLibrary(
                                     editableTitle.ifBlank { currentState.info.title },
                                     privacy,
                                     currentState.info.tracks,
                                     currentState.info.coverArtUrl,
+                                    effectiveLanguage,
                                     { current, total, song ->
                                         state = ImportState.Importing(current, total, song)
                                     },
@@ -557,6 +572,10 @@ private fun PreviewContent(
     onTitleChange: (String) -> Unit,
     privacy: PlaylistPrivacy,
     onPrivacyChange: (PlaylistPrivacy) -> Unit,
+    selectedLanguage: String,
+    onLanguageChange: (String) -> Unit,
+    customLanguage: String,
+    onCustomLanguageChange: (String) -> Unit,
     onImport: () -> Unit,
 ) {
     Column(
@@ -637,6 +656,16 @@ private fun PreviewContent(
                 )
             }
         }
+
+        Spacer(Modifier.height(14.dp))
+
+        SpotifyLanguagePreferenceRow(
+            selectedLanguage = selectedLanguage,
+            onLanguageChange = onLanguageChange,
+            customLanguage = customLanguage,
+            onCustomLanguageChange = onCustomLanguageChange,
+            accentColor = accentColor,
+        )
 
         Spacer(Modifier.height(14.dp))
 
@@ -981,6 +1010,93 @@ private fun PlatformBadgeCard(
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
             )
+        }
+    }
+}
+
+internal val SPOTIFY_IMPORT_LANGUAGES = listOf(
+    "No Preference",
+    "Telugu",
+    "Tamil",
+    "Hindi",
+    "Kannada",
+    "Malayalam",
+    "English",
+    "Multilingual",
+    "Manual / Other",
+)
+
+@Composable
+internal fun SpotifyLanguagePreferenceRow(
+    selectedLanguage: String,
+    onLanguageChange: (String) -> Unit,
+    customLanguage: String,
+    onCustomLanguageChange: (String) -> Unit,
+    accentColor: Color,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier = modifier.fillMaxWidth()) {
+        Text(
+            text = "PREFERRED LANGUAGE",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(bottom = 6.dp),
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            SPOTIFY_IMPORT_LANGUAGES.forEach { lang ->
+                val selected = lang == selectedLanguage
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(percent = 50))
+                        .background(
+                            if (selected) accentColor
+                            else MaterialTheme.colorScheme.surfaceVariant,
+                        )
+                        .clickable(enabled = enabled) { onLanguageChange(lang) }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = lang,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium),
+                        color = if (selected) Color.Black else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+        if (selectedLanguage == "Manual / Other") {
+            Spacer(Modifier.height(8.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+                    .border(1.dp, accentColor.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+            ) {
+                if (customLanguage.isEmpty()) {
+                    Text(
+                        text = "Enter language (e.g. Bengali, Marathi, Punjabi)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                    )
+                }
+                BasicTextField(
+                    value = customLanguage,
+                    onValueChange = onCustomLanguageChange,
+                    enabled = enabled,
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurface),
+                    cursorBrush = SolidColor(accentColor),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         }
     }
 }

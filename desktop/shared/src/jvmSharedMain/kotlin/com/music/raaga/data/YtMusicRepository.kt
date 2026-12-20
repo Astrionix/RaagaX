@@ -313,26 +313,39 @@ object YtMusicRepository {
      * search responsive; the UI asks [searchContinuation] for later pages as
      * the listener reaches the end of the list.
      */
-    suspend fun searchPage(query: String, filter: SearchFilter): Result<SearchPage> =
+    suspend fun searchPage(
+        query: String,
+        filter: SearchFilter,
+        anonymous: Boolean = true,
+        waitForAiCheck: Boolean = true,
+    ): Result<SearchPage> =
         if (filter == SearchFilter.LYRICS) {
-            searchLyricsPage(query)
+            searchLyricsPage(query, anonymous = anonymous, waitForAiCheck = waitForAiCheck)
         } else {
+            val aiWaitMs = if (waitForAiCheck) null else 0L
             call("search:${filter.name}") {
                 InnertubeParser.parseSearchPage(
-                    Innertube.search(query, filter.params),
+                    Innertube.search(query, filter.params, anonymous = anonymous),
                     includeVideos = filter == SearchFilter.VIDEOS,
                 ).let { page ->
-                    SearchPage(page.rows.distinctBy { it.identityKey() }.withoutAi(), page.continuation)
+                    SearchPage(
+                        page.rows.distinctBy { it.identityKey() }.withoutAi(waitMs = aiWaitMs),
+                        page.continuation,
+                    )
                 }
             }
         }
 
-    private suspend fun searchLyricsPage(query: String): Result<SearchPage> = call("search:lyrics") {
+    private suspend fun searchLyricsPage(
+        query: String,
+        anonymous: Boolean = true,
+        waitForAiCheck: Boolean = true,
+    ): Result<SearchPage> = call("search:lyrics") {
         coroutineScope {
             val ytDeferred = async {
                 runCatching {
                     InnertubeParser.parseSearchPage(
-                        Innertube.search("$query lyrics", SearchFilter.SONGS.params),
+                        Innertube.search("$query lyrics", SearchFilter.SONGS.params, anonymous = anonymous),
                         includeVideos = false,
                     )
                 }.getOrNull()
@@ -371,7 +384,7 @@ object YtMusicRepository {
                 }.take(2).mapNotNull { hit ->
                     runCatching {
                         val searchRes = InnertubeParser.parseSearchPage(
-                            Innertube.search("${hit.trackName} ${hit.artistName}", SearchFilter.SONGS.params),
+                            Innertube.search("${hit.trackName} ${hit.artistName}", SearchFilter.SONGS.params, anonymous = anonymous),
                             includeVideos = false,
                         )
                         val match = searchRes.rows.firstOrNull { it is SearchResult.Track || it is SearchResult.TopTrack }
@@ -419,17 +432,24 @@ object YtMusicRepository {
                 }
             }
 
-            SearchPage(resultRows.withoutAi(), ytPage?.continuation)
+            val aiWaitMs = if (waitForAiCheck) null else 0L
+            SearchPage(resultRows.withoutAi(waitMs = aiWaitMs), ytPage?.continuation)
         }
     }
 
     /** Fetches the next page of a search only when the result list needs it. */
-    suspend fun searchContinuation(token: String, filter: SearchFilter): Result<SearchPage> = call("search:continuation") {
+    suspend fun searchContinuation(
+        token: String,
+        filter: SearchFilter,
+        anonymous: Boolean = true,
+        waitForAiCheck: Boolean = true,
+    ): Result<SearchPage> = call("search:continuation") {
+        val aiWaitMs = if (waitForAiCheck) null else 0L
         InnertubeParser.parseSearchPage(
-            Innertube.searchContinuation(token),
+            Innertube.searchContinuation(token, anonymous = anonymous),
             includeVideos = filter == SearchFilter.VIDEOS,
         ).let { page ->
-            SearchPage(page.rows.distinctBy { it.identityKey() }.withoutAi(), page.continuation)
+            SearchPage(page.rows.distinctBy { it.identityKey() }.withoutAi(waitMs = aiWaitMs), page.continuation)
         }
     }
 
@@ -437,8 +457,13 @@ object YtMusicRepository {
      * Compatibility helper for callers that need candidates but not a scrolling
      * result screen. Those callers need the first, most relevant page only.
      */
-    suspend fun search(query: String, filter: SearchFilter): Result<List<SearchResult>> =
-        searchPage(query, filter).map { it.rows }
+    suspend fun search(
+        query: String,
+        filter: SearchFilter,
+        anonymous: Boolean = true,
+        waitForAiCheck: Boolean = true,
+    ): Result<List<SearchResult>> =
+        searchPage(query, filter, anonymous = anonymous, waitForAiCheck = waitForAiCheck).map { it.rows }
 
     private suspend fun List<SearchResult>.withoutAi(waitMs: Long? = null): List<SearchResult> {
         val songOf = { row: SearchResult ->

@@ -73,6 +73,7 @@ object SpotifySyncManager {
      */
     fun syncLikedSongs(
         createDedicatedPlaylist: Boolean = true,
+        language: String? = null,
         onComplete: ((Result<Int>) -> Unit)? = null,
     ) {
         cancelSync()
@@ -119,7 +120,7 @@ object SpotifySyncManager {
                         launch {
                             semaphore.withPermit {
                                 if (!isActive) return@launch
-                                val videoId = searchWithRetry(track.title, track.artist, track.album)
+                                val videoId = searchWithRetry(track.title, track.artist, track.album, language)
                                 if (videoId != null) {
                                     matchedVideoIds.add(index to videoId)
                                     // Mark liked immediately in session
@@ -185,6 +186,7 @@ object SpotifySyncManager {
      */
     fun importPlaylists(
         playlists: List<SpotifyUserPlaylistSummary>,
+        language: String? = null,
         onComplete: ((Result<Int>) -> Unit)? = null,
     ) {
         cancelSync()
@@ -233,7 +235,7 @@ object SpotifySyncManager {
                             launch {
                                 semaphore.withPermit {
                                     if (!isActive) return@launch
-                                    val videoId = searchWithRetry(track.title, track.artist, track.album)
+                                    val videoId = searchWithRetry(track.title, track.artist, track.album, language)
                                     if (videoId != null) {
                                         matchedVideoIds.add(sIndex to videoId)
                                     }
@@ -296,56 +298,33 @@ object SpotifySyncManager {
         title: String,
         artist: String,
         album: String? = null,
+        language: String? = null,
         maxRetries: Int = 2,
-    ): String? {
-        val target = TrackMatcher.Target(
-            title = title,
-            artist = artist,
-            // Do not veto on duration — InnerTube counterparts can be music videos.
-            durationSec = null,
-            album = album,
-        )
-        val queries = TrackMatcher.spotifyQueries(target).ifEmpty {
-            listOf(listOf(title, artist).filter { it.isNotBlank() }.joinToString(" ").trim())
-                .filter { it.isNotEmpty() }
-        }
-        repeat(maxRetries + 1) { attempt ->
+    ): String? = SpotifyImporter.resolveByMetadata(
+        title = title,
+        artist = artist,
+        album = album,
+        language = language,
+    ) { query, filter ->
+        var found: List<Song> = emptyList()
+        for (attempt in 0..maxRetries) {
             if (attempt > 0) {
                 delay(400L * attempt)
             }
-            var hadResponse = false
-            for (query in queries) {
-                val page = runCatching {
-                    YtMusicRepository.searchPage(query, SearchFilter.SONGS).getOrNull()
-                }.getOrNull()
-                if (page != null) hadResponse = true
-                val candidates: List<Song> = page?.rows?.mapNotNull { row ->
+            val page = runCatching {
+                YtMusicRepository.searchPage(query, filter).getOrNull()
+            }.getOrNull()
+            if (page != null) {
+                found = page.rows.mapNotNull { row ->
                     when (row) {
                         is SearchResult.TopTrack -> row.song
                         is SearchResult.Track -> row.song
                         else -> null
                     }
-                }.orEmpty()
-                val hit = TrackMatcher.bestStrict(candidates, target)
-                if (hit != null) return hit.videoId
-            }
-            val videoQuery = queries.firstOrNull() ?: return null
-            val videoPage = runCatching {
-                YtMusicRepository.searchPage(videoQuery, SearchFilter.VIDEOS).getOrNull()
-            }.getOrNull()
-            if (videoPage != null) hadResponse = true
-            val videoCandidates: List<Song> = videoPage?.rows?.mapNotNull { row ->
-                when (row) {
-                    is SearchResult.TopTrack -> row.song
-                    is SearchResult.Track -> row.song
-                    else -> null
                 }
-            }.orEmpty()
-            val videoHit = TrackMatcher.bestStrict(videoCandidates, target)
-            if (videoHit != null) return videoHit.videoId
-            // Stop retrying when InnerTube answered cleanly and nothing passed strict matching.
-            if (hadResponse) return null
+                break
+            }
         }
-        return null
-    }
+        found
+    }?.videoId
 }

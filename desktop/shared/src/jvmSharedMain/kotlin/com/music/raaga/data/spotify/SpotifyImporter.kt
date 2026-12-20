@@ -6,21 +6,34 @@ import com.music.raaga.data.model.SearchFilter
 import com.music.raaga.data.model.SearchResult
 import com.music.raaga.data.model.Song
 import com.music.raaga.data.sources.TrackMatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
+import java.io.File
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /** Single track metadata extracted from a Spotify playlist. */
@@ -191,15 +204,20 @@ object SpotifyImporter {
      * and non-conflicting movie/album — optionally disambiguating by [language].
      * Never blindly falls back to the search engine's first row.
      */
-    internal suspend fun resolveByMetadata(
+    suspend fun resolveByMetadata(
         title: String,
         artist: String,
         album: String? = null,
         language: String? = null,
         search: suspend (query: String, filter: SearchFilter) -> List<Song> = { query, filter ->
-            YtMusicRepository.search(query, filter).getOrNull()
-                ?.filterIsInstance<SearchResult.Track>()
-                ?.map { it.song }
+            YtMusicRepository.search(query, filter, anonymous = true, waitForAiCheck = false).getOrNull()
+                ?.mapNotNull { row ->
+                    when (row) {
+                        is SearchResult.Track -> row.song
+                        is SearchResult.TopTrack -> row.song
+                        else -> null
+                    }
+                }
                 .orEmpty()
         },
     ): Song? {
@@ -232,18 +250,122 @@ object SpotifyImporter {
             val hit = pickStrict(candidates)
             if (hit != null) return hit
         }
-        val videoQuery = queries.firstOrNull() ?: return null
-        val videoCandidates = search(videoQuery, SearchFilter.VIDEOS)
-        val videoHit = pickStrict(videoCandidates)
-        if (videoHit != null) return videoHit
+        for (query in queries) {
+            val candidates = search(query, SearchFilter.SONGS)
+            val hit = pickStrict(candidates)
+            if (hit != null) return hit
+        }
+        val videoQueries = (listOfNotNull(queries.firstOrNull()) + TrackMatcher.queries(target).take(1)).distinct()
+        for (videoQuery in videoQueries) {
+            val videoCandidates = search(videoQuery, SearchFilter.VIDEOS)
+            val videoHit = pickStrict(videoCandidates)
+            if (videoHit != null) return videoHit
+        }
         return if (cleanLang != null) {
             for (query in baseQueries) {
                 val fallbackHit = TrackMatcher.bestStrict(search(query, SearchFilter.SONGS), target)
                 if (fallbackHit != null) return fallbackHit
             }
+            for (videoQuery in TrackMatcher.queries(target).take(1)) {
+                val videoFallback = TrackMatcher.bestStrict(search(videoQuery, SearchFilter.VIDEOS), target)
+                if (videoFallback != null) return videoFallback
+            }
             null
         } else {
             null
+        }
+    }
+
+    private val matchCache = ConcurrentHashMap<String, Song>()
+    private val cacheLoaded = AtomicBoolean(false)
+    @Volatile
+    private var cacheFile: File? = null
+    private val cacheWriteLock = Any()
+    private val cacheScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile
+    private var persistJob: Job? = null
+
+    fun initCache(file: File) {
+        cacheFile = file
+        if (!cacheLoaded.compareAndSet(false, true)) return
+        runCatching {
+            if (!file.exists()) return
+            val root = json.parseToJsonElement(file.readText()).jsonObject
+            for ((key, value) in root) {
+                val obj = value.jsonObject
+                val videoId = obj["videoId"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: continue
+                val title = obj["title"]?.jsonPrimitive?.contentOrNull ?: continue
+                val artist = obj["artist"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                matchCache[key] = Song(
+                    videoId = videoId,
+                    title = title,
+                    artist = artist,
+                    thumbnailUrl = obj["thumbnailUrl"]?.jsonPrimitive?.contentOrNull,
+                    durationText = obj["durationText"]?.jsonPrimitive?.contentOrNull,
+                    albumName = obj["albumName"]?.jsonPrimitive?.contentOrNull,
+                    isExplicit = obj["isExplicit"]?.jsonPrimitive?.booleanOrNull,
+                    isVideo = obj["isVideo"]?.jsonPrimitive?.booleanOrNull ?: false,
+                )
+            }
+        }
+    }
+
+    private fun cacheKey(
+        trackId: String?,
+        title: String,
+        artist: String,
+        album: String?,
+        cleanLang: String?,
+    ): String {
+        val base = trackId?.takeIf { it.isNotBlank() }
+            ?: "${title.trim().lowercase(Locale.ROOT)}|${artist.trim().lowercase(Locale.ROOT)}|${album.orEmpty().trim().lowercase(Locale.ROOT)}"
+        return "$base|${cleanLang.orEmpty()}"
+    }
+
+    fun cachedMatch(track: SpotifyTrack, language: String? = null): Song? {
+        val key = cacheKey(track.id, track.title, track.artist, track.album, normalizeLanguage(language))
+        val hit = matchCache[key] ?: return null
+        return hit.copy(
+            thumbnailUrl = hit.thumbnailUrl ?: track.imageUrl,
+            setVideoId = spotifyTrackUri(track.id),
+            localDateAddedSeconds = track.addedAtSeconds,
+        )
+    }
+
+    fun resolveRow(track: SpotifyTrack, language: String? = null): Song =
+        cachedMatch(track, language) ?: track.asPendingSong()
+
+    internal fun storeMatch(track: SpotifyTrack, song: Song, language: String? = null) {
+        if (song.videoId.isBlank() || song.videoId.startsWith("sp:") || song.videoId.startsWith("sp-miss:")) return
+        val key = cacheKey(track.id, track.title, track.artist, track.album, normalizeLanguage(language))
+        matchCache[key] = song
+        val target = cacheFile ?: return
+        persistJob?.cancel()
+        persistJob = cacheScope.launch {
+            delay(1_000L)
+            runCatching {
+                synchronized(cacheWriteLock) {
+                    target.parentFile?.mkdirs()
+                    val snapshot = buildJsonObject {
+                        for ((k, s) in matchCache) {
+                            put(
+                                k,
+                                buildJsonObject {
+                                    put("videoId", s.videoId)
+                                    put("title", s.title)
+                                    put("artist", s.artist)
+                                    s.thumbnailUrl?.let { put("thumbnailUrl", it) }
+                                    s.durationText?.let { put("durationText", it) }
+                                    s.albumName?.let { put("albumName", it) }
+                                    s.isExplicit?.let { put("isExplicit", it) }
+                                    if (s.isVideo) put("isVideo", true)
+                                },
+                            )
+                        }
+                    }
+                    target.writeText(snapshot.toString())
+                }
+            }
         }
     }
 
@@ -252,12 +374,16 @@ object SpotifyImporter {
      * exact title, version tags, artist, and non-conflicting movie/album.
      * Duration is intentionally not vetoed so music-video counterparts match.
      */
-    suspend fun matchTrack(track: SpotifyTrack): Song? =
-        resolveByMetadata(
+    suspend fun matchTrack(track: SpotifyTrack): Song? {
+        cachedMatch(track)?.let { return it }
+        val hit = resolveByMetadata(
             title = track.title,
             artist = track.artist,
             album = track.album,
         )
+        if (hit != null) storeMatch(track, hit)
+        return hit
+    }
 
     /** Tracks the embed page lists before it cuts off. */
     private const val EMBED_TRACK_LIMIT = 100

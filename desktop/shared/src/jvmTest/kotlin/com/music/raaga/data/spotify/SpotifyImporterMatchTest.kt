@@ -6,6 +6,7 @@ import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class SpotifyImporterMatchTest {
     private fun song(
@@ -73,5 +74,146 @@ class SpotifyImporterMatchTest {
             }
         }
         assertEquals("tel12345678", langHit?.videoId)
+
+        val thandaaneHit = SpotifyImporter.resolveByMetadata(
+            title = "Thandaane Thandaane",
+            artist = "M.L.R. Karthikeyan, Devi Sri Prasad",
+            album = "Vinaya Vidheya Rama",
+        ) { _, filter ->
+            if (filter == SearchFilter.SONGS) {
+                listOf(song("AniN-3_k144", "Thandaane Thandaane", "Mlr Kartikeyan", album = "Vinaya Vidheya Rama"))
+            } else {
+                emptyList()
+            }
+        }
+        assertEquals("AniN-3_k144", thandaaneHit?.videoId)
+
+        val vaaluHit = SpotifyImporter.resolveByMetadata(
+            title = "Vaalu Kanuladaanaa",
+            artist = "Unni Menon, A. M. Ratnam",
+            album = "Premikula Roju (Original Motion Picture Soundtrack)",
+        ) { _, filter ->
+            if (filter == SearchFilter.SONGS) {
+                listOf(
+                    song("mix12345678", "Vaalu Kanuladaanaa - Retro Mix", "Unni Menon", album = "Retro Mix"),
+                    song("E_Pvg2MFf3A", "Vaalu Kanuladaanaa", "Unni Menon", album = "Musical Years Of Tollywood"),
+                )
+            } else {
+                emptyList()
+            }
+        }
+        assertEquals("E_Pvg2MFf3A", vaaluHit?.videoId)
+
+        val unalbumedVideo = SpotifyImporter.resolveByMetadata(
+            title = "Vaalu Kanuladaanaa",
+            artist = "Unni Menon",
+            album = "Premikula Roju",
+        ) { query, filter ->
+            if (filter == SearchFilter.VIDEOS && "Premikula Roju" !in query) {
+                listOf(song("SkTzT9HgpBg", "Vaalu Kanuladaanaa", "Unnimenon", duration = "5:10", isVideo = true))
+            } else {
+                emptyList()
+            }
+        }
+        assertEquals("SkTzT9HgpBg", unalbumedVideo?.videoId)
+
+        val kateQueries = com.music.raaga.data.sources.TrackMatcher.spotifyQueries(
+            com.music.raaga.data.sources.TrackMatcher.Target(
+                title = "Running Up That Hill (A Deal With God) - 2018 Remaster",
+                artist = "Kate Bush",
+                album = "Hounds of Love (2018 Remaster)",
+            ),
+        )
+        assertEquals("running up that hill kate bush Hounds of Love", kateQueries.first())
+
+        val dimaak = SpotifyImporter.resolveByMetadata(
+            title = "Dimaak Kharaab - From \"Ismart Shankar\"",
+            artist = "Saketh Komanduri, Keerthana Sharma",
+            album = "Ismart Shankar",
+        ) { _, filter ->
+            if (filter == SearchFilter.SONGS) {
+                listOf(song("Sjtd4qzCQBc", "Dimaak Kharaab (feat. Nabha Natesh)", "Keerthana Sharma & Saketh", album = "Dimaak Kharaab (From \"Ismart Shankar\")"))
+            } else {
+                emptyList()
+            }
+        }
+        assertEquals("Sjtd4qzCQBc", dimaak?.videoId)
+
+        val eeMaya = SpotifyImporter.resolveByMetadata(
+            title = "Ee Maya Peremito",
+            artist = "Sid Sriram",
+            album = "Super Overs By Sid Sriram - Telugu",
+        ) { _, filter ->
+            if (filter == SearchFilter.SONGS) {
+                listOf(song("YJ116tTCWCY", "Ee Maya Peremito", "Sid Sriram", album = "Orey Bujjiga"))
+            } else {
+                emptyList()
+            }
+        }
+        assertEquals("YJ116tTCWCY", eeMaya?.videoId)
+
+        val mantramo = SpotifyImporter.resolveByMetadata(
+            title = "Ye Mantramo",
+            artist = "Bobo Shashi",
+            album = "Andala Rakshasi",
+        ) { _, filter ->
+            if (filter == SearchFilter.SONGS) {
+                listOf(song("jeRAribjMqU", "Ye Mantramo", "Radhan", album = "Andala Rakshasi"))
+            } else {
+                emptyList()
+            }
+        }
+        assertEquals("jeRAribjMqU", mantramo?.videoId)
+
+        val ayudha = SpotifyImporter.resolveByMetadata(
+            title = "Ayudha Pooja [TELUGU]",
+            artist = "Kala Bhairava",
+            album = "Devara Part 1",
+        ) { _, filter ->
+            if (filter == SearchFilter.SONGS) {
+                listOf(song("7czpp7TDJWg", "Ayudha Pooja", "Kaala Bhairava", album = "Devara Part 1 - Telugu"))
+            } else {
+                emptyList()
+            }
+        }
+        assertEquals("7czpp7TDJWg", ayudha?.videoId)
+
+        val spTrack = SpotifyTrack(
+            id = "cache-test-id-desktop",
+            title = "Ayudha Pooja [TELUGU]",
+            artist = "Kala Bhairava",
+            album = "Devara Part 1",
+            durationMs = 175_000,
+            imageUrl = null,
+        )
+        assertTrue(SpotifyImporter.resolveRow(spTrack).videoId.startsWith("sp:"))
+        SpotifyImporter.storeMatch(spTrack, song("7czpp7TDJWg", "Ayudha Pooja", "Kaala Bhairava"))
+        assertEquals("7czpp7TDJWg", SpotifyImporter.resolveRow(spTrack).videoId)
+
+        val notionSingle = SpotifyImporter.resolveByMetadata(
+            title = "Notion",
+            artist = "The Rare Occasions",
+            album = "Futureproof",
+        ) { _, filter ->
+            if (filter == SearchFilter.SONGS) {
+                listOf(song("3vEiqil5d3Q", "Notion", "The Rare Occasions", album = "Notion"))
+            } else {
+                emptyList()
+            }
+        }
+        assertEquals("3vEiqil5d3Q", notionSingle?.videoId)
+
+        val nenu = SpotifyImporter.resolveByMetadata(
+            title = "Nenu Nuvvantu",
+            artist = "Naresh Iyer, Nadeesh, U.V.Jackey",
+            album = "Enchanting Genelia D'Souza",
+        ) { _, filter ->
+            if (filter == SearchFilter.SONGS) {
+                listOf(song("ANrTbPl6-Ew", "Nenu Nuvvantu", "Naresh Iyer, Nadeesh & U.V.Jackey", album = "Orange"))
+            } else {
+                emptyList()
+            }
+        }
+        assertEquals("ANrTbPl6-Ew", nenu?.videoId)
     }
 }

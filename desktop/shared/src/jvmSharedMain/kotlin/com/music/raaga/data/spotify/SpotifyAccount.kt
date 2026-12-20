@@ -78,10 +78,18 @@ suspend fun matchSpotifyRows(
     parallelism: Int,
     order: () -> List<Int>,
     active: () -> Boolean = { true },
+    alreadyMatched: (Int) -> Boolean = { false },
     onMatch: (SpotifyTrack, Song) -> Boolean,
 ) = coroutineScope {
     val claimed = BooleanArray(tracks.size)
     var claimedCount = 0
+    for (i in tracks.indices) {
+        if (alreadyMatched(i)) {
+            claimed[i] = true
+            claimedCount++
+        }
+    }
+    if (claimedCount == tracks.size) return@coroutineScope
     val lock = Mutex()
     var current: List<Int>? = null
     var cursor = 0
