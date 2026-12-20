@@ -176,9 +176,39 @@ export async function upgradeActiveDeckToStream(
     // Cleanly stop Shaka from managing deck.audio
     await deck.engine.detachForExternalStream();
 
+    // Recover seamlessly back to YouTube if the external lossless stream errors before playback starts.
+    const onUpgradeError = () => {
+      if (deck.audio.src !== streamUrl) return;
+      const np = usePlayer.getState().nowPlaying;
+      if (!np || np.videoId !== trackVideoId) return;
+      trackLog.w('Upgraded stream failed to load; falling back to YouTube stream', trackVideoId);
+      void import('@/data/addon/addonStore').then((m) => m.useAddonStore.getState().clearUpgrade());
+      void deck.engine.load(trackVideoId, { startSec: playheadSec, autoplay: !deck.audio.paused }).catch(() => {});
+    };
+    deck.audio.addEventListener('error', onUpgradeError, { once: true });
+    deck.audio.addEventListener(
+      'canplay',
+      () => deck.audio.removeEventListener('error', onUpgradeError),
+      { once: true },
+    );
+
+    if (playheadSec > 0.25) {
+      const seekAfterMetadata = () => {
+        if (deck.audio.src !== streamUrl) return;
+        try {
+          deck.audio.currentTime = playheadSec;
+        } catch {
+          // Ignore seek errors on unseekable streams
+        }
+      };
+      deck.audio.addEventListener('loadedmetadata', seekAfterMetadata, { once: true });
+    }
+
     // Set new stream source
     deck.audio.src = streamUrl;
-    deck.audio.currentTime = playheadSec;
+    if (playheadSec > 0.25 && deck.audio.readyState >= 1) {
+      deck.audio.currentTime = playheadSec;
+    }
     if (wasPlaying) {
       await deck.audio.play().catch((e: unknown) => {
         trackLog.w(`Audio play failed on upgraded stream: ${String(e)}`, trackVideoId);

@@ -68,6 +68,10 @@ export function youtubeRules(initiatorDomains: string[]): Rule[] {
     rule(7, '||googlevideo.com/*c=VISIONOS', [remove('Origin'), remove('Referer')], XHR_AND_MEDIA, 2),
     // Listen Together (Party server on Render): ensure CORS headers are granted for the page
     rule(8, '||onrender.com/', null, XHR_AND_MEDIA, 1),
+    // Built-in lossless CDN streams (Tidal / Qobuz): <audio crossOrigin="anonymous"> requires CORS headers for Web Audio.
+    rule(9, '||tidal.com/', [remove('Origin'), remove('Referer')], XHR_AND_MEDIA, 1),
+    rule(10, '||qobuz.com/', [remove('Origin'), remove('Referer')], XHR_AND_MEDIA, 1),
+    rule(11, '*qobuz*.akamaized.net/', [remove('Origin'), remove('Referer')], XHR_AND_MEDIA, 1),
   ];
 }
 
@@ -169,5 +173,28 @@ export async function installDiscordFetchRule(): Promise<void> {
         action: { type: 'modifyHeaders', requestHeaders: impersonate('https://discord.com').slice(0, 2) },
       },
     ],
+  });
+}
+
+/**
+ * Built-in Tidal, Qobuz and api.zarz.moe broker calls: extension background fetches
+ * carry the expected native client User-Agent and omit extension Origin headers.
+ */
+const LOSSLESS_RULE_IDS = [500, 501, 502, 503];
+const LOSSLESS_USER_AGENT = 'Mornye/5.4.0';
+
+export async function installLosslessFetchRule(): Promise<void> {
+  const hosts = ['api.zarz.moe', 'auth.tidal.com', 'tidal.com', 'www.qobuz.com'];
+  await browser.declarativeNetRequest.updateSessionRules({
+    removeRuleIds: LOSSLESS_RULE_IDS,
+    addRules: hosts.map((host, i) => ({
+      id: LOSSLESS_RULE_IDS[i]!,
+      priority: 1,
+      condition: { urlFilter: `||${host}/`, tabIds: [-1], resourceTypes: ['xmlhttprequest'] },
+      action: {
+        type: 'modifyHeaders',
+        requestHeaders: [set('User-Agent', LOSSLESS_USER_AGENT), remove('Origin')],
+      },
+    })),
   });
 }

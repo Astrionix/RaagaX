@@ -19,7 +19,7 @@ export const EVENTS_PORT = 'raaga-events';
 export const CONNECT_PORT = 'raaga-connect';
 
 /** What the installed extension can do; `ping` reports it. */
-export type Capability = 'yt' | 'yt.auth' | 'yt.stats' | 'addon' | 'lyrics' | 'spotify' | 'discord' | 'connect';
+export type Capability = 'yt' | 'yt.auth' | 'yt.stats' | 'addon' | 'lyrics' | 'spotify' | 'discord' | 'connect' | 'lossless';
 
 export type ConnectPortClientMessage =
   | { t: 'open'; url: string }
@@ -205,6 +205,8 @@ export interface BridgeMethods {
   'yt.selectChannel': { params: { channelId: string }; result: YtAuthState };
   'yt.setConnected': { params: { connected: boolean }; result: YtAuthState };
   'addon.fetch': { params: HttpRequest; result: HttpResponse };
+  /** Signed broker & catalog lookups for built-in lossless providers (Tidal, Qobuz). */
+  'lossless.fetch': { params: HttpRequest; result: HttpResponse };
   /** A lyric provider the page can't reach itself; refused with `permission` until its host is granted. */
   'lyrics.fetch': { params: HttpRequest; result: HttpResponse };
   /** Which of these lyric origins the user has granted. */

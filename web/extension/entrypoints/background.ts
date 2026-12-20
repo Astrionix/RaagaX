@@ -12,10 +12,12 @@ import {
   type Capability,
   type ConnectPortClientMessage,
   type ConnectPortServerMessage,
+  type HttpRequest,
+  type HttpResponse,
 } from '@raaga/shared/bridge';
 import * as discord from '../lib/discord';
 import { grantedOrigins, lyricsFetch, requestOrigins } from '../lib/lyricsFetch';
-import { installRules } from '../lib/rules';
+import { installLosslessFetchRule, installRules } from '../lib/rules';
 import { authState, invalidateAccounts, isSessionCookie, selectChannel, setConnected } from '../lib/ytAuth';
 import * as spotify from '../lib/spotify';
 import { ytFetch } from '../lib/ytFetch';
@@ -34,6 +36,7 @@ const CAPABILITIES: Capability[] = [
   'addon',
   'lyrics',
   'spotify',
+  'lossless',
   ...(discord.AVAILABLE ? (['discord'] as const) : []),
   ...(import.meta.env.FIREFOX ? [] : (['connect'] as const)),
 ];
@@ -80,6 +83,46 @@ function failure(id: string, error: unknown): BridgeResponse {
   return errorResponse(id, code, error instanceof Error ? error.message : String(error));
 }
 
+async function proxyHttpFetch(
+  request: HttpRequest,
+  timeoutMs: number,
+  validate: (parsed: URL) => string | null,
+): Promise<HttpResponse> {
+  const parsed = new URL(request.url);
+  const rejection = validate(parsed);
+  if (rejection) {
+    throw Object.assign(new Error(rejection), { code: 'forbidden' });
+  }
+  const reqBody =
+    request.body === undefined
+      ? undefined
+      : request.bodyEncoding === 'base64'
+        ? fromBase64(request.body)
+        : request.body;
+  const res = await fetch(parsed.toString(), {
+    method: request.method ?? 'GET',
+    headers: request.headers ?? {},
+    ...(reqBody !== undefined && { body: reqBody }),
+    credentials: 'omit',
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const respHeaders: Record<string, string> = {};
+  res.headers.forEach((v, k) => {
+    respHeaders[k] = v;
+  });
+  const type = res.headers.get('content-type') ?? '';
+  const textual = /json|text|javascript|xml|html|svg/.test(type) || !type;
+  return {
+    status: res.status,
+    headers: respHeaders,
+    body: textual ? await res.text() : toBase64(new Uint8Array(await res.arrayBuffer())),
+    bodyEncoding: textual ? 'text' : 'base64',
+    url: res.url,
+  };
+}
+
+const LOSSLESS_ALLOWED_HOSTS = new Set(['api.zarz.moe', 'auth.tidal.com', 'tidal.com', 'www.qobuz.com']);
+
 async function handle(request: BridgeRequest): Promise<BridgeResponse> {
   if (request.protocol !== BRIDGE_PROTOCOL) {
     return errorResponse(
@@ -123,33 +166,31 @@ async function handle(request: BridgeRequest): Promise<BridgeResponse> {
       case 'lyrics.requestPermissions':
         await requestOrigins((request as BridgeRequest<'lyrics.requestPermissions'>).params.origins ?? []);
         return okResponse<'lyrics.requestPermissions'>(request.id, {});
-      case 'addon.fetch': {
-        const { url, method = 'GET', headers = {}, body, bodyEncoding } = (request as BridgeRequest<'addon.fetch'>).params;
-        const parsed = new URL(url);
-        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-          throw Object.assign(new Error(`addon.fetch doesn't serve ${parsed.protocol}`), { code: 'forbidden' });
-        }
-        const reqBody = body === undefined ? undefined : bodyEncoding === 'base64' ? fromBase64(body) : body;
-        const res = await fetch(parsed.toString(), {
-          method,
-          headers,
-          ...(reqBody !== undefined && { body: reqBody }),
-          credentials: 'omit',
-          signal: AbortSignal.timeout(20_000),
-        });
-        const respHeaders: Record<string, string> = {};
-        res.headers.forEach((v, k) => {
-          respHeaders[k] = v;
-        });
-        const type = res.headers.get('content-type') ?? '';
-        const textual = /json|text|javascript|xml|html|svg/.test(type) || !type;
-        return okResponse<'addon.fetch'>(request.id, {
-          status: res.status,
-          headers: respHeaders,
-          body: textual ? await res.text() : toBase64(new Uint8Array(await res.arrayBuffer())),
-          bodyEncoding: textual ? 'text' : 'base64',
-          url: res.url,
-        });
+      case 'addon.fetch':
+        return okResponse<'addon.fetch'>(
+          request.id,
+          await proxyHttpFetch(
+            (request as BridgeRequest<'addon.fetch'>).params,
+            20_000,
+            (parsed) =>
+              parsed.protocol === 'http:' || parsed.protocol === 'https:'
+                ? null
+                : `addon.fetch doesn't serve ${parsed.protocol}`,
+          ),
+        );
+      case 'lossless.fetch': {
+        await installLosslessFetchRule();
+        return okResponse<'lossless.fetch'>(
+          request.id,
+          await proxyHttpFetch(
+            (request as BridgeRequest<'lossless.fetch'>).params,
+            30_000,
+            (parsed) =>
+              parsed.protocol === 'https:' && LOSSLESS_ALLOWED_HOSTS.has(parsed.hostname)
+                ? null
+                : `lossless.fetch doesn't serve ${parsed.origin}`,
+          ),
+        );
       }
       case 'spotify.authState': {
         if ((request as BridgeRequest<'spotify.authState'>).params.refresh) spotify.invalidateSession();
@@ -427,8 +468,10 @@ function onCookieChanged({ cookie }: Browser.cookies.CookieChangeInfo): void {
 export default defineBackground(() => {
   // Dynamic rules persist, but are rewritten on every install and startup so
   // an update that changes them never leaves stale ones behind.
-  const refreshRules = () =>
+  const refreshRules = () => {
     installRules(__SITE_ORIGINS__).catch((error: unknown) => console.error('Raaga: installing rules failed', error));
+    installLosslessFetchRule().catch((error: unknown) => console.error('Raaga: installing lossless rules failed', error));
+  };
   browser.runtime.onInstalled.addListener(refreshRules);
   browser.runtime.onStartup.addListener(refreshRules);
 

@@ -27,7 +27,7 @@ export default defineConfig({
   }),
   manifest: ({ browser }) => ({
     name: 'Raaga',
-    description: 'Connects the Raaga web player to YouTube Music, Spotify, Discord and local devices.',
+    description: 'Connects the Raaga web player to YouTube Music, Spotify, Tidal/Qobuz lossless, Discord and local devices.',
     homepage_url: SITE_ORIGINS[0],
     // `cookies` reads the YouTube session for signed-in requests (phase 5);
     // the cookies themselves never leave the extension (lib/ytAuth.ts).
@@ -48,6 +48,10 @@ export default defineConfig({
       'https://api-partner.spotify.com/*',
       'https://clienttoken.spotify.com/*',
       'https://open.spotifycdn.com/*',
+      'https://api.zarz.moe/*',
+      'https://auth.tidal.com/*',
+      'https://tidal.com/*',
+      'https://www.qobuz.com/*',
       ...matchPatternsFor(SITE_ORIGINS),
       ...(!STORE_BUILD ? ['http://*/*', 'https://*/*'] : []),
     ],

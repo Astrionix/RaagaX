@@ -1,4 +1,4 @@
-import { ChevronRight, Smartphone } from 'lucide-react';
+import { AudioLines, ChevronRight, Smartphone } from 'lucide-react';
 import { useState, type ComponentType } from 'react';
 import { FaChrome, FaFirefoxBrowser } from 'react-icons/fa';
 import { SiDiscord, SiSpotify, SiYoutubemusic } from 'react-icons/si';
@@ -85,6 +85,7 @@ interface Integration {
 const INTEGRATIONS: Integration[] = [
   { name: 'YouTube Music', Icon: SiYoutubemusic, color: '#ff0033', capability: 'yt', ready: 'Playback ready · not signed in' },
   { name: 'Spotify', Icon: SiSpotify, color: '#1ed760', capability: 'spotify', ready: 'Not connected' },
+  { name: 'Lossless (Tidal & Qobuz)', Icon: AudioLines, color: '#0ea5e9', capability: 'lossless', ready: 'Tidal & Qobuz FLAC ready' },
   { name: 'Discord', Icon: SiDiscord, color: '#5865f2', capability: 'discord', ready: 'Off' },
   { name: 'Connect to Phone (LAN)', Icon: Smartphone, color: '#10b981', capability: 'connect', ready: 'HTTPS tunnel ready' },
 ];

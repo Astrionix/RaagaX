@@ -125,4 +125,29 @@ describe('ExtensionPage', () => {
     expect(view.text()).toContain('Chromium / Desktop only');
     await view.unmount();
   });
+
+  it('shows Lossless (Tidal & Qobuz) ready status when lossless capability is present in v0.4.8', async () => {
+    vi.spyOn(useExtensionMod, 'useExtension').mockReturnValue({
+      state: 'present',
+      extension: {
+        bridge: { transport: 'external', call: vi.fn(), subscribe: vi.fn(() => () => {}) },
+        info: {
+          version: '0.4.8',
+          protocol: 1,
+          browser: 'chromium',
+          capabilities: ['yt', 'yt.auth', 'yt.stats', 'addon', 'lyrics', 'spotify', 'lossless', 'discord', 'connect'],
+        },
+      },
+    });
+    vi.spyOn(useExtensionUpdateMod, 'useExtensionUpdate').mockReturnValue({
+      state: 'current',
+      latest: { ...PUBLISHED_047, version: '0.4.8' },
+    });
+
+    const view = await renderPage();
+    const out = view.text();
+    expect(out).toContain('Lossless (Tidal & Qobuz)');
+    expect(out).toContain('Tidal & Qobuz FLAC ready');
+    await view.unmount();
+  });
 });

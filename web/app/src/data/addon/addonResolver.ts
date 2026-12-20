@@ -1,5 +1,6 @@
 import type { Track } from '@/data/music/types';
 import { queries, ranked, type MatchCandidate, type MatchTarget } from '@/data/match/trackMatcher';
+import { useLosslessStore, VerificationRequired } from '@/data/lossless/losslessStore';
 import { getAudio, usePlayer } from '@/state/player';
 import { trackLog } from '@/playback/trackLog';
 import { AddonClient, toPlayableStreamUrl } from './addonClient';
@@ -15,15 +16,61 @@ export interface AddonUpgradeResult {
 }
 
 /**
- * Searches all enabled Addons for a Lossless / High-quality recording matching [target].
+ * Searches active built-in lossless sources (Tidal, Qobuz) and enabled Addons
+ * for a Lossless / High-quality recording matching [target].
  * Uses TrackMatcher to guarantee bit-exact title, artist, and duration agreement.
  */
 export async function findAddonUpgrade(target: MatchTarget): Promise<AddonUpgradeResult | null> {
+  const activeLossless = useLosslessStore.getState().getActiveProviders();
   const enabled = useAddonStore.getState().getEnabledAddons();
-  if (!enabled.length) return null;
+  if (!activeLossless.length && !enabled.length) return null;
 
   const searchQueries = queries(target);
   if (!searchQueries.length) return null;
+
+  for (const provider of activeLossless) {
+    try {
+      for (const query of searchQueries.slice(0, 3)) {
+        const results = await provider.search(query, 15);
+        if (!results.length) continue;
+
+        const candidates: Array<MatchCandidate & { id: string }> = results.map((r) => ({
+          id: r.id,
+          title: r.title,
+          artist: r.artist || '',
+          durationSec: r.durationSec ?? null,
+          album: r.album ?? null,
+          explicit: r.explicit,
+        }));
+
+        const rankedMatches = ranked(candidates, target);
+        for (const matched of rankedMatches.slice(0, 3)) {
+          const stream = await provider.stream(matched.id);
+          if (!stream?.url) continue;
+          const isHiRes = (stream.format.bitDepth ?? 0) > 16 || (stream.format.sampleRateHz ?? 0) > 48000;
+          return {
+            streamUrl: toPlayableStreamUrl(stream.url),
+            addonId: provider.id,
+            addonName: provider.label,
+            quality: isHiRes ? 'HI_RES' : 'LOSSLESS',
+            format: {
+              codec: stream.format.codec || 'flac',
+              sampleRateHz: stream.format.sampleRateHz ?? undefined,
+              bitDepth: stream.format.bitDepth ?? undefined,
+              quality: isHiRes ? 'HI_RES' : 'LOSSLESS',
+            },
+          };
+        }
+      }
+    } catch (err) {
+      if (err instanceof VerificationRequired) {
+        useLosslessStore.getState().handleVerificationRequired(provider.id);
+        trackLog.w(`${provider.label}: verification expired; re-verify in Settings`);
+      } else {
+        trackLog.w(`Lossless [${provider.label}] search failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  }
 
   for (const addon of enabled) {
     try {
@@ -92,8 +139,9 @@ export async function attemptAddonUpgrade(track: Track): Promise<void> {
   const token = ++activeUpgradeToken;
   useAddonStore.getState().clearUpgrade();
 
+  const activeLossless = useLosslessStore.getState().getActiveProviders();
   const enabled = useAddonStore.getState().getEnabledAddons();
-  if (!enabled.length) return;
+  if (!activeLossless.length && !enabled.length) return;
 
   const artistName = track.artists?.map((a) => a.name).join(', ') || '';
   const audio = getAudio();
@@ -131,10 +179,14 @@ export async function attemptAddonUpgrade(track: Track): Promise<void> {
       upgrade.quality === 'HI_RES' ||
       upgrade.format?.codec?.toLowerCase() === 'flac';
 
-    const bitrate = upgrade.format?.bitrateKbps || (isFlac ? 1411 : 320);
+    const isHiRes =
+      upgrade.quality === 'HI_RES' ||
+      (upgrade.format?.bitDepth ?? 0) > 16 ||
+      (upgrade.format?.sampleRateHz ?? 0) > 48000;
+    const bitrate = upgrade.format?.bitrateKbps ?? (isHiRes ? null : isFlac ? 1411 : 320);
     const sampleRate = upgrade.format?.sampleRateHz || 44100;
     const bitDepth = upgrade.format?.bitDepth || (isFlac ? 16 : undefined);
-    const streamInfo = `${isFlac ? 'FLAC' : 'AUDIO'} · ${bitrate} kbps · ${upgrade.quality}`;
+    const streamInfo = bitrate ? `${isFlac ? 'FLAC' : 'AUDIO'} · ${bitrate} kbps · ${upgrade.quality}` : `${isFlac ? 'FLAC' : 'AUDIO'} · ${upgrade.quality}`;
 
     const currentNp = usePlayer.getState().nowPlaying;
     if (currentNp && currentNp.videoId === track.videoId) {
@@ -148,7 +200,7 @@ export async function attemptAddonUpgrade(track: Track): Promise<void> {
             bitrateKbps: bitrate,
             sampleRateHz: sampleRate,
             channels: 2,
-            client: `Addon: ${upgrade.addonName}`,
+            client: upgrade.addonId === 'tidal' || upgrade.addonId === 'qobuz' ? upgrade.addonName : `Addon: ${upgrade.addonName}`,
             mode: 'direct',
             bitDepth,
           },

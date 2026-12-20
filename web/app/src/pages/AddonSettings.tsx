@@ -1,12 +1,75 @@
-import { AlertCircle, CheckCircle2, Globe, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { AlertCircle, AudioLines, CheckCircle2, Disc3, ExternalLink, Globe, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { useState } from 'react';
+import { SiTidal } from 'react-icons/si';
+import { PrefetchLink } from '@/components/PrefetchLink';
 import { AddonClient, maskUrl } from '@/data/addon/addonClient';
 import { useAddonStore } from '@/data/addon/addonStore';
 import type { AddonSourceConfig, AddonTier } from '@/data/addon/types';
+import type { LosslessProviderId } from '@/data/lossless/losslessProviders';
+import { useLosslessStore, type ProviderUiState } from '@/data/lossless/losslessStore';
+import { useExtension } from '@/extension/useExtension';
 import { Select } from '@/components/Select';
 import { settingsUi } from './settingsStyles';
 
+function formatValidUntil(expiresAtMs: number | null): string | null {
+  if (!expiresAtMs || !Number.isFinite(expiresAtMs)) return null;
+  const remainingMin = Math.round((expiresAtMs - Date.now()) / 60_000);
+  if (remainingMin <= 0) return null;
+  if (remainingMin < 60) return `Valid for ${remainingMin}m`;
+  const hh = String(Math.floor(remainingMin / 60));
+  const mm = String(remainingMin % 60).padStart(2, '0');
+  return `Valid for ${hh}h ${mm}m`;
+}
+
+function openBlankVerifyPopup(label: string): Window | null {
+  const popup = window.open('about:blank', 'raaga-lossless-verify', 'width=520,height=760');
+  if (!popup) return null;
+  try {
+    popup.document.write(
+      `<!doctype html><title>Verify ${label} · Raaga</title><body style="margin:0;min-height:100vh;display:grid;place-items:center;background:#111;color:#f5f5f7;font:15px system-ui,sans-serif;text-align:center;padding:24px"><div><p style="font-weight:600;margin:0 0 8px">Preparing ${label} verification…</p><p style="color:#a1a1aa;margin:0;font-size:13px">Loading check from api.zarz.moe</p></div></body>`,
+    );
+    popup.document.close();
+  } catch {
+    // Ignore document write errors
+  }
+  return popup;
+}
+
+function providerStatusText(extState: 'checking' | 'missing' | 'outdated' | 'ready', state: ProviderUiState): string {
+  if (extState === 'checking') return 'Checking extension…';
+  if (extState === 'missing') return 'Needs the Raaga extension';
+  if (extState === 'outdated') return 'Update Raaga extension to v0.4.8+';
+  if (state.verifying) return 'Waiting for verification check…';
+  if (state.error) return state.error;
+  if (state.enabled && state.verified) {
+    const valid = formatValidUntil(state.expiresAtMs);
+    return valid ? `Verified · Lossless FLAC · ${valid}` : 'Verified · Lossless FLAC';
+  }
+  if (state.expired) return 'Verification expired · turn on again';
+  return 'Up to 24-bit / 192 kHz · verifies when turned on';
+}
+
+const BUILT_IN_META: ReadonlyArray<{ id: LosslessProviderId; label: string; color: string; Icon: typeof SiTidal | typeof Disc3 }> = [
+  { id: 'tidal', label: 'Tidal', color: '#000000', Icon: SiTidal },
+  { id: 'qobuz', label: 'Qobuz', color: '#1d4ed8', Icon: Disc3 },
+];
+
 export function AddonSettings() {
+  const extension = useExtension();
+  const extState: 'checking' | 'missing' | 'outdated' | 'ready' =
+    extension.state === 'checking'
+      ? 'checking'
+      : extension.state === 'missing'
+        ? 'missing'
+        : extension.extension.info.capabilities.includes('lossless')
+          ? 'ready'
+          : 'outdated';
+
+  const losslessProviders = useLosslessStore((s) => s.providers);
+  const disableLossless = useLosslessStore((s) => s.disableProvider);
+  const verifyLossless = useLosslessStore((s) => s.verifyProvider);
+  const renewLossless = useLosslessStore((s) => s.renewProvider);
+
   const addons = useAddonStore((s) => s.addons);
   const addAddon = useAddonStore((s) => s.addAddon);
   const removeAddon = useAddonStore((s) => s.removeAddon);
@@ -73,6 +136,92 @@ export function AddonSettings() {
 
   return (
     <div className="space-y-4">
+      {/* Built-in Tidal & Qobuz Lossless Sources */}
+      <div className="space-y-1.5">
+        <div className={settingsUi.group}>
+          {BUILT_IN_META.map(({ id, label, color, Icon }) => {
+            const pState = losslessProviders[id];
+            const checked = pState.enabled && pState.verified;
+            const canToggle = extState === 'ready' && !pState.verifying;
+            const statusText = providerStatusText(extState, pState);
+            const showRenew = checked && extState === 'ready' && pState.expiresAtMs !== null;
+
+            return (
+              <div key={id} className={settingsUi.integration}>
+                <span className={settingsUi.integrationIcon} style={{ backgroundColor: color }}>
+                  <Icon size={14} />
+                </span>
+                <div className={settingsUi.rowText}>
+                  <div className="flex items-center gap-2">
+                    <span className={settingsUi.integrationName}>{label}</span>
+                    {checked && (
+                      <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-mono font-semibold text-emerald-400">
+                        <AudioLines className="size-2.5" />
+                        LOSSLESS
+                      </span>
+                    )}
+                  </div>
+                  <span
+                    className={`${settingsUi.rowDetail} ${pState.error || pState.expired ? 'text-amber-300' : ''}`}
+                  >
+                    {statusText}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  {(extState === 'missing' || extState === 'outdated') && (
+                    <PrefetchLink to="/extension" className={`${settingsUi.inlineButton} ${settingsUi.inlineLink}`}>
+                      {extState === 'outdated' ? 'Update' : 'Get Extension'}
+                    </PrefetchLink>
+                  )}
+                  {pState.blockedUrl && extState === 'ready' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const popup = openBlankVerifyPopup(label);
+                        void verifyLossless(id, popup);
+                      }}
+                      className={`${settingsUi.inlineButton} inline-flex items-center gap-1`}
+                    >
+                      <ExternalLink className="size-3" />
+                      Open check
+                    </button>
+                  )}
+                  {showRenew && (
+                    <button
+                      type="button"
+                      disabled={pState.renewing}
+                      onClick={() => void renewLossless(id)}
+                      className={settingsUi.inlineButton}
+                      title="Renew verification session"
+                    >
+                      {pState.renewing ? 'Renewing…' : 'Renew'}
+                    </button>
+                  )}
+                  <input
+                    type="checkbox"
+                    className={settingsUi.switch}
+                    checked={checked || pState.verifying}
+                    disabled={!canToggle && !checked}
+                    aria-label={`${checked ? 'Disable' : 'Enable'} ${label} lossless`}
+                    onChange={(e) => {
+                      if (!e.target.checked) {
+                        disableLossless(id);
+                        return;
+                      }
+                      if (extState !== 'ready') return;
+                      const popup = openBlankVerifyPopup(label);
+                      void verifyLossless(id, popup);
+                    }}
+                  />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+        <p className={settingsUi.footer}>
+          Upgrades matching tracks automatically to bit-perfect FLAC (Tidal, then Qobuz) via api.zarz.moe using a one-time browser check.
+        </p>
+      </div>
 
       {/* Add New Add-on Form */}
       <form onSubmit={handleAdd} className={`${settingsUi.group} p-4 space-y-3`}>
