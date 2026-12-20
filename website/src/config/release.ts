@@ -116,10 +116,10 @@ export const RAAGAX_CONFIG: ReleaseConfig = {
     windows: {
       setupExe: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.5/Raaga-2.1.5-windows-setup.exe",
       portableZip: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.5/Raaga-2.1.5-windows-setup.exe",
-      size: "~303 MB",
+      size: "~304 MB",
     },
     macOS: {
-      arm64Dmg: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.5/Raaga-2.1.5-macos-arm64.dmg",
+      arm64Dmg: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.5/Raaga-2.1.5-macos-x64.dmg",
       x64Dmg: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.5/Raaga-2.1.5-macos-x64.dmg",
       size: "~321 MB",
     },
@@ -127,7 +127,7 @@ export const RAAGAX_CONFIG: ReleaseConfig = {
       appImage: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.5/Raaga-2.1.5-linux-x86_64.AppImage",
       deb: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.5/Raaga-2.1.5-linux-amd64.deb",
       rpm: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.5/Raaga-2.1.5-linux-amd64.deb",
-      size: "~291 MB",
+      size: "~308 MB",
     },
   },
   stats: {

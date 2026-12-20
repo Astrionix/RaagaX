@@ -21,7 +21,7 @@ export const config = {
   desktopDownloads: {
     version: 'v2.1.5',
     windowsSetup: 'https://github.com/Astrionix/RaagaX/releases/download/v2.1.5/Raaga-2.1.5-windows-setup.exe',
-    macArm64: 'https://github.com/Astrionix/RaagaX/releases/download/v2.1.5/Raaga-2.1.5-macos-arm64.dmg',
+    macArm64: 'https://github.com/Astrionix/RaagaX/releases/download/v2.1.5/Raaga-2.1.5-macos-x64.dmg',
     macX64: 'https://github.com/Astrionix/RaagaX/releases/download/v2.1.5/Raaga-2.1.5-macos-x64.dmg',
     linuxAppImage: 'https://github.com/Astrionix/RaagaX/releases/download/v2.1.5/Raaga-2.1.5-linux-x86_64.AppImage',
     linuxDeb: 'https://github.com/Astrionix/RaagaX/releases/download/v2.1.5/Raaga-2.1.5-linux-amd64.deb',
