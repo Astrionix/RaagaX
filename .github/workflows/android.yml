@@ -51,6 +51,7 @@ jobs:
       run: |
         sed -i '/org.gradle.java.home/d' gradle.properties
         sed -i 's/-Xmx4096m/-Xmx6144m -XX:+UseG1GC/g' gradle.properties
+        echo "kotlin.daemon.jvmargs=-Xmx2048m" >> gradle.properties
         echo "sdk.dir=$ANDROID_HOME" > local.properties
         if [ -n "${{ secrets.LASTFM_API_KEY }}" ]; then
           echo "LASTFM_API_KEY=${{ secrets.LASTFM_API_KEY }}" >> local.properties
@@ -83,7 +84,11 @@ jobs:
       env:
         KEYSTORE_DATA: ${{ secrets.KEYSTORE_BASE64 }}
       run: |
-        ./gradlew assembleProdRelease assembleDevDebug --stacktrace --no-daemon
+        ./gradlew :app:assembleProdRelease --max-workers=2 --stacktrace --no-daemon
+        ./gradlew :app:assembleDevDebug --max-workers=2 --stacktrace --no-daemon
+        if [ "${{ github.ref_type }}" != "tag" ] || grep -q "versionName = \"${GITHUB_REF_NAME#v}\"" tv/build.gradle.kts; then
+          ./gradlew :tv:assembleProdRelease --max-workers=2 --stacktrace --no-daemon
+        fi
 
     - name: Ensure all APKs are named Raaga
       run: |
