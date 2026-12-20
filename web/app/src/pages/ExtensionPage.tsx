@@ -37,14 +37,14 @@ function downloadsFor(published: PublishedExtension | null): Download[] {
       href: published ? downloadUrl(published.files.chrome) : config.extensionChromeUrl,
       Icon: FaChrome,
       steps: [
-        'Extract the zip file to a folder.',
+        'Extract the zip file (all files are kept inside a single folder).',
         'Open chrome://extensions and turn on Developer mode.',
-        'Choose Load unpacked and select the extracted folder.',
+        'Choose Load unpacked and select the extracted folder containing manifest.json.',
         'Come back to this page: the status above turns to Installed.',
       ],
       updateSteps: [
         'Extract the new zip file.',
-        'In chrome://extensions, choose Load unpacked and select the new folder. It has the same ID, so it takes the old one’s place and keeps your settings.',
+        'In chrome://extensions, choose Load unpacked and select the extracted folder containing manifest.json. It has the same ID, so it takes the old one’s place and keeps your settings.',
         'Delete the old folder, then come back to this page: the version above updates on its own.',
       ],
     },

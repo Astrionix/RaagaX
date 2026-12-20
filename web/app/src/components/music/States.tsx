@@ -132,7 +132,7 @@ export function NeedsExtension({ what = 'YouTube Music' }: { what?: string }) {
                 title="Download & Extract Extension"
                 description={
                   <span>
-                    Download the extension zip file below and extract it into a folder on your computer (e.g. your Downloads or Documents folder).
+                    Download the extension zip file below and extract it — all files are bundled inside one folder.
                   </span>
                 }
                 action={
@@ -176,7 +176,7 @@ export function NeedsExtension({ what = 'YouTube Music' }: { what?: string }) {
               <StepItem
                 number={4}
                 title="Click Load unpacked"
-                description="Click the Load unpacked button in the top-left toolbar, then select the folder you extracted in Step 1."
+                description="Click the Load unpacked button in the top-left toolbar, then select the extracted folder containing manifest.json."
               />
 
               <StepItem

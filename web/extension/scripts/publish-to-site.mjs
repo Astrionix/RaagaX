@@ -40,10 +40,10 @@ for (const [browser, folder] of Object.entries(builds)) {
   }
   version = manifest.version;
 
-  // Store files directly at the root of the zip so extracted folder contains manifest.json directly
+  const parent = `raaga-extension-${browser} (${manifest.version})`;
   const entries = {};
   for (const file of filesUnder(root)) {
-    entries[relative(root, file).split(sep).join('/')] = readFileSync(file);
+    entries[`${parent}/${relative(root, file).split(sep).join('/')}`] = readFileSync(file);
   }
   const name = `raaga-extension-${browser}.zip`;
   const zipped = zipSync(entries, { level: 9 });
