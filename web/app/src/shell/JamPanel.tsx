@@ -54,7 +54,7 @@ export function JamPanel() {
   return (
     <div className="flex h-full flex-col select-none overflow-hidden text-primary">
       {/* Top Header Bar */}
-      <div className="flex h-14 flex-none items-center justify-between border-b border-quaternary px-5">
+      <div className="flex min-h-[68px] flex-none items-center justify-between gap-2.5 border-b border-quaternary px-5 pt-5 pb-3">
         <div className="flex items-center gap-2.5">
           <div
             className={`grid size-8 place-items-center rounded-lg transition-colors ${

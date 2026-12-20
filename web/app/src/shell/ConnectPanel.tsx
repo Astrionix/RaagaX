@@ -66,45 +66,47 @@ export function ConnectPanel() {
   return (
     <div className="flex h-full flex-col select-none overflow-hidden text-primary">
       {/* Header */}
-      <div className="flex h-14 flex-none items-center justify-between border-b border-quaternary px-5">
-        <div className="flex items-center gap-2.5">
+      <div className="flex min-h-[68px] flex-none items-center justify-between gap-2.5 border-b border-quaternary px-5 pt-5 pb-3">
+        <div className="flex min-w-0 flex-1 items-center gap-2.5">
           <div
-            className={`grid size-8 place-items-center rounded-lg transition-colors ${
-              connectedDeviceId ? 'bg-emerald-500/20 text-emerald-400' : 'bg-key/10 text-key'
+            className={`grid size-8 flex-none place-items-center rounded-lg transition-colors ${
+              connectedDeviceId ? 'bg-green/15 text-green' : 'bg-key/10 text-key'
             }`}
           >
             <ConnectIcon size={18} connected={Boolean(connectedDeviceId)} />
           </div>
-          <div>
-            <h3 className="type-title-3-emphasized leading-none text-primary">Connect to Phone (LAN)</h3>
-            <p className="type-caption-1 text-secondary mt-1 flex items-center gap-1.5">
+          <div className="min-w-0 flex-1">
+            <h3 className="type-title-3-emphasized leading-tight truncate text-primary">Connect to Phone</h3>
+            <p className="mt-0.5 flex items-center gap-1.5 type-footnote leading-tight text-secondary">
               <span
-                className={`size-1.5 rounded-full ${
-                  connectedDeviceId ? 'bg-emerald-400' : 'bg-white/30'
+                className={`size-1.5 flex-none rounded-full ${
+                  connectedDeviceId ? 'bg-green' : 'bg-secondary/50'
                 }`}
               />
-              {connectedDeviceId ? 'Encrypted E2EE Session' : 'Direct WebSocket • No Cloud'}
+              <span className="truncate">
+                {connectedDeviceId ? 'Encrypted E2EE Session' : 'Direct LAN • No Cloud'}
+              </span>
             </p>
           </div>
         </div>
         <button
           onClick={closeSidePanel}
-          className="grid size-8 place-items-center rounded-full text-secondary hover:bg-quaternary hover:text-primary transition-colors cursor-pointer"
+          className="grid size-8 flex-none place-items-center rounded-lg text-secondary hover:bg-quaternary hover:text-primary active:scale-95 transition-all cursor-pointer"
           aria-label="Close"
         >
-          <X size={18} />
+          <X size={16} strokeWidth={2.2} />
         </button>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-4 space-y-4">
+      <div className="min-h-0 flex-1 overflow-y-auto p-4 space-y-4 [scrollbar-width:thin]">
         {(isInsecureOrigin || (isHttpsBlocked && !hasConnectTunnel)) && (
-          <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-amber-300">
-            <AlertTriangle size={16} className="mt-0.5 flex-none" />
-            <p className="type-caption-1 leading-relaxed">
+          <div className="flex items-start gap-2.5 rounded-xl border border-key/30 bg-key/10 p-3 text-primary">
+            <AlertTriangle size={16} className="mt-0.5 flex-none text-key" />
+            <p className="type-callout leading-relaxed text-secondary">
               {isHttpsBlocked ? (
                 <>
                   This page is served over HTTPS. Browsers block plain <code>ws://</code> connections to LAN phones as mixed content. Install or update the{' '}
-                  <PrefetchLink to="/extension" onClick={closeSidePanel} className="underline text-amber-200 hover:text-white">
+                  <PrefetchLink to="/extension" onClick={closeSidePanel} className="underline text-key hover:text-primary">
                     Raaga Chrome Extension
                   </PrefetchLink>{' '}
                   to connect over LAN from HTTPS, use Raaga Desktop, or open Web on <code>http://localhost</code>.
@@ -120,15 +122,15 @@ export function ConnectPanel() {
 
         {/* Active Session Card */}
         {connectedDevice ? (
-          <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-3.5 space-y-3">
+          <div className="rounded-xl border border-green/40 bg-green/10 p-3.5 space-y-3">
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
-                <div className="grid size-10 place-items-center rounded-full bg-emerald-500 text-black flex-none">
+                <div className="grid size-10 place-items-center rounded-full bg-green text-black flex-none">
                   <Smartphone size={20} />
                 </div>
                 <div className="min-w-0">
                   <div className="type-body-emphasized truncate text-primary">{connectedDevice.name}</div>
-                  <div className="type-caption-1 truncate text-emerald-400">
+                  <div className="type-callout truncate text-green">
                     {remoteStatus?.active && remoteStatus.track
                       ? `${remoteStatus.track.title}${remoteStatus.track.artist ? ` • ${remoteStatus.track.artist}` : ''}`
                       : 'Connected over AES-256-GCM'}
@@ -171,7 +173,7 @@ export function ConnectPanel() {
                   value={Math.max(0, Math.min(1, remoteStatus?.volume ?? 1))}
                   onChange={(e) => sendControl('volume', { volume: Number(e.target.value) })}
                   aria-label="Remote volume"
-                  className="flex-1 accent-emerald-400 cursor-pointer"
+                  className="flex-1 accent-green cursor-pointer"
                 />
               </div>
             )}
@@ -180,7 +182,7 @@ export function ConnectPanel() {
               {activeRemoteId ? (
                 <button
                   onClick={takeBack}
-                  className="flex-1 rounded-lg bg-white/12 hover:bg-white/20 py-2 type-subheadline font-semibold text-primary cursor-pointer"
+                  className="flex-1 rounded-lg bg-white/12 hover:bg-white/20 py-2 type-callout-emphasized text-primary cursor-pointer"
                 >
                   Play here instead
                 </button>
@@ -188,13 +190,13 @@ export function ConnectPanel() {
                 <>
                   <button
                     onClick={attachRemote}
-                    className="flex-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 py-2 type-subheadline font-semibold text-black cursor-pointer"
+                    className="flex-1 rounded-lg bg-green hover:bg-green/90 py-2 type-callout-emphasized text-black cursor-pointer"
                   >
                     Control {connectedDevice.name}
                   </button>
                   <button
                     onClick={takeBack}
-                    className="rounded-lg bg-white/12 hover:bg-white/20 px-3 py-2 text-xs font-semibold text-primary cursor-pointer"
+                    className="rounded-lg bg-white/12 hover:bg-white/20 px-3 py-2 type-callout-emphasized text-primary cursor-pointer"
                   >
                     Play here
                   </button>
@@ -202,33 +204,33 @@ export function ConnectPanel() {
               ) : (
                 <button
                   onClick={handleTransfer}
-                  className="flex-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 py-2 type-subheadline font-semibold text-black cursor-pointer"
+                  className="flex-1 rounded-lg bg-green hover:bg-green/90 py-2 type-callout-emphasized text-black cursor-pointer"
                 >
                   Play on {connectedDevice.name}
                 </button>
               )}
               <button
                 onClick={disconnect}
-                className="rounded-lg bg-white/10 hover:bg-red-500/20 hover:text-red-300 px-3 py-2 text-xs font-semibold text-secondary cursor-pointer"
+                className="rounded-lg bg-white/10 hover:bg-red/20 hover:text-red px-3 py-2 type-callout-emphasized text-secondary cursor-pointer"
               >
                 Disconnect
               </button>
             </div>
           </div>
         ) : (
-          <div className="rounded-xl border border-quaternary bg-secondary/25 p-3.5 flex items-center gap-3">
-            <div className="grid size-10 place-items-center rounded-full bg-white/10 text-secondary">
+          <div className="rounded-xl border border-quaternary bg-quinary p-3.5 flex items-center gap-3">
+            <div className="grid size-10 flex-none place-items-center rounded-full bg-white/10 text-secondary">
               <Laptop size={20} />
             </div>
-            <div>
+            <div className="min-w-0">
               <div className="type-body-emphasized text-primary">This Browser</div>
-              <div className="type-caption-1 text-secondary">Playing locally</div>
+              <div className="type-callout text-secondary">Playing locally</div>
             </div>
           </div>
         )}
 
         {/* Direct LAN Connect Form */}
-        <form onSubmit={handleConnect} className="rounded-xl border border-quaternary bg-secondary/20 p-3.5 space-y-2.5">
+        <form onSubmit={handleConnect} className="rounded-xl border border-quaternary bg-quinary p-3.5 space-y-2.5">
           <label className="block text-[11px] font-bold tracking-wider text-secondary uppercase">
             Dial Phone Address (Wi-Fi / Hotspot)
           </label>
@@ -238,32 +240,32 @@ export function ConnectPanel() {
               value={address}
               onChange={(e) => setAddress(e.target.value)}
               placeholder={`192.168.1.42:${CONNECT_DEFAULT_PORT}`}
-              className="flex-1 min-w-0 bg-black/40 border border-quaternary rounded-lg px-3 py-2 text-sm text-primary focus:border-emerald-400 focus:outline-none"
+              className="flex-1 min-w-0 bg-black/40 border border-quaternary rounded-lg px-3 py-2 text-sm text-primary placeholder:text-tertiary focus:border-green focus:outline-none"
             />
             <button
               type="submit"
               disabled={pairing.status === 'connecting' || pairing.status === 'waiting'}
-              className="px-4 py-2 rounded-lg bg-emerald-500 disabled:opacity-40 text-black text-xs font-bold hover:bg-emerald-400 cursor-pointer flex-none"
+              className="px-4 py-2 rounded-lg bg-green disabled:opacity-40 text-black text-xs font-bold hover:bg-green/90 transition-colors cursor-pointer flex-none"
             >
               Connect
             </button>
           </div>
-          <p className="type-caption-2 text-secondary/75">
+          <p className="type-footnote text-secondary">
             Default port is {CONNECT_DEFAULT_PORT}. Check Audio output on your phone for its LAN IP &amp; port. First connection shows a 6-digit P-256 ECDH code on both screens.
           </p>
         </form>
 
         {/* Active Pairing Confirmation Card */}
         {pairing.status !== 'idle' && pairing.status !== 'paired' && (
-          <div className="rounded-xl border border-emerald-500/35 bg-black/40 p-4 text-center space-y-2.5">
-            <p className="type-subheadline font-semibold text-primary">
+          <div className="rounded-xl border border-green/35 bg-black/40 p-4 text-center space-y-2.5">
+            <p className="type-callout-emphasized text-primary">
               {pairing.status === 'connecting' && 'Connecting to phone...'}
               {pairing.status === 'waiting' && `Confirm this code on ${pairing.name ?? 'your phone'}`}
               {pairing.status === 'declined' && 'Pairing declined on phone.'}
               {pairing.status === 'failed' && (pairing.message || 'Connection failed')}
             </p>
             {pairing.status === 'waiting' && pairing.code && (
-              <div className="font-mono text-3xl font-bold tracking-widest text-emerald-400 bg-black/50 py-3 rounded-xl border border-emerald-500/30">
+              <div className="font-mono text-3xl font-bold tracking-widest text-green bg-black/50 py-3 rounded-xl border border-green/30">
                 {pairing.code.slice(0, 3)} - {pairing.code.slice(3)}
               </div>
             )}
@@ -277,7 +279,7 @@ export function ConnectPanel() {
         )}
 
         {error && (
-          <p className="type-caption-1 text-red-400 px-1">{error}</p>
+          <p className="type-callout text-red px-1">{error}</p>
         )}
 
         {/* Paired Devices */}
@@ -297,17 +299,17 @@ export function ConnectPanel() {
                     }}
                     className={`flex items-center justify-between p-2.5 rounded-xl border transition-all cursor-pointer ${
                       isConnected
-                        ? 'border-emerald-500/40 bg-emerald-500/10'
-                        : 'border-quaternary/60 bg-quaternary/20 hover:bg-quaternary/40'
+                        ? 'border-green/40 bg-green/10'
+                        : 'border-quaternary bg-quinary hover:bg-quaternary/40'
                     }`}
                   >
                     <div className="flex items-center gap-3 min-w-0">
-                      <div className="grid size-9 place-items-center rounded-full bg-emerald-500/15 text-emerald-400">
+                      <div className="grid size-9 flex-none place-items-center rounded-full bg-green/15 text-green">
                         <Smartphone size={17} />
                       </div>
                       <div className="min-w-0">
                         <div className="type-body-emphasized truncate text-primary">{p.name}</div>
-                        <div className="type-caption-1 text-secondary truncate">
+                        <div className="type-footnote text-secondary truncate">
                           {isConnected ? 'Connected' : `${p.host}:${p.port} • Click to connect`}
                         </div>
                       </div>
@@ -317,7 +319,7 @@ export function ConnectPanel() {
                         e.stopPropagation();
                         forgetDevice(p.id);
                       }}
-                      className="p-1.5 rounded-lg text-secondary hover:text-red-400 hover:bg-red-500/10 cursor-pointer"
+                      className="p-1.5 rounded-lg text-secondary hover:text-red hover:bg-red/10 cursor-pointer"
                       title="Forget"
                     >
                       <Trash2 size={15} />

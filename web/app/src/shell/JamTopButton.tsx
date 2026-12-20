@@ -38,16 +38,16 @@ export function JamTopButton() {
         title={connectActive ? 'Connected to phone over LAN' : 'Connect to Phone (LAN)'}
         className={`group relative grid size-10 place-items-center rounded-full border-[0.75px] transition-all duration-200 active:scale-95 shadow-sm cursor-pointer select-none touch-manipulation ${
           sidePanel === 'connect'
-            ? 'border-emerald-400 bg-emerald-500/15 text-emerald-400 ring-2 ring-emerald-500/30'
+            ? 'border-green bg-green/15 text-green ring-2 ring-green/30'
             : connectActive
-              ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-400 shadow-[0_0_12px_rgba(16,185,129,0.25)]'
+              ? 'border-green/50 bg-green/15 text-green shadow-[0_0_12px_rgba(50,215,75,0.25)]'
               : 'border-quaternary bg-quinary text-primary hover:bg-quaternary hover:text-primary'
         }`}
       >
         <ConnectIcon size={18} connected={connectActive} />
         {connectActive && (
           <span className="absolute -top-0.5 -right-0.5 flex size-3">
-            <span className="relative inline-flex size-3 rounded-full bg-emerald-400 border-2 border-page" />
+            <span className="relative inline-flex size-3 rounded-full bg-green border-2 border-page" />
           </span>
         )}
       </button>

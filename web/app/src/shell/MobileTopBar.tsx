@@ -40,9 +40,9 @@ export function MobileTopBar() {
           aria-pressed={sidePanel === 'connect'}
           className={`relative grid size-10 place-items-center rounded-full active:scale-95 transition-all ${
             sidePanel === 'connect'
-              ? 'bg-emerald-500/20 text-emerald-400'
+              ? 'bg-green/20 text-green'
               : connectActive
-                ? 'bg-emerald-500/15 text-emerald-400'
+                ? 'bg-green/15 text-green'
                 : 'text-secondary hover:text-primary hover:bg-quinary'
           }`}
         >
