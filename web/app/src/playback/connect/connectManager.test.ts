@@ -3,6 +3,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Track } from '@/data/music/types';
 
 const loadMock = vi.fn();
+const playMock = vi.fn();
+const pauseMock = vi.fn();
+const nextMock = vi.fn().mockResolvedValue(undefined);
+const previousMock = vi.fn();
+const seekMock = vi.fn();
 const setRepeatMock = vi.fn();
 const setShuffleMock = vi.fn();
 const playerActionsMock = {
@@ -27,8 +32,14 @@ const playerActionsMock = {
 
 vi.mock('@/state/player', () => ({
   getPlayhead: () => ({ sec: 0, paused: true }),
+  getAudio: () => null,
   connectPlayer: {
     load: (...args: unknown[]) => loadMock(...args),
+    play: (...args: unknown[]) => playMock(...args),
+    pause: (...args: unknown[]) => pauseMock(...args),
+    next: (...args: unknown[]) => nextMock(...args),
+    previous: (...args: unknown[]) => previousMock(...args),
+    seek: (...args: unknown[]) => seekMock(...args),
     setRepeat: (...args: unknown[]) => setRepeatMock(...args),
     setShuffle: (...args: unknown[]) => setShuffleMock(...args),
   },
@@ -229,5 +240,24 @@ describe('connectManager protocol & address handling', () => {
       Object.defineProperty(window, 'location', { configurable: true, value: new URL(prevHref) });
       (globalThis as { chrome?: unknown }).chrome = origChrome;
     }
+  });
+
+  it('uses idempotent play/pause and forwards next, previous, and seek commands from mobile', () => {
+    playerActionsMock.status = 'buffering';
+    handleSessionMessage('phone-1', { t: 'control', action: 'play' });
+    expect(playMock).toHaveBeenCalledTimes(1);
+    expect(playerActionsMock.togglePlay).not.toHaveBeenCalled();
+
+    handleSessionMessage('phone-1', { t: 'control', action: 'pause' });
+    expect(pauseMock).toHaveBeenCalledTimes(1);
+
+    handleSessionMessage('phone-1', { t: 'control', action: 'seek', positionMs: 42_500 });
+    expect(seekMock).toHaveBeenCalledWith(42.5);
+
+    handleSessionMessage('phone-1', { t: 'control', action: 'next' });
+    expect(nextMock).toHaveBeenCalledTimes(1);
+
+    handleSessionMessage('phone-1', { t: 'control', action: 'previous' });
+    expect(previousMock).toHaveBeenCalledTimes(1);
   });
 });

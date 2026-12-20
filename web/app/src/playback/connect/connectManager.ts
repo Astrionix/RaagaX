@@ -4,7 +4,7 @@ import { config } from '@/config';
 import type { Track } from '@/data/music/types';
 import { extensionQueryKey } from '@/extension/useExtension';
 import { queryClient } from '@/lib/queryClient';
-import { connectPlayer, getPlayhead, usePlayer } from '@/state/player';
+import { connectPlayer, getAudio, getPlayhead, usePlayer } from '@/state/player';
 import {
   agree,
   CryptoChannel,
@@ -173,11 +173,25 @@ interface ActiveLink {
   close: () => void;
 }
 
+const CONNECT_DRIFT_MS = 250;
+
 let activeLink: ActiveLink | null = null;
 let publishTimer: ReturnType<typeof setInterval> | null = null;
+let unsubAudioEvents: (() => void) | null = null;
+let unsubPlayerStore: (() => void) | null = null;
 let lastSentAt = 0;
-let lastSentStateJson = '';
+let lastSentSnapshot: {
+  key: string;
+  durationMs: number;
+  positionMs: number;
+  playing: boolean;
+  buffering: boolean;
+  rate: number;
+} | null = null;
 let lastSentQueueKey = '';
+let lastQueueWindowStart = 0;
+let pendingSeekTargetMs: number | null = null;
+let pendingSeekUntilMs = 0;
 let pendingCancel: (() => void) | null = null;
 
 interface ConnectState {
@@ -208,11 +222,36 @@ interface ConnectState {
 
 function startPublishing() {
   stopPublishing();
-  lastSentStateJson = '';
+  lastSentSnapshot = null;
   lastSentQueueKey = '';
+  lastSentAt = 0;
   publishTimer = setInterval(() => {
     void publishLocalState(false);
   }, 250);
+  unsubAudioEvents =
+    connectPlayer.subscribe?.((event) => {
+      if (event === 'seeked') {
+        pendingSeekTargetMs = null;
+        pendingSeekUntilMs = 0;
+        void publishLocalState(true);
+        return;
+      }
+      if (!getAudio?.()?.seeking) {
+        pendingSeekTargetMs = null;
+      }
+      void publishLocalState(true);
+    }) ?? null;
+  let lastPlayerSig = '';
+  unsubPlayerStore =
+    (usePlayer as { subscribe?: (fn: (s: ReturnType<typeof usePlayer.getState>) => void) => () => void }).subscribe?.(
+      (s) => {
+        const sig = `${s.nowPlaying?.videoId ?? ''}|${s.status}|${s.index}|${s.queue.length}|${s.repeat}|${s.shuffle}`;
+        if (sig !== lastPlayerSig) {
+          lastPlayerSig = sig;
+          void publishLocalState(false);
+        }
+      },
+    ) ?? null;
 }
 
 function stopPublishing() {
@@ -220,49 +259,97 @@ function stopPublishing() {
     clearInterval(publishTimer);
     publishTimer = null;
   }
+  unsubAudioEvents?.();
+  unsubAudioEvents = null;
+  unsubPlayerStore?.();
+  unsubPlayerStore = null;
+  pendingSeekTargetMs = null;
+  pendingSeekUntilMs = 0;
 }
 
 async function publishLocalState(force = false) {
   if (!activeLink) return;
   const { activeRemoteId } = useConnect.getState();
-  if (activeRemoteId) return;
+  const remoteActive = Boolean(activeRemoteId);
   const player = usePlayer.getState();
   const np = player.nowPlaying;
   const playhead = getPlayhead();
+  const audio = getAudio?.() ?? null;
   const effectiveVolume = player.muted ? 0 : player.volume;
+  const now = Date.now();
+
+  let positionMs = Math.max(0, Math.round((playhead?.sec ?? 0) * 1000));
+  if (pendingSeekTargetMs !== null) {
+    if (now < pendingSeekUntilMs && (audio?.seeking || Math.abs(positionMs - pendingSeekTargetMs) > 1500)) {
+      positionMs = pendingSeekTargetMs;
+    } else {
+      pendingSeekTargetMs = null;
+      pendingSeekUntilMs = 0;
+    }
+  }
+
+  const audioDurationSec = audio && Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0;
+  const durationSec = np && np.durationSec > 0 ? np.durationSec : audioDurationSec;
+  const durationMs = np && durationSec > 0 ? Math.round(durationSec * 1000) : 0;
+  const queueEntry = player.index >= 0 ? player.queue[player.index] : undefined;
+  const albumName =
+    queueEntry?.track.videoId === np?.videoId ? queueEntry?.track.album?.name ?? undefined : undefined;
+
   const state: StateMessage = {
     t: 'state',
-    active: Boolean(np),
-    playing: player.status === 'playing',
-    buffering: player.status === 'buffering' || player.status === 'loading',
+    active: !remoteActive && Boolean(np),
+    playing: !remoteActive && player.status === 'playing',
+    buffering: !remoteActive && (player.status === 'buffering' || player.status === 'loading'),
     ended: false,
     track: np
       ? {
           id: np.videoId,
           title: np.title,
           artist: np.artist,
+          album: albumName,
           thumbnail: np.artworkUrl ?? undefined,
-          durationMs: np.durationSec > 0 ? Math.round(np.durationSec * 1000) : undefined,
+          durationMs: durationMs > 0 ? durationMs : undefined,
         }
       : undefined,
-    positionMs: Math.round((playhead?.sec ?? 0) * 1000),
-    durationMs: np ? Math.round(np.durationSec * 1000) : 0,
+    positionMs,
+    durationMs,
     volume: effectiveVolume,
     repeat: player.repeat,
     shuffle: player.shuffle,
     rate: 1,
   };
-  const key = JSON.stringify({ ...state, positionMs: 0 });
-  const now = Date.now();
-  if (force || key !== lastSentStateJson || now - lastSentAt > 15_000) {
-    lastSentStateJson = key;
+  const key = JSON.stringify({ ...state, positionMs: 0, durationMs: 0 });
+  const expectedPos =
+    lastSentSnapshot && lastSentSnapshot.playing && !lastSentSnapshot.buffering
+      ? lastSentSnapshot.positionMs + Math.max(0, now - lastSentAt) * lastSentSnapshot.rate
+      : lastSentSnapshot?.positionMs ?? 0;
+  const drifted = !lastSentSnapshot || Math.abs(expectedPos - state.positionMs) > CONNECT_DRIFT_MS;
+  if (
+    force ||
+    !lastSentSnapshot ||
+    key !== lastSentSnapshot.key ||
+    state.durationMs !== lastSentSnapshot.durationMs ||
+    drifted ||
+    now - lastSentAt > 15_000
+  ) {
+    lastSentSnapshot = {
+      key,
+      durationMs: state.durationMs,
+      positionMs: state.positionMs,
+      playing: state.playing,
+      buffering: Boolean(state.buffering),
+      rate: state.rate,
+    };
     lastSentAt = now;
     await activeLink.send(state);
   }
 
+  if (remoteActive) return;
+
   if (player.index < 0 || !player.queue.length) {
     if (lastSentQueueKey !== 'empty') {
       lastSentQueueKey = 'empty';
+      lastQueueWindowStart = 0;
       await activeLink.send({ t: 'queue', tracks: [], index: 0 });
     }
     return;
@@ -276,11 +363,12 @@ async function publishLocalState(force = false) {
     const entry = player.queue[i];
     if (!entry || !isPortableTrackId(entry.track.videoId)) continue;
     if (i === player.index) mappedIndex = tracks.length;
-    tracks.push(trackToConnectTrack(entry.track, i === player.index ? np?.durationSec : undefined));
+    tracks.push(trackToConnectTrack(entry.track, i === player.index ? durationSec || np?.durationSec : undefined));
   }
   const qKey = `${tracks.map((t) => t.id).join(',')}@${mappedIndex}`;
   if (force || qKey !== lastSentQueueKey) {
     lastSentQueueKey = qKey;
+    lastQueueWindowStart = start;
     await activeLink.send({ t: 'queue', tracks, index: mappedIndex });
   }
 }
@@ -323,7 +411,7 @@ export function handleSessionMessage(fromId: string, msg: ConnectMessage) {
     }
     case 'release':
       if (useConnect.getState().activeRemoteId !== fromId) {
-        if (usePlayer.getState().status === 'playing') usePlayer.getState().togglePlay();
+        connectPlayer.pause ? connectPlayer.pause() : (usePlayer.getState().status === 'playing' && usePlayer.getState().togglePlay());
         void publishLocalState(true);
       }
       break;
@@ -331,20 +419,33 @@ export function handleSessionMessage(fromId: string, msg: ConnectMessage) {
       const player = usePlayer.getState();
       switch (msg.action) {
         case 'play':
-          if (player.status !== 'playing') player.togglePlay();
+          if (connectPlayer.play) connectPlayer.play();
+          else if (player.status !== 'playing') player.togglePlay();
           break;
         case 'pause':
         case 'stop':
-          if (player.status === 'playing' || player.status === 'buffering') player.togglePlay();
+          if (connectPlayer.pause) connectPlayer.pause();
+          else if (player.status === 'playing' || player.status === 'buffering') player.togglePlay();
           break;
         case 'seek':
-          if (typeof msg.positionMs === 'number') player.seek(msg.positionMs / 1000);
-          break;
+          if (typeof msg.positionMs === 'number') {
+            pendingSeekTargetMs = Math.max(0, Math.round(msg.positionMs));
+            pendingSeekUntilMs = Date.now() + 900;
+            if (connectPlayer.seek) connectPlayer.seek(pendingSeekTargetMs / 1000);
+            else player.seek(pendingSeekTargetMs / 1000);
+            void publishLocalState(true);
+            setTimeout(() => void publishLocalState(true), 250);
+          }
+          return;
         case 'next':
-          player.next();
-          break;
+          void (connectPlayer.next ? connectPlayer.next() : Promise.resolve(player.next())).finally(() =>
+            void publishLocalState(true),
+          );
+          setTimeout(() => void publishLocalState(true), 80);
+          return;
         case 'previous':
-          player.previous();
+          if (connectPlayer.previous) connectPlayer.previous();
+          else player.previous();
           break;
         case 'volume':
           if (typeof msg.volume === 'number') player.setVolume(msg.volume);
@@ -362,7 +463,7 @@ export function handleSessionMessage(fromId: string, msg: ConnectMessage) {
           const byId = msg.id ? player.queue.findIndex((e) => e.track.videoId === msg.id) : -1;
           const byIdx =
             typeof msg.index === 'number'
-              ? Math.max(0, player.index - CONNECT_QUEUE_BEHIND) + msg.index
+              ? (lastQueueWindowStart || Math.max(0, player.index - CONNECT_QUEUE_BEHIND)) + msg.index
               : -1;
           const targetIdx = byId >= 0 ? byId : byIdx;
           if (targetIdx >= 0 && targetIdx < player.queue.length) {
@@ -834,8 +935,10 @@ export const useConnect = create<ConnectState>()((set, get) => ({
 
   attachRemote: () => {
     if (!activeLink) return;
-    if (usePlayer.getState().status === 'playing') usePlayer.getState().togglePlay();
+    if (connectPlayer.pause) connectPlayer.pause();
+    else if (usePlayer.getState().status === 'playing') usePlayer.getState().togglePlay();
     set({ activeRemoteId: activeLink.deviceId });
+    void publishLocalState(true);
   },
 
   loadTracksOnRemote: async (tracks, startIndex, positionMs = 0) => {
@@ -860,8 +963,10 @@ export const useConnect = create<ConnectState>()((set, get) => ({
       repeat: player.repeat,
       shuffle: player.shuffle,
     });
-    if (player.status === 'playing') player.togglePlay();
+    if (connectPlayer.pause) connectPlayer.pause();
+    else if (player.status === 'playing') player.togglePlay();
     set({ activeRemoteId: activeLink.deviceId });
+    void publishLocalState(true);
   },
 
   transferToRemote: async () => {
@@ -870,6 +975,7 @@ export const useConnect = create<ConnectState>()((set, get) => ({
     const np = player.nowPlaying;
     if (!np) {
       set({ activeRemoteId: activeLink.deviceId });
+      void publishLocalState(true);
       return;
     }
     const start = Math.max(0, player.index - CONNECT_QUEUE_BEHIND);
@@ -882,21 +988,39 @@ export const useConnect = create<ConnectState>()((set, get) => ({
       if (i === player.index) mappedIndex = tracks.length;
       tracks.push(trackToConnectTrack(entry.track, i === player.index ? np.durationSec : undefined));
     }
+    if (mappedIndex < 0 && isPortableTrackId(np.videoId)) {
+      const fallback: Track = {
+        videoId: np.videoId,
+        title: np.title,
+        artists: np.artist ? np.artist.split(', ').map((name) => ({ name: name.trim(), id: null })) : [],
+        album: null,
+        durationSec: np.durationSec > 0 ? np.durationSec : null,
+        explicit: false,
+        thumbnail: np.artworkUrl,
+        index: null,
+        plays: null,
+      };
+      tracks.push(trackToConnectTrack(fallback, np.durationSec));
+      mappedIndex = 0;
+    }
     if (mappedIndex < 0) {
       throw new Error('Current track is not a portable YouTube track');
     }
     const playhead = getPlayhead();
+    const wantPlay = player.status === 'playing' || player.status === 'buffering' || player.status === 'loading';
     await activeLink.send({
       t: 'load',
       tracks,
       index: mappedIndex,
       positionMs: Math.round((playhead?.sec ?? 0) * 1000),
-      playing: player.status === 'playing',
+      playing: wantPlay,
       repeat: player.repeat,
       shuffle: player.shuffle,
     });
-    if (player.status === 'playing') player.togglePlay();
+    if (connectPlayer.pause) connectPlayer.pause();
+    else if (player.status === 'playing') player.togglePlay();
     set({ activeRemoteId: activeLink.deviceId });
+    void publishLocalState(true);
   },
 
   takeBack: () => {
@@ -909,16 +1033,17 @@ export const useConnect = create<ConnectState>()((set, get) => ({
     void activeLink?.send({ t: 'release', stop: true });
 
     const remoteTracks = remoteQueue?.tracks?.filter((t) => isPortableTrackId(t.id)).map(connectTrackToTrack) ?? [];
+    let loadPromise: Promise<void> | null = null;
     if (remoteTracks.length > 0) {
       const trackId = remoteStatus?.track?.id;
       const byId = trackId ? remoteTracks.findIndex((t) => t.videoId === trackId) : -1;
       const idx = byId >= 0 ? byId : Math.max(0, Math.min(remoteTracks.length - 1, remoteQueue?.index ?? 0));
-      void connectPlayer.load(remoteTracks, idx, positionSec, wantPlay, repeat, shuffle);
+      loadPromise = connectPlayer.load(remoteTracks, idx, positionSec, wantPlay, repeat, shuffle);
     } else if (remoteStatus?.track && isPortableTrackId(remoteStatus.track.id)) {
-      void connectPlayer.load([connectTrackToTrack(remoteStatus.track)], 0, positionSec, wantPlay, repeat, shuffle);
+      loadPromise = connectPlayer.load([connectTrackToTrack(remoteStatus.track)], 0, positionSec, wantPlay, repeat, shuffle);
     }
     set({ activeRemoteId: null, remoteStatus: null, remoteStatusAtMs: 0, remoteQueue: null });
-    setTimeout(() => void publishLocalState(true), 80);
+    void (loadPromise ?? Promise.resolve()).finally(() => void publishLocalState(true));
   },
 
   sendControl: (action, extra) => {

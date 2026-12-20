@@ -22,7 +22,9 @@ import { MotionArtwork } from '@/components/music/MotionArtwork';
 import { VideoSurface } from '@/components/music/VideoSurface';
 import { useTrackMotion } from '@/data/apple/motionArt';
 import { sizedArtwork } from '@/lib/artwork';
+import { useConnect } from '@/playback/connect/connectManager';
 import { useActivePlayback } from '@/playback/connect/useActivePlayback';
+import { ConnectIcon } from '@/components/icons/ConnectIcon';
 import { usePlayer } from '@/state/player';
 import { useUi } from '@/state/ui';
 import { useHasVideo, useVideo } from '@/state/video';
@@ -148,6 +150,12 @@ export function FullScreenPlayer() {
   const { pathname } = useLocation();
   const openedAt = useRef(pathname);
   const setFullScreen = useUi((s) => s.setFullScreen);
+  const toggleSidePanel = useUi((s) => s.toggleSidePanel);
+  const connectedDeviceId = useConnect((s) => s.connectedDeviceId);
+  const activeRemoteId = useConnect((s) => s.activeRemoteId);
+  const remoteDeviceName = useConnect(
+    (s) => s.pairedDevices.find((d) => d.id === (s.activeRemoteId ?? s.connectedDeviceId))?.name ?? null,
+  );
   const localVideo = useHasVideo(nowPlaying?.videoId);
   const video = !isRemote && localVideo;
   // The right-hand column: the lyrics, Up Next, or nothing. Lyrics toggle bottom left, Up Next bottom right.
@@ -370,8 +378,21 @@ export function FullScreenPlayer() {
                   </PageLink>
                 )}
               </span>
-              <div className="mt-1 flex items-center justify-center text-center">
+              <div className="mt-1 flex items-center justify-center gap-2 text-center">
                 <LosslessBadge size="md" />
+                {isRemote && remoteDeviceName && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFullScreen(false);
+                      toggleSidePanel('connect');
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-green/20 px-2.5 py-0.5 text-[11px] font-semibold text-green hover:bg-green/30 cursor-pointer"
+                  >
+                    <ConnectIcon size={12} connected />
+                    <span>Playing on {remoteDeviceName}</span>
+                  </button>
+                )}
               </div>
             </div>
             <FavoriteButton
@@ -425,6 +446,17 @@ export function FullScreenPlayer() {
           if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setVolumeOpen(false);
         }}
       >
+        <button
+          className={`${chromeButton} ${fadeForVolume} ${activeRemoteId ? 'text-green' : connectedDeviceId ? 'text-green/80' : ''}`}
+          aria-label="Connect to Phone (LAN)"
+          onClick={() => {
+            setFullScreen(false);
+            toggleSidePanel('connect');
+          }}
+          title={remoteDeviceName ? (activeRemoteId ? `Playing on ${remoteDeviceName}` : `Connected to ${remoteDeviceName}`) : 'Connect to Phone (LAN)'}
+        >
+          <ConnectIcon size={18} connected={Boolean(connectedDeviceId)} />
+        </button>
         <button
           className={`${chromeButton} ${fadeForVolume} aria-pressed:text-primary`}
           aria-label="Up Next"

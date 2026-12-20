@@ -14,12 +14,15 @@ import {
 import { ConnectIcon } from '@/components/icons/ConnectIcon';
 import { PrefetchLink } from '@/components/PrefetchLink';
 import { useExtension } from '@/extension/useExtension';
-import { useConnect } from '@/playback/connect/connectManager';
+import { remotePositionSec, useConnect } from '@/playback/connect/connectManager';
 import { CONNECT_DEFAULT_PORT } from '@/playback/connect/types';
+import { usePlayer } from '@/state/player';
 import { useUi } from '@/state/ui';
 
 export function ConnectPanel() {
   const closeSidePanel = useUi((s) => s.closeSidePanel);
+  const localNowPlaying = usePlayer((s) => s.nowPlaying);
+  const localStatus = usePlayer((s) => s.status);
   const {
     lastHost,
     isHttpsBlocked,
@@ -28,6 +31,7 @@ export function ConnectPanel() {
     connectedDeviceId,
     activeRemoteId,
     remoteStatus,
+    remoteStatusAtMs,
     pairing,
     connectToAddress,
     connectToPaired,
@@ -122,99 +126,154 @@ export function ConnectPanel() {
 
         {/* Active Session Card */}
         {connectedDevice ? (
-          <div className="rounded-xl border border-green/40 bg-green/10 p-3.5 space-y-3">
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="grid size-10 place-items-center rounded-full bg-green text-black flex-none">
-                  <Smartphone size={20} />
+          <div className="space-y-2.5">
+            {!activeRemoteId && (
+              <div className="rounded-xl border border-quaternary bg-quinary p-3 flex items-center gap-3">
+                <div className="grid size-9 flex-none place-items-center rounded-full bg-white/10 text-primary">
+                  <Laptop size={18} />
                 </div>
-                <div className="min-w-0">
-                  <div className="type-body-emphasized truncate text-primary">{connectedDevice.name}</div>
-                  <div className="type-callout truncate text-green">
-                    {remoteStatus?.active && remoteStatus.track
-                      ? `${remoteStatus.track.title}${remoteStatus.track.artist ? ` • ${remoteStatus.track.artist}` : ''}`
-                      : 'Connected over AES-256-GCM'}
+                <div className="min-w-0 flex-1">
+                  <div className="type-callout-emphasized text-primary">This Browser</div>
+                  <div className="type-footnote truncate text-secondary">
+                    {localNowPlaying
+                      ? `${localStatus === 'playing' ? 'Playing' : 'Loaded'}: ${localNowPlaying.title}${localNowPlaying.artist ? ` • ${localNowPlaying.artist}` : ''}`
+                      : 'Ready for local playback'}
                   </div>
                 </div>
               </div>
-              {(activeRemoteId || remoteStatus?.active) && (
-                <button
-                  onClick={() => sendControl(remoteStatus?.playing ? 'pause' : 'play')}
-                  className="grid size-9 place-items-center rounded-full bg-white/15 hover:bg-white/25 cursor-pointer flex-none"
-                  aria-label={remoteStatus?.playing ? 'Pause' : 'Play'}
-                >
-                  {remoteStatus?.playing ? <Pause size={16} /> : <Play size={16} />}
-                </button>
-              )}
-            </div>
-
-            {(activeRemoteId || remoteStatus?.active) && (
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => sendControl('previous')}
-                  className="grid size-8 place-items-center rounded-full bg-white/10 hover:bg-white/20 cursor-pointer flex-none"
-                  aria-label="Previous"
-                >
-                  <SkipBack size={14} />
-                </button>
-                <button
-                  onClick={() => sendControl('next')}
-                  className="grid size-8 place-items-center rounded-full bg-white/10 hover:bg-white/20 cursor-pointer flex-none"
-                  aria-label="Next"
-                >
-                  <SkipForward size={14} />
-                </button>
-                <Volume2 size={15} className="text-secondary flex-none ml-1" />
-                <input
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.02}
-                  value={Math.max(0, Math.min(1, remoteStatus?.volume ?? 1))}
-                  onChange={(e) => sendControl('volume', { volume: Number(e.target.value) })}
-                  aria-label="Remote volume"
-                  className="flex-1 accent-green cursor-pointer"
-                />
-              </div>
             )}
 
-            <div className="flex flex-wrap gap-2">
-              {activeRemoteId ? (
-                <button
-                  onClick={takeBack}
-                  className="flex-1 rounded-lg bg-white/12 hover:bg-white/20 py-2 type-callout-emphasized text-primary cursor-pointer"
-                >
-                  Play here instead
-                </button>
-              ) : remoteStatus?.active ? (
-                <>
+            <div className={`rounded-xl border p-3.5 space-y-3 ${activeRemoteId ? 'border-green/50 bg-green/12' : 'border-green/30 bg-green/8'}`}>
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="grid size-10 place-items-center rounded-full bg-green text-black flex-none">
+                    <Smartphone size={20} />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="type-body-emphasized truncate text-primary">{connectedDevice.name}</span>
+                      {activeRemoteId && (
+                        <span className="rounded bg-green/20 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-green">
+                          Playing here
+                        </span>
+                      )}
+                    </div>
+                    <div className="type-callout truncate text-green">
+                      {remoteStatus?.active && remoteStatus.track
+                        ? `${remoteStatus.track.title}${remoteStatus.track.artist ? ` • ${remoteStatus.track.artist}` : ''}`
+                        : 'Connected over AES-256-GCM'}
+                    </div>
+                  </div>
+                </div>
+                {(activeRemoteId || remoteStatus?.active) && (
                   <button
-                    onClick={attachRemote}
-                    className="flex-1 rounded-lg bg-green hover:bg-green/90 py-2 type-callout-emphasized text-black cursor-pointer"
+                    onClick={() => sendControl(remoteStatus?.playing ? 'pause' : 'play')}
+                    className="grid size-9 place-items-center rounded-full bg-white/15 hover:bg-white/25 cursor-pointer flex-none"
+                    aria-label={remoteStatus?.playing ? 'Pause' : 'Play'}
                   >
-                    Control {connectedDevice.name}
+                    {remoteStatus?.playing ? <Pause size={16} /> : <Play size={16} />}
                   </button>
+                )}
+              </div>
+
+              {(activeRemoteId || remoteStatus?.active) && (
+                <div className="space-y-2">
+                  {(remoteStatus?.durationMs ?? 0) > 0 && (
+                    <input
+                      type="range"
+                      min={0}
+                      max={Math.max(1, remoteStatus!.durationMs)}
+                      step={500}
+                      value={Math.min(
+                        remoteStatus!.durationMs,
+                        Math.round(remotePositionSec(remoteStatus, remoteStatusAtMs) * 1000),
+                      )}
+                      onChange={(e) => sendControl('seek', { positionMs: Number(e.target.value) })}
+                      aria-label="Seek remote track"
+                      className="w-full accent-green cursor-pointer"
+                    />
+                  )}
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={() => sendControl('previous')}
+                      className="grid size-8 place-items-center rounded-full bg-white/10 hover:bg-white/20 cursor-pointer flex-none"
+                      aria-label="Previous"
+                    >
+                      <SkipBack size={14} />
+                    </button>
+                    <button
+                      onClick={() => sendControl('next')}
+                      className="grid size-8 place-items-center rounded-full bg-white/10 hover:bg-white/20 cursor-pointer flex-none"
+                      aria-label="Next"
+                    >
+                      <SkipForward size={14} />
+                    </button>
+                    <Volume2 size={15} className="text-secondary flex-none ml-1" />
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.02}
+                      value={Math.max(0, Math.min(1, remoteStatus?.volume ?? 1))}
+                      onChange={(e) => sendControl('volume', { volume: Number(e.target.value) })}
+                      aria-label="Remote volume"
+                      className="flex-1 accent-green cursor-pointer"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="flex flex-wrap gap-2">
+                {activeRemoteId ? (
                   <button
                     onClick={takeBack}
-                    className="rounded-lg bg-white/12 hover:bg-white/20 px-3 py-2 type-callout-emphasized text-primary cursor-pointer"
+                    className="flex-1 rounded-lg bg-white/12 hover:bg-white/20 py-2 type-callout-emphasized text-primary cursor-pointer"
                   >
-                    Play here
+                    Play on this browser
                   </button>
-                </>
-              ) : (
+                ) : (
+                  <>
+                    {localNowPlaying && (
+                      <button
+                        onClick={handleTransfer}
+                        className="flex-1 rounded-lg bg-green hover:bg-green/90 px-3 py-2 type-callout-emphasized text-black cursor-pointer"
+                      >
+                        Play on {connectedDevice.name}
+                      </button>
+                    )}
+                    {remoteStatus?.active && remoteStatus.track && (
+                      <>
+                        <button
+                          onClick={attachRemote}
+                          className={`${localNowPlaying ? 'bg-white/12 hover:bg-white/20 text-primary' : 'flex-1 bg-green hover:bg-green/90 text-black'} rounded-lg px-3 py-2 type-callout-emphasized cursor-pointer`}
+                        >
+                          Control {connectedDevice.name}
+                        </button>
+                        <button
+                          onClick={takeBack}
+                          className="rounded-lg bg-white/12 hover:bg-white/20 px-3 py-2 type-callout-emphasized text-primary cursor-pointer"
+                        >
+                          Play phone’s song here
+                        </button>
+                      </>
+                    )}
+                    {!localNowPlaying && !remoteStatus?.active && (
+                      <button
+                        onClick={handleTransfer}
+                        className="flex-1 rounded-lg bg-green hover:bg-green/90 py-2 type-callout-emphasized text-black cursor-pointer"
+                      >
+                        Use {connectedDevice.name}
+                      </button>
+                    )}
+                  </>
+                )}
                 <button
-                  onClick={handleTransfer}
-                  className="flex-1 rounded-lg bg-green hover:bg-green/90 py-2 type-callout-emphasized text-black cursor-pointer"
+                  onClick={disconnect}
+                  className="rounded-lg bg-white/10 hover:bg-red/20 hover:text-red px-3 py-2 type-callout-emphasized text-secondary cursor-pointer"
                 >
-                  Play on {connectedDevice.name}
+                  Disconnect
                 </button>
-              )}
-              <button
-                onClick={disconnect}
-                className="rounded-lg bg-white/10 hover:bg-red/20 hover:text-red px-3 py-2 type-callout-emphasized text-secondary cursor-pointer"
-              >
-                Disconnect
-              </button>
+              </div>
             </div>
           </div>
         ) : (
@@ -295,7 +354,13 @@ export function ConnectPanel() {
                   <div
                     key={p.id}
                     onClick={() => {
-                      if (!isConnected) void connectToPaired(p);
+                      if (!isConnected) {
+                        void connectToPaired(p);
+                      } else if (!activeRemoteId && localNowPlaying) {
+                        void handleTransfer();
+                      } else if (!activeRemoteId && remoteStatus?.active) {
+                        attachRemote();
+                      }
                     }}
                     className={`flex items-center justify-between p-2.5 rounded-xl border transition-all cursor-pointer ${
                       isConnected
@@ -310,7 +375,13 @@ export function ConnectPanel() {
                       <div className="min-w-0">
                         <div className="type-body-emphasized truncate text-primary">{p.name}</div>
                         <div className="type-footnote text-secondary truncate">
-                          {isConnected ? 'Connected' : `${p.host}:${p.port} • Click to connect`}
+                          {isConnected
+                            ? activeRemoteId === p.id
+                              ? `Playing on ${p.name}`
+                              : localNowPlaying
+                                ? 'Connected • Click to transfer playback'
+                                : 'Connected'
+                            : `${p.host}:${p.port} • Click to connect`}
                         </div>
                       </div>
                     </div>

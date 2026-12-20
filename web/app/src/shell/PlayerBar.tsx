@@ -33,7 +33,12 @@ const fading = `${action} ${fadeForVolume}`;
 export function PlayerBar() {
   const sidePanel = useUi((s) => s.sidePanel);
   const toggleSidePanel = useUi((s) => s.toggleSidePanel);
-  const connectActive = useConnect((s) => Boolean(s.connectedDeviceId));
+  const connectedDeviceId = useConnect((s) => s.connectedDeviceId);
+  const activeRemoteId = useConnect((s) => s.activeRemoteId);
+  const remoteDeviceName = useConnect(
+    (s) => s.pairedDevices.find((d) => d.id === (s.activeRemoteId ?? s.connectedDeviceId))?.name ?? null,
+  );
+  const connectActive = Boolean(connectedDeviceId);
   const {
     nowPlaying,
     track,
@@ -121,11 +126,17 @@ export function PlayerBar() {
             {sidePanel === 'lyrics' ? <LyricsActiveIcon size={18} /> : <LyricsIcon size={18} />}
           </button>
           <button
-            className={fading}
+            className={`${fading}${activeRemoteId ? ' text-green' : connectActive ? ' text-green/80' : ''}`}
             aria-label="Connect to Phone (LAN)"
             aria-pressed={sidePanel === 'connect'}
             onClick={() => toggleSidePanel('connect')}
-            title="Connect to Phone (LAN)"
+            title={
+              activeRemoteId && remoteDeviceName
+                ? `Playing on ${remoteDeviceName}`
+                : connectActive && remoteDeviceName
+                  ? `Connected to ${remoteDeviceName}`
+                  : 'Connect to Phone (LAN)'
+            }
           >
             <ConnectIcon size={18} connected={connectActive} />
           </button>

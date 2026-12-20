@@ -486,6 +486,13 @@ const intent = () => partyHooks?.onIntent();
 
 /** Each load gets a number; an answer for an older one is dropped. */
 let loadToken = 0;
+let pendingLoadSeek: { token: number; sec: number } | null = null;
+function consumePendingSeek(token: number): number | null {
+  if (pendingLoadSeek?.token !== token) return null;
+  const sec = pendingLoadSeek.sec;
+  pendingLoadSeek = null;
+  return sec;
+}
 /** Canonical positions of the queue before shuffle, for turning it off again. */
 let canonical: Map<string, number> | null = null;
 
@@ -625,10 +632,16 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
   },
 
   seek(seconds) {
+    const clamped = Math.max(0, seconds);
+    const { status } = get();
+    if (status === 'loading') {
+      pendingLoadSeek = { token: loadToken, sec: clamped };
+    }
     const audio = getAudio();
     if (!audio) return;
     cancelCrossfade();
-    audio.currentTime = Math.max(0, Math.min(seconds, audio.duration || seconds));
+    const target = Number.isFinite(audio.duration) && audio.duration > 0 ? Math.min(clamped, audio.duration) : clamped;
+    audio.currentTime = target;
     updatePositionState();
     intent();
   },
@@ -745,6 +758,7 @@ async function startAt(at: number, { startSec = 0, auto = false, autoplay = true
   if (!entry) return;
   cancelCrossfade();
   const token = ++loadToken;
+  pendingLoadSeek = null;
 
   if (!extensionReady()) {
     const { findAddonUpgrade } = await import('@/data/addon/addonResolver');
@@ -812,6 +826,11 @@ async function startAt(at: number, { startSec = 0, auto = false, autoplay = true
     applyVolumes();
     const track = await deck.engine.load(entry.track.videoId, { startSec, autoplay });
     if (token !== loadToken) return;
+    const seekTarget = consumePendingSeek(token);
+    if (seekTarget !== null) {
+      const limit = Number.isFinite(deck.audio.duration) && deck.audio.duration > 0 ? deck.audio.duration : seekTarget;
+      deck.audio.currentTime = Math.max(0, Math.min(seekTarget, limit));
+    }
     applyTrack(track, entry.track);
     if (!autoplay) usePlayer.setState({ status: 'paused' });
     afterTrackStarted();
@@ -1153,14 +1172,22 @@ function bindElement(deck: Deck, n: number) {
   });
   for (const event of ['durationchange', 'ratechange', 'seeked'] as const) {
     element.addEventListener(event, () => {
-      if (inFront()) updatePositionState();
+      if (!inFront()) return;
+      updatePositionState();
+      if (event === 'seeked' || event === 'durationchange') {
+        notifyConnectEvent(event);
+      }
     });
   }
   element.addEventListener('play', () => {
-    if (inFront() && 'mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing';
+    if (!inFront()) return;
+    if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing';
+    notifyConnectEvent('state');
   });
   element.addEventListener('pause', () => {
-    if (inFront() && 'mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused';
+    if (!inFront()) return;
+    if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused';
+    notifyConnectEvent('state');
   });
 }
 
@@ -1261,6 +1288,10 @@ export const partyPlayer = {
 // ---- Raaga Connect's door (playback/connect/connectManager.ts) ----------------------
 
 const CONNECT_SOURCE: QueueSource = { title: 'Raaga Connect', type: 'queue' };
+const connectListeners = new Set<(event: 'seeked' | 'durationchange' | 'state') => void>();
+function notifyConnectEvent(event: 'seeked' | 'durationchange' | 'state') {
+  connectListeners.forEach((listener) => listener(event));
+}
 
 export const connectPlayer = {
   /** Loads a transferred queue at [index] & [startSec] and obeys [play], without a seek timer race. */
@@ -1283,6 +1314,47 @@ export const connectPlayer = {
     usePlayer.setState(patch);
     if (repeat !== undefined || shuffle !== undefined) saveSettings(usePlayer.getState());
     return startAt(clamped, { startSec: Math.max(0, startSec), autoplay: play });
+  },
+  play(): void {
+    if (graph?.dj.loopMixing) cancelCrossfade();
+    const audio = getAudio();
+    const { nowPlaying, status, index } = usePlayer.getState();
+    if (!nowPlaying) return;
+    void graph?.ctx.resume();
+    if (!audio || !audio.src || audio.readyState === 0 || status === 'error') {
+      void startAt(index, { startSec: audio?.currentTime ?? 0, autoplay: true });
+    } else if (audio.paused) {
+      void audio.play().catch((e: unknown) => trackLog.w(`connect play() refused: ${String(e)}`));
+    }
+    notifyConnectEvent('state');
+  },
+  pause(): void {
+    const audio = getAudio();
+    const { status } = usePlayer.getState();
+    if (graph?.dj.loopMixing || status === 'playing' || status === 'buffering' || status === 'loading') {
+      cancelCrossfade();
+    }
+    if (audio && !audio.paused) {
+      audio.pause();
+    } else if (status === 'loading' || status === 'buffering') {
+      // Cancel pending autoplay on the in-flight load without dropping the queued track.
+      ++loadToken;
+      usePlayer.setState({ status: 'paused' });
+    }
+    notifyConnectEvent('state');
+  },
+  next(): Promise<void> {
+    return advance(false).then(intent);
+  },
+  previous(): void {
+    usePlayer.getState().previous();
+  },
+  seek(seconds: number): void {
+    usePlayer.getState().seek(seconds);
+  },
+  subscribe(listener: (event: 'seeked' | 'durationchange' | 'state') => void): () => void {
+    connectListeners.add(listener);
+    return () => connectListeners.delete(listener);
   },
   setRepeat(repeat: RepeatMode): void {
     usePlayer.setState({ repeat });
