@@ -32,10 +32,10 @@ const CLIENT_TOKEN = 'https://clienttoken.spotify.com/v1/clienttoken';
 
 type Operation = 'libraryV3' | 'fetchPlaylist' | 'fetchLibraryTracks' | 'canvas' | 'searchTracks' | 'profileAttributes';
 
-/** The last hashes known to work (SpotifyLibrary.kt, SpotifyCanvasQuery.kt, and the bundle on 2026-10-16). */
+/** The last hashes known to work (SpotifyLibrary.kt, SpotifyCanvasQuery.kt, and live web-player bundle). */
 const KNOWN_HASHES: Record<Operation, string> = {
-  libraryV3: '390c78e5b951029bad359785e69b07b536a509c581cbcd0aded5e5067f187455',
-  fetchPlaylist: '21ea11a6ac75a5f3e01fd365d29c18e0a4a8b7dc09f89bbb5d73910190c6acaf',
+  libraryV3: '83c39c86ce0bd2f045ba068154ef1bf7a75483951fa1c7f1bf28a77b9540f38c',
+  fetchPlaylist: '9d10e82a075b6d371a5a8161fc8b1b802ca55971d52bb79d127a0251a432c57e',
   fetchLibraryTracks: '087278b20b743578a6262c2b0b4bcd20d879c503cc359a2285baf083ef944240',
   canvas: '575138ab27cd5c1b3e54da54d0a7cc8d85485402de26340c2145f0f6bb5e7a9f',
   searchTracks: 'b02683192a98dde7966b5e6655a79eeb62713eab703eda9902c932818dd52751',
@@ -93,12 +93,12 @@ export function secretsIn(script: string): { version: number; codes: number[] }[
 
 /** `"canvas","query","<64 hex>"`: SpotifyCanvasQuery.findQueryHash. */
 export function queryHashIn(script: string, operation: string): string | null {
-  return script.match(new RegExp(`["']${operation}["']\\s*,\\s*["']query["']\\s*,\\s*["']([0-9a-f]{64})["']`))?.[1] ?? null;
+  return script.match(new RegExp(`["']${operation}["']\\s*,\\s*["'](?:query|mutation)["']\\s*,\\s*["']([0-9a-f]{64})["']`))?.[1] ?? null;
 }
 
-async function text(url: string): Promise<string | null> {
+async function text(url: string, headers: Record<string, string> = {}): Promise<string | null> {
   try {
-    const response = await fetch(url, { credentials: 'omit' });
+    const response = await fetch(url, { credentials: 'omit', headers });
     return response.ok ? await response.text() : null;
   } catch {
     return null;
@@ -106,7 +106,7 @@ async function text(url: string): Promise<string | null> {
 }
 
 async function readWebPlayer(): Promise<WebPlayer> {
-  const html = (await text(`${WEB_PLAYER}/`)) ?? '';
+  const html = (await text(`${WEB_PLAYER}/`, { Accept: 'text/html', 'Accept-Language': 'en-US,en;q=0.9' })) ?? '';
   let clientVersion = '';
   const config = html.match(/<script id="appServerConfig" type="text\/plain">([^<]+)<\/script>/)?.[1];
   if (config) {
@@ -116,24 +116,28 @@ async function readWebPlayer(): Promise<WebPlayer> {
       /* stays empty */
     }
   }
-  const bundleUrl = html.match(/https:\/\/open\.spotifycdn\.com\/cdn\/build\/web-player\/web-player\.[0-9a-f]+\.js/)?.[0];
-  const bundle = bundleUrl ? ((await text(bundleUrl)) ?? '') : '';
+  const scriptUrls = [
+    ...new Set(html.match(/https:\/\/open\.spotifycdn\.com\/cdn\/build\/web-player\/[A-Za-z0-9._~-]+\.js/g) ?? []),
+  ].slice(0, 8);
+  const scripts = await Promise.all(scriptUrls.map((url) => text(url).then((body) => body ?? '')));
+  const combined = scripts.join('\n');
   // searchTracks is declared in the search route's chunk, which the player
   // loads on demand; its file name comes from the bundle's chunk table.
   let searchChunk = '';
-  const searchId = bundle.match(/(\d+):"xpui-routes-search"/)?.[1];
+  const searchId = combined.match(/(\d+):"xpui-routes-search"/)?.[1];
   if (searchId) {
-    for (const [, part] of bundle.matchAll(new RegExp(`\\b${searchId}:"([0-9a-f]{8})"`, 'g'))) {
+    for (const [, part] of combined.matchAll(new RegExp(`\\b${searchId}:"([0-9a-f]{8})"`, 'g'))) {
       searchChunk = (await text(`${CDN}xpui-routes-search.${part}.js`)) ?? '';
       if (searchChunk) break;
     }
   }
-  const secret = secretsIn(bundle)[0];
-  const found = Object.fromEntries(OPERATIONS.map((op) => [op, queryHashIn(bundle, op) ?? queryHashIn(searchChunk, op)]));
+  const secret = secretsIn(combined)[0];
+  const fullScript = `${combined}\n${searchChunk}`;
+  const found = Object.fromEntries(OPERATIONS.map((op) => [op, queryHashIn(fullScript, op)]));
   const complete = !!secret && !!clientVersion && OPERATIONS.every((op) => found[op]);
   if (!complete) console.warn('Raaga: Spotify web player read partially', { clientVersion: !!clientVersion, secret: secret?.version, found });
   return {
-    clientVersion: clientVersion || '1.2.77.0',
+    clientVersion: clientVersion || '1.3.16.756.gf283dd587821',
     secret: secret ?? KNOWN_SECRET,
     hashes: Object.fromEntries(OPERATIONS.map((op) => [op, found[op] ?? KNOWN_HASHES[op]])) as Record<Operation, string>,
     complete,

@@ -1,5 +1,9 @@
 import { create } from 'zustand';
+import type { DetectedExtension } from '@raaga/shared/bridge';
+import { config } from '@/config';
 import type { Track } from '@/data/music/types';
+import { extensionQueryKey } from '@/extension/useExtension';
+import { queryClient } from '@/lib/queryClient';
 import { connectPlayer, getPlayhead, usePlayer } from '@/state/player';
 import {
   agree,
@@ -153,9 +157,17 @@ export function remotePositionSec(status: StateMessage | null, statusAtMs: numbe
   return Math.max(0, clampedMs / 1000);
 }
 
+const CONNECT_WS_OPEN = 1;
+
+export interface ConnectSocket {
+  readonly readyState: number;
+  send(data: string | Uint8Array<ArrayBuffer>): void;
+  close(code?: number, reason?: string): void;
+}
+
 interface ActiveLink {
   deviceId: string;
-  ws: WebSocket;
+  ws: ConnectSocket;
   channel: CryptoChannel;
   send: (msg: ConnectMessage) => Promise<boolean>;
   close: () => void;
@@ -374,21 +386,23 @@ export function handleSessionMessage(fromId: string, msg: ConnectMessage) {
 
 type IncomingFrame = { text: string } | { bytes: Uint8Array } | { closed: true; reason: string };
 
-function openSocket(host: string, port: number): Promise<{
-  ws: WebSocket;
+function wrapSocket(
+  createRaw: () => { ws: ConnectSocket; wire: (h: SocketHandlers) => void },
+  failureMessage: string,
+): Promise<{
+  ws: ConnectSocket;
   next: (timeoutMs: number) => Promise<IncomingFrame>;
   drain: (cb: (frame: IncomingFrame) => void) => void;
 }> {
   return new Promise((resolve, reject) => {
-    const formattedHost = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
-    let ws: WebSocket;
+    let raw: { ws: ConnectSocket; wire: (h: SocketHandlers) => void };
     try {
-      ws = new WebSocket(`ws://${formattedHost}:${port}${CONNECT_PATH}`);
+      raw = createRaw();
     } catch (err) {
       reject(err);
       return;
     }
-    ws.binaryType = 'arraybuffer';
+
     const queue: IncomingFrame[] = [];
     let waiter: ((f: IncomingFrame) => void) | null = null;
     let closed = false;
@@ -406,68 +420,138 @@ function openSocket(host: string, port: number): Promise<{
 
     const connectTimer = setTimeout(() => {
       if (!opened) {
-        ws.close();
+        raw.ws.close();
         reject(new Error('Connection timed out'));
       }
     }, 4000);
 
-    ws.onopen = () => {
-      opened = true;
-      clearTimeout(connectTimer);
-      resolve({
-        ws,
-        next: (timeoutMs) => {
-          const queued = queue.shift();
-          if (queued) return Promise.resolve(queued);
-          return new Promise((res, rej) => {
-            const t = setTimeout(() => {
-              waiter = null;
-              rej(new Error('Timed out waiting for response'));
-            }, timeoutMs);
+    raw.wire({
+      onOpen: () => {
+        opened = true;
+        clearTimeout(connectTimer);
+        resolve({
+          ws: raw.ws,
+          next: (timeoutMs) => {
+            const queued = queue.shift();
+            if (queued) return Promise.resolve(queued);
+            return new Promise((res, rej) => {
+              const t = setTimeout(() => {
+                waiter = null;
+                rej(new Error('Timed out waiting for response'));
+              }, timeoutMs);
+              waiter = (item) => {
+                clearTimeout(t);
+                res(item);
+              };
+            });
+          },
+          drain: (cb) => {
+            for (const item of queue.splice(0)) cb(item);
             waiter = (item) => {
-              clearTimeout(t);
-              res(item);
+              cb(item);
+              if (!('closed' in item) && !closed) {
+                waiter = cb;
+              }
             };
-          });
-        },
-        drain: (cb) => {
-          for (const item of queue.splice(0)) cb(item);
-          waiter = (item) => {
-            cb(item);
-            if (!('closed' in item) && !closed) {
-              waiter = cb;
-            }
-          };
-        },
-      });
-    };
-
-    ws.onmessage = (e) => {
-      if (typeof e.data === 'string') push({ text: e.data });
-      else if (e.data instanceof ArrayBuffer) push({ bytes: new Uint8Array(e.data) });
-    };
-
-    ws.onerror = () => {
-      clearTimeout(connectTimer);
-      if (!closed) {
-        closed = true;
-        push({ closed: true, reason: 'error' });
-      }
-      if (!opened) {
-        reject(new Error(`WebSocket connection failed (check IP, port ${port}, or HTTPS mixed-content block)`));
-      }
-    };
-
-    ws.onclose = (e) => {
-      if (!closed) {
-        closed = true;
-        push({ closed: true, reason: e.reason || String(e.code) });
-      }
-    };
+          },
+        });
+      },
+      onMessage: (data) => {
+        if (typeof data === 'string') push({ text: data });
+        else if (data instanceof ArrayBuffer) push({ bytes: new Uint8Array(data) });
+      },
+      onError: (reason) => {
+        clearTimeout(connectTimer);
+        if (!closed) {
+          closed = true;
+          push({ closed: true, reason: reason || 'error' });
+        }
+        if (!opened) {
+          reject(new Error(reason || failureMessage));
+        }
+      },
+      onClose: (code, reason) => {
+        if (!closed) {
+          closed = true;
+          push({ closed: true, reason: reason || String(code) });
+        }
+      },
+    });
   });
 }
 
-function attachLink(deviceId: string, ws: WebSocket, channel: CryptoChannel, drain: (cb: (f: IncomingFrame) => void) => void) {
+interface SocketHandlers {
+  onOpen: () => void;
+  onMessage: (data: string | ArrayBuffer) => void;
+  onError: (reason?: string) => void;
+  onClose: (code: number, reason: string) => void;
+}
+
+async function resolveConnectExtension(): Promise<DetectedExtension | null> {
+  const existing = queryClient.getQueryData<DetectedExtension | null>(extensionQueryKey);
+  if (existing?.bridge) return existing;
+  try {
+    const { detectExtension } = await import('@raaga/shared/bridge');
+    return await detectExtension({ chromiumExtensionId: config.chromiumExtensionId, timeoutMs: 1500 });
+  } catch {
+    return null;
+  }
+}
+
+export async function openSocket(host: string, port: number): Promise<{
+  ws: ConnectSocket;
+  next: (timeoutMs: number) => Promise<IncomingFrame>;
+  drain: (cb: (frame: IncomingFrame) => void) => void;
+}> {
+  const formattedHost = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
+  const url = `ws://${formattedHost}:${port}${CONNECT_PATH}`;
+  const isHttps = typeof window !== 'undefined' && window.location.protocol === 'https:';
+
+  if (isHttps) {
+    const ext = await resolveConnectExtension();
+    const openBridgeSocket = ext?.bridge?.openSocket;
+    if (!openBridgeSocket || !ext.info.capabilities.includes('connect')) {
+      throw new Error(
+        'HTTPS blocks plain ws:// LAN connections. Install or update the Raaga Chrome Extension to connect from HTTPS, or run Web on http://localhost.',
+      );
+    }
+    return wrapSocket(
+      () => {
+        const sock = openBridgeSocket(url);
+        if (!sock) throw new Error('The Raaga extension could not open a WebSocket tunnel.');
+        return {
+          ws: sock,
+          wire: (h) => {
+            sock.onopen = () => h.onOpen();
+            sock.onmessage = (data) => h.onMessage(data);
+            sock.onerror = (reason) => h.onError(reason);
+            sock.onclose = (code, reason) => h.onClose(code, reason);
+          },
+        };
+      },
+      `Extension WebSocket tunnel failed (check IP and port ${port})`,
+    );
+  }
+
+  return wrapSocket(
+    () => {
+      const ws = new WebSocket(url);
+      ws.binaryType = 'arraybuffer';
+      return {
+        ws,
+        wire: (h) => {
+          ws.onopen = () => h.onOpen();
+          ws.onmessage = (e) => h.onMessage(e.data);
+          ws.onerror = () => h.onError();
+          ws.onclose = (e) => h.onClose(e.code, e.reason);
+        },
+      };
+    },
+    `WebSocket connection failed (check IP, port ${port}, or HTTPS mixed-content block)`,
+  );
+}
+
+function attachLink(deviceId: string, ws: ConnectSocket, channel: CryptoChannel, drain: (cb: (f: IncomingFrame) => void) => void) {
   activeLink?.close();
   let sendQueue: Promise<boolean> = Promise.resolve(true);
   const link: ActiveLink = {
@@ -476,11 +560,11 @@ function attachLink(deviceId: string, ws: WebSocket, channel: CryptoChannel, dra
     channel,
     send: (msg) => {
       const next = sendQueue.then(async () => {
-        if (ws.readyState !== WebSocket.OPEN) return false;
+        if (ws.readyState !== CONNECT_WS_OPEN) return false;
         try {
           const plain = textEncoder.encode(JSON.stringify(msg));
           const sealed = await channel.seal(plain);
-          if (ws.readyState !== WebSocket.OPEN) return false;
+          if (ws.readyState !== CONNECT_WS_OPEN) return false;
           ws.send(sealed);
           return true;
         } catch {

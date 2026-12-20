@@ -22,7 +22,7 @@ const SIGNING_COOKIES = ['SAPISID', '__Secure-3PAPISID', '__Secure-1PAPISID'];
 const SESSION_COOKIES = new Set([...SIGNING_COOKIES, 'SID', '__Secure-1PSID', '__Secure-3PSID']);
 
 /** Any recent WEB_REMIX version is accepted for the account endpoints (Innertube.kt keeps a fallback the same way). */
-const WEB_REMIX_VERSION = '1.20251006.03.00';
+const WEB_REMIX_VERSION = '1.20260707.12.00';
 /**
  * How many `X-Goog-AuthUser` indices are tried. Google allows ten logins per
  * browser, and the live ones needn't be contiguous: the user's jar had 1, 2

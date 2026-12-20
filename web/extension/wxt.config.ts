@@ -27,7 +27,7 @@ export default defineConfig({
   }),
   manifest: ({ browser }) => ({
     name: 'Raaga',
-    description: 'Connects the Raaga web player to YouTube Music, Spotify and Discord.',
+    description: 'Connects the Raaga web player to YouTube Music, Spotify, Discord and local devices.',
     homepage_url: SITE_ORIGINS[0],
     // `cookies` reads the YouTube session for signed-in requests (phase 5);
     // the cookies themselves never leave the extension (lib/ytAuth.ts).
@@ -66,7 +66,8 @@ export default defineConfig({
           },
         }
       : {
-          // Chromium pages message the extension directly.
+          // Chromium pages message the extension directly; Chrome 116+ keeps MV3 SWs alive while WebSockets are active.
+          minimum_chrome_version: '116',
           externally_connectable: { matches: matchPatternsFor(SITE_ORIGINS) },
           // Pins the unpacked extension's id so the page can address it
           // (scripts/gen-dev-key.mjs). The Web Store assigns its own id and

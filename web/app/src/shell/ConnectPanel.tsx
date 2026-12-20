@@ -12,6 +12,8 @@ import {
   X,
 } from 'lucide-react';
 import { ConnectIcon } from '@/components/icons/ConnectIcon';
+import { PrefetchLink } from '@/components/PrefetchLink';
+import { useExtension } from '@/extension/useExtension';
 import { useConnect } from '@/playback/connect/connectManager';
 import { CONNECT_DEFAULT_PORT } from '@/playback/connect/types';
 import { useUi } from '@/state/ui';
@@ -40,6 +42,9 @@ export function ConnectPanel() {
 
   const [address, setAddress] = useState(lastHost || '');
   const [error, setError] = useState<string | null>(null);
+  const extension = useExtension();
+  const hasConnectTunnel =
+    extension.state === 'present' && extension.extension.info.capabilities.includes('connect');
 
   const handleConnect = async (e: FormEvent) => {
     e.preventDefault();
@@ -92,13 +97,17 @@ export function ConnectPanel() {
       </div>
 
       <div className="flex-1 overflow-y-auto p-4 space-y-4">
-        {isInsecureOrigin && (
+        {(isInsecureOrigin || (isHttpsBlocked && !hasConnectTunnel)) && (
           <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-amber-300">
             <AlertTriangle size={16} className="mt-0.5 flex-none" />
             <p className="type-caption-1 leading-relaxed">
               {isHttpsBlocked ? (
                 <>
-                  This page is served over HTTPS. Browsers block plain <code>ws://</code> connections to LAN phones as mixed content. Use Raaga Desktop for automatic mDNS/hotspot Connect, or run Web locally over <code>http://localhost</code>.
+                  This page is served over HTTPS. Browsers block plain <code>ws://</code> connections to LAN phones as mixed content. Install or update the{' '}
+                  <PrefetchLink to="/extension" onClick={closeSidePanel} className="underline text-amber-200 hover:text-white">
+                    Raaga Chrome Extension
+                  </PrefetchLink>{' '}
+                  to connect over LAN from HTTPS, use Raaga Desktop, or open Web on <code>http://localhost</code>.
                 </>
               ) : (
                 <>

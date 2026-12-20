@@ -1,5 +1,6 @@
 import {
   BRIDGE_PROTOCOL,
+  CONNECT_PORT,
   errorResponse,
   EVENTS_PORT,
   isBridgeRequest,
@@ -9,6 +10,8 @@ import {
   type BridgeRequest,
   type BridgeResponse,
   type Capability,
+  type ConnectPortClientMessage,
+  type ConnectPortServerMessage,
 } from '@raaga/shared/bridge';
 import * as discord from '../lib/discord';
 import { grantedOrigins, lyricsFetch, requestOrigins } from '../lib/lyricsFetch';
@@ -24,7 +27,31 @@ const ALLOWED_ORIGINS = new Set(__SITE_ORIGINS__);
 const OWN_ORIGIN = new URL(browser.runtime.getURL('/')).origin;
 
 /** Grows as each phase lands its methods; Discord only in builds that include it. */
-const CAPABILITIES: Capability[] = ['yt', 'yt.auth', 'yt.stats', 'addon', 'lyrics', 'spotify', ...(discord.AVAILABLE ? (['discord'] as const) : [])];
+const CAPABILITIES: Capability[] = [
+  'yt',
+  'yt.auth',
+  'yt.stats',
+  'addon',
+  'lyrics',
+  'spotify',
+  ...(discord.AVAILABLE ? (['discord'] as const) : []),
+  ...(import.meta.env.FIREFOX ? [] : (['connect'] as const)),
+];
+
+function toBase64(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(binary);
+}
+
+function fromBase64(base64: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
 
 function originOf(sender: Browser.runtime.MessageSender): string | null {
   if (sender.origin) return sender.origin;
@@ -97,22 +124,30 @@ async function handle(request: BridgeRequest): Promise<BridgeResponse> {
         await requestOrigins((request as BridgeRequest<'lyrics.requestPermissions'>).params.origins ?? []);
         return okResponse<'lyrics.requestPermissions'>(request.id, {});
       case 'addon.fetch': {
-        const { url, method = 'GET', headers = {}, body } = (request as BridgeRequest<'addon.fetch'>).params;
-        const res = await fetch(url, {
+        const { url, method = 'GET', headers = {}, body, bodyEncoding } = (request as BridgeRequest<'addon.fetch'>).params;
+        const parsed = new URL(url);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          throw Object.assign(new Error(`addon.fetch doesn't serve ${parsed.protocol}`), { code: 'forbidden' });
+        }
+        const reqBody = body === undefined ? undefined : bodyEncoding === 'base64' ? fromBase64(body) : body;
+        const res = await fetch(parsed.toString(), {
           method,
           headers,
-          body: body ? body : undefined,
+          ...(reqBody !== undefined && { body: reqBody }),
+          credentials: 'omit',
+          signal: AbortSignal.timeout(20_000),
         });
-        const text = await res.text();
         const respHeaders: Record<string, string> = {};
         res.headers.forEach((v, k) => {
           respHeaders[k] = v;
         });
+        const type = res.headers.get('content-type') ?? '';
+        const textual = /json|text|javascript|xml|html|svg/.test(type) || !type;
         return okResponse<'addon.fetch'>(request.id, {
           status: res.status,
           headers: respHeaders,
-          body: text,
-          bodyEncoding: 'text',
+          body: textual ? await res.text() : toBase64(new Uint8Array(await res.arrayBuffer())),
+          bodyEncoding: textual ? 'text' : 'base64',
           url: res.url,
         });
       }
@@ -210,8 +245,8 @@ function broadcast(event: BridgeEvent): void {
   }
 }
 
-function acceptPort(port: Browser.runtime.Port): void {
-  if (port.name !== EVENTS_PORT || !port.sender || !allowed(port.sender)) {
+function acceptEventsPort(port: Browser.runtime.Port): void {
+  if (!port.sender || !allowed(port.sender)) {
     port.disconnect();
     return;
   }
@@ -222,6 +257,143 @@ function acceptPort(port: Browser.runtime.Port): void {
     clearTimeout(lastPortTimer);
     if (!ports.size) lastPortTimer = setTimeout(() => !ports.size && discord.allPagesClosed(), 30_000);
   });
+}
+
+function isAllowedConnectUrl(raw: string): URL | null {
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') return null;
+    if (parsed.pathname !== '/connect') return null;
+    if (!parsed.hostname) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function acceptConnectPort(port: Browser.runtime.Port): void {
+  if (!port.sender || !allowed(port.sender)) {
+    port.disconnect();
+    return;
+  }
+  let ws: WebSocket | null = null;
+  let openTimer: ReturnType<typeof setTimeout> | undefined;
+  let disconnected = false;
+
+  const post = (msg: ConnectPortServerMessage) => {
+    if (disconnected) return;
+    try {
+      port.postMessage(msg);
+    } catch {}
+  };
+
+  const cleanup = (code?: number, reason?: string) => {
+    clearTimeout(openTimer);
+    openTimer = undefined;
+    if (ws) {
+      const sock = ws;
+      ws = null;
+      sock.onopen = null;
+      sock.onmessage = null;
+      sock.onerror = null;
+      sock.onclose = null;
+      try {
+        if (sock.readyState === WebSocket.CONNECTING || sock.readyState === WebSocket.OPEN) {
+          sock.close(code ?? 1000, reason ?? 'bye');
+        }
+      } catch {}
+    }
+  };
+
+  port.onDisconnect.addListener(() => {
+    disconnected = true;
+    cleanup(1000, 'bye');
+  });
+
+  port.onMessage.addListener((raw) => {
+    const msg = raw as ConnectPortClientMessage | null;
+    if (!msg || typeof msg !== 'object') return;
+    if (msg.t === 'open') {
+      if (ws) return;
+      const target = isAllowedConnectUrl(msg.url);
+      if (!target) {
+        post({ t: 'closed', code: 1008, reason: 'Blocked Connect target URL' });
+        port.disconnect();
+        return;
+      }
+      try {
+        const sock = new WebSocket(target.toString());
+        sock.binaryType = 'arraybuffer';
+        ws = sock;
+        let opened = false;
+        openTimer = setTimeout(() => {
+          if (!opened) {
+            post({ t: 'closed', code: 1006, reason: 'Connection timed out' });
+            cleanup(1000, 'timeout');
+            try {
+              port.disconnect();
+            } catch {}
+          }
+        }, 5_000);
+        sock.onopen = () => {
+          opened = true;
+          clearTimeout(openTimer);
+          openTimer = undefined;
+          post({ t: 'opened' });
+        };
+        sock.onmessage = (event) => {
+          if (typeof event.data === 'string') {
+            post({ t: 'message', encoding: 'text', data: event.data });
+          } else if (event.data instanceof ArrayBuffer) {
+            post({ t: 'message', encoding: 'base64', data: toBase64(new Uint8Array(event.data)) });
+          }
+        };
+        sock.onerror = () => {
+          if (!opened) {
+            post({ t: 'closed', code: 1006, reason: `WebSocket connection failed (${target.host})` });
+            cleanup();
+            try {
+              port.disconnect();
+            } catch {}
+          }
+        };
+        sock.onclose = (event) => {
+          post({ t: 'closed', code: event.code, reason: event.reason || String(event.code) });
+          cleanup();
+          try {
+            port.disconnect();
+          } catch {}
+        };
+      } catch (err) {
+        post({ t: 'closed', code: 1006, reason: err instanceof Error ? err.message : String(err) });
+        port.disconnect();
+      }
+      return;
+    }
+    if (msg.t === 'send') {
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      ws.send(msg.encoding === 'base64' ? fromBase64(msg.data) : msg.data);
+      return;
+    }
+    if (msg.t === 'close') {
+      cleanup(msg.code ?? 1000, msg.reason ?? 'bye');
+      try {
+        port.disconnect();
+      } catch {}
+    }
+  });
+}
+
+function acceptPort(port: Browser.runtime.Port): void {
+  if (port.name === EVENTS_PORT) {
+    acceptEventsPort(port);
+    return;
+  }
+  if (port.name === CONNECT_PORT) {
+    acceptConnectPort(port);
+    return;
+  }
+  port.disconnect();
 }
 
 let lastPortTimer: ReturnType<typeof setTimeout> | undefined;

@@ -1,6 +1,6 @@
 {
-  "version": "0.4.6",
-  "builtAt": "2026-11-10T07:11:39.637Z",
+  "version": "0.4.7",
+  "builtAt": "2026-12-20T14:14:39.388Z",
   "files": {
     "chrome": "raaga-extension-chrome.zip",
     "firefox": "raaga-extension-firefox.xpi"

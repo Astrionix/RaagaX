@@ -1,6 +1,7 @@
 import {
   BRIDGE_CHANNEL,
   BRIDGE_PROTOCOL,
+  CONNECT_PORT,
   EVENTS_PORT,
   isBridgeEventMessage,
   isBridgeResponse,
@@ -9,9 +10,22 @@ import {
   type BridgeMethod,
   type BridgeRequest,
   type BridgeResponse,
+  type ConnectPortClientMessage,
+  type ConnectPortServerMessage,
   type ParamsOf,
   type ResultOf,
 } from './protocol';
+
+/** Minimal WebSocket-compatible handle backed either by native `WebSocket` or an extension port tunnel. */
+export interface BridgeSocket {
+  readyState: number;
+  send(data: string | Uint8Array<ArrayBuffer>): void;
+  close(code?: number, reason?: string): void;
+  onopen: (() => void) | null;
+  onmessage: ((data: string | ArrayBuffer) => void) | null;
+  onerror: ((reason: string) => void) | null;
+  onclose: ((code: number, reason: string) => void) | null;
+}
 
 /**
  * Page-side bridge. Two transports behind one call (prompt §4.2):
@@ -32,6 +46,8 @@ export interface Bridge {
    * its ports, so callers still re-read state when the tab regains focus.
    */
   subscribe(listener: (event: BridgeEvent) => void): () => void;
+  /** Opens a LAN Raaga Connect WebSocket via the extension worker (bypasses HTTPS mixed content). */
+  openSocket?(url: string): BridgeSocket | null;
 }
 
 export interface CallOptions {
@@ -98,9 +114,25 @@ function withDeadline<T>(
 // ---- Chromium: externally_connectable ---------------------------------------
 
 interface ChromePortLike {
+  postMessage?(message: unknown): void;
   onMessage: { addListener(listener: (message: unknown) => void): void };
   onDisconnect: { addListener(listener: () => void): void };
   disconnect(): void;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(binary);
+}
+
+function base64ToArrayBuffer(base64: string): ArrayBuffer {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes.buffer;
 }
 
 interface ChromeRuntimeLike {
@@ -190,6 +222,87 @@ export function externalBridge(extensionId: string): Bridge | null {
           return null;
         }
       }, listener);
+    },
+    openSocket(url) {
+      if (!runtime.connect) return null;
+      let port: ChromePortLike;
+      try {
+        port = runtime.connect(extensionId, { name: CONNECT_PORT });
+      } catch {
+        return null;
+      }
+      let opened = false;
+      let closed = false;
+      const socket: BridgeSocket = {
+        readyState: 0,
+        onopen: null,
+        onmessage: null,
+        onerror: null,
+        onclose: null,
+        send(data) {
+          if (socket.readyState !== 1) return;
+          const msg: ConnectPortClientMessage =
+            typeof data === 'string'
+              ? { t: 'send', encoding: 'text', data }
+              : { t: 'send', encoding: 'base64', data: bytesToBase64(data) };
+          try {
+            port.postMessage?.(msg);
+          } catch {}
+        },
+        close(code, reason) {
+          if (closed) return;
+          closed = true;
+          socket.readyState = 3;
+          try {
+            const msg: ConnectPortClientMessage = { t: 'close', ...(code !== undefined && { code }), ...(reason && { reason }) };
+            port.postMessage?.(msg);
+          } catch {}
+          try {
+            port.disconnect();
+          } catch {}
+          socket.onclose?.(code ?? 1000, reason ?? 'closed');
+        },
+      };
+
+      const closeFromRemote = (code = 1006, reason = 'closed') => {
+        if (closed) return;
+        closed = true;
+        socket.readyState = 3;
+        if (!opened) socket.onerror?.(reason);
+        socket.onclose?.(code, reason);
+        try {
+          port.disconnect();
+        } catch {}
+      };
+
+      port.onMessage.addListener((raw) => {
+        const msg = raw as ConnectPortServerMessage | null;
+        if (!msg || typeof msg !== 'object') return;
+        if (msg.t === 'opened') {
+          if (closed) return;
+          opened = true;
+          socket.readyState = 1;
+          socket.onopen?.();
+        } else if (msg.t === 'message') {
+          if (closed) return;
+          socket.onmessage?.(msg.encoding === 'base64' ? base64ToArrayBuffer(msg.data) : msg.data);
+        } else if (msg.t === 'closed') {
+          closeFromRemote(msg.code ?? 1006, msg.reason ?? 'closed');
+        }
+      });
+
+      port.onDisconnect.addListener(() => {
+        const lastError = runtime.lastError?.message;
+        closeFromRemote(1006, lastError || 'Extension port disconnected');
+      });
+
+      try {
+        const openMsg: ConnectPortClientMessage = { t: 'open', url };
+        port.postMessage?.(openMsg);
+      } catch (err) {
+        closeFromRemote(1006, err instanceof Error ? err.message : String(err));
+      }
+      return socket;
     },
   };
 }

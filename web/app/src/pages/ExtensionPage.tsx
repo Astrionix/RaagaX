@@ -1,4 +1,4 @@
-import { ChevronRight } from 'lucide-react';
+import { ChevronRight, Smartphone } from 'lucide-react';
 import { useState, type ComponentType } from 'react';
 import { FaChrome, FaFirefoxBrowser } from 'react-icons/fa';
 import { SiDiscord, SiSpotify, SiYoutubemusic } from 'react-icons/si';
@@ -25,17 +25,15 @@ interface Download {
 }
 
 /**
- * The two builds, as published (extension.json): the zip and the folder in it
- * carry the version, "raaga-extension-chrome (0.4.3)". Before that file
- * has loaded, the configured URLs and the unversioned names stand in.
+ * The two builds, as published (extension.json): the zip holds manifest.json
+ * at its root so loading the extracted folder works directly.
  */
 function downloadsFor(published: PublishedExtension | null): Download[] {
-  const folder = (browser: Browser) => `raaga-extension-${browser}${published ? ` (${published.version})` : ''}`;
   return [
     {
       browser: 'chrome',
       title: 'Download for Chrome',
-      detail: 'Chrome, Edge, Brave and other Chromium browsers',
+      detail: `${published ? `v${published.version} · ` : ''}Chrome, Edge, Brave and other Chromium browsers`,
       href: published ? downloadUrl(published.files.chrome) : config.extensionChromeUrl,
       Icon: FaChrome,
       steps: [
@@ -88,6 +86,7 @@ const INTEGRATIONS: Integration[] = [
   { name: 'YouTube Music', Icon: SiYoutubemusic, color: '#ff0033', capability: 'yt', ready: 'Playback ready · not signed in' },
   { name: 'Spotify', Icon: SiSpotify, color: '#1ed760', capability: 'spotify', ready: 'Not connected' },
   { name: 'Discord', Icon: SiDiscord, color: '#5865f2', capability: 'discord', ready: 'Off' },
+  { name: 'Connect to Phone (LAN)', Icon: Smartphone, color: '#10b981', capability: 'connect', ready: 'HTTPS tunnel ready' },
 ];
 
 /** YouTube Music's row: who requests act as, once the extension reports it. */
@@ -103,6 +102,7 @@ function youtubeStatus(auth: YtAuthStatus): string | null {
 function integrationStatus(status: ExtensionStatus, integration: Integration, auth: YtAuthStatus): string {
   if (status.state === 'checking') return 'Checking…';
   if (status.state === 'missing') return 'Needs the extension';
+  if (integration.capability === 'connect' && status.extension.info.browser === 'firefox') return 'Chromium / Desktop only';
   if (!status.extension.info.capabilities.includes(integration.capability)) return 'Not available in this version yet';
   return (integration.capability === 'yt' && youtubeStatus(auth)) || integration.ready;
 }
@@ -188,8 +188,8 @@ export default function ExtensionPage() {
           </>
         )}
         <p className={settingsUi.footer}>
-          The extension does the networking and sign-in work a web page isn’t allowed to do. Addons and most lyric
-          providers work without it.
+          The extension does the networking and sign-in work a web page isn’t allowed to do, including LAN Connect from
+          HTTPS. Addons and most lyric providers work without it.
         </p>
 
         <h2 className={settingsUi.sectionHeader}>Get the extension</h2>

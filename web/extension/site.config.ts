@@ -30,7 +30,7 @@ export const SITE_ORIGINS: string[] = (
     RAAGA_ME_ORIGIN,
     ...(process.env.RAAGA_STORE_BUILD === '1'
       ? []
-      : [DEV_ORIGIN, 'http://localhost:4173', 'http://localhost:3000']),
+      : [DEV_ORIGIN, 'http://127.0.0.1:5173', 'http://localhost:4173', 'http://127.0.0.1:4173', 'http://localhost:3000']),
   ].join(',')
 )
   .split(',')

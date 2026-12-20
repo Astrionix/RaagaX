@@ -40,11 +40,15 @@ vi.mock('@/state/player', () => ({
 const {
   connectTrackToTrack,
   handleSessionMessage,
+  openSocket,
   parseConnectAddress,
   remotePositionSec,
   trackToConnectTrack,
   useConnect,
 } = await import('./connectManager');
+const { externalBridge, CONNECT_PORT } = await import('@raaga/shared/bridge');
+const { queryClient } = await import('@/lib/queryClient');
+const { extensionQueryKey } = await import('@/extension/useExtension');
 
 describe('connectManager protocol & address handling', () => {
   beforeEach(() => {
@@ -165,5 +169,65 @@ describe('connectManager protocol & address handling', () => {
         now - 20_000,
       ),
     ).toBe(100);
+  });
+
+  it('tunnels ws:// LAN Connect through externalBridge on HTTPS pages', async () => {
+    const sentToPort: unknown[] = [];
+    let onMsgListener: ((m: unknown) => void) | null = null;
+    const portMock = {
+      postMessage: vi.fn((msg: unknown) => sentToPort.push(msg)),
+      onMessage: {
+        addListener: (cb: (m: unknown) => void) => {
+          onMsgListener = cb;
+        },
+      },
+      onDisconnect: { addListener: vi.fn() },
+      disconnect: vi.fn(),
+    };
+    const origChrome = (globalThis as { chrome?: unknown }).chrome;
+    (globalThis as { chrome?: unknown }).chrome = {
+      runtime: {
+        sendMessage: vi.fn(),
+        connect: vi.fn((_extId: string, info: { name: string }) => {
+          expect(info.name).toBe(CONNECT_PORT);
+          queueMicrotask(() => onMsgListener?.({ t: 'opened' }));
+          return portMock;
+        }),
+      },
+    };
+    const prevHref = window.location.href;
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: new URL('https://web.raaga.me/'),
+    });
+
+    try {
+      const bridge = externalBridge('pkddffeebcmhhanjcigilehaeonkkfih')!;
+      queryClient.setQueryData(extensionQueryKey, {
+        bridge,
+        info: { version: '0.4.7', protocol: 1, browser: 'chromium', capabilities: ['connect'] },
+      });
+
+      const conn = await openSocket('192.168.1.50', 47232);
+      expect(sentToPort[0]).toEqual({ t: 'open', url: 'ws://192.168.1.50:47232/connect' });
+
+      conn.ws.send('{"t":"hello"}');
+      conn.ws.send(new Uint8Array([1, 2, 3]));
+      expect(sentToPort[1]).toEqual({ t: 'send', encoding: 'text', data: '{"t":"hello"}' });
+      expect(sentToPort[2]).toEqual({ t: 'send', encoding: 'base64', data: 'AQID' });
+
+      onMsgListener?.({ t: 'message', encoding: 'text', data: '{"t":"pong"}' });
+      onMsgListener?.({ t: 'message', encoding: 'base64', data: 'BAUG' });
+      expect(await conn.next(500)).toEqual({ text: '{"t":"pong"}' });
+      const bin = await conn.next(500);
+      expect('bytes' in bin && Array.from(bin.bytes)).toEqual([4, 5, 6]);
+
+      conn.ws.close(1000, 'done');
+      expect(sentToPort[3]).toEqual({ t: 'close', code: 1000, reason: 'done' });
+    } finally {
+      queryClient.setQueryData(extensionQueryKey, null);
+      Object.defineProperty(window, 'location', { configurable: true, value: new URL(prevHref) });
+      (globalThis as { chrome?: unknown }).chrome = origChrome;
+    }
   });
 });

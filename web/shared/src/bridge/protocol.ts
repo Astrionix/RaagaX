@@ -15,8 +15,21 @@ export const BRIDGE_CHANNEL = 'raaga-bridge';
 /** The long-lived port the extension pushes `BridgeEvent`s on. */
 export const EVENTS_PORT = 'raaga-events';
 
+/** Port name for proxying a Raaga Connect LAN WebSocket through Chromium extension background. */
+export const CONNECT_PORT = 'raaga-connect';
+
 /** What the installed extension can do; `ping` reports it. */
-export type Capability = 'yt' | 'yt.auth' | 'yt.stats' | 'addon' | 'lyrics' | 'spotify' | 'discord';
+export type Capability = 'yt' | 'yt.auth' | 'yt.stats' | 'addon' | 'lyrics' | 'spotify' | 'discord' | 'connect';
+
+export type ConnectPortClientMessage =
+  | { t: 'open'; url: string }
+  | { t: 'send'; encoding: 'text' | 'base64'; data: string }
+  | { t: 'close'; code?: number; reason?: string };
+
+export type ConnectPortServerMessage =
+  | { t: 'opened' }
+  | { t: 'message'; encoding: 'text' | 'base64'; data: string }
+  | { t: 'closed'; code?: number; reason?: string };
 
 export type BrowserFamily = 'chromium' | 'firefox';
 
