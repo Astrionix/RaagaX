@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { YTMusic } from 'youtubei.js';
+import { parseHomeResponse } from './api';
 import { mapAlbum, mapArtist, mapCategories, mapHome, mapPlaylist, mapSearch, mapShelves, mapSuggestions } from './mappers';
 
 // Real responses captured by web/scripts/capture-fixtures.mjs (prompt §0:
@@ -28,6 +29,204 @@ describe('home', () => {
     }
     // This capture (signed out) holds playlist and album carousels only.
     expect(shelves.every((s) => s.layout === 'square' || s.layout === 'video')).toBe(true);
+  });
+
+  it('tolerates and maps MusicGridCarouselShelfView and unknown sections on initial Home load', async () => {
+    const raw = fixture('browse-home') as {
+      contents: {
+        singleColumnBrowseResultsRenderer: {
+          tabs: Array<{
+            tabRenderer: {
+              selected?: boolean;
+              content: {
+                sectionListRenderer: {
+                  contents: unknown[];
+                  continuations?: Array<{ nextContinuationData?: { continuation?: string } }>;
+                };
+              };
+            };
+          }>;
+        };
+      };
+    };
+    const sectionList = raw.contents.singleColumnBrowseResultsRenderer.tabs[0]!.tabRenderer.content.sectionListRenderer;
+    const baseCount = mapHome(new YTMusic.HomeFeed(response('browse-home'), actions)).length;
+
+    const gridCarousel = {
+      musicGridCarouselShelfView: {
+        header: {
+          musicCarouselShelfBasicHeaderRenderer: {
+            title: { runs: [{ text: 'Quick picks' }] },
+            moreContentButton: {
+              buttonRenderer: {
+                navigationEndpoint: { browseEndpoint: { browseId: 'FEmusic_quick_picks' } },
+              },
+            },
+          },
+        },
+        contents: [
+          {
+            musicResponsiveListItemRenderer: {
+              flexColumns: [
+                {
+                  musicResponsiveListItemFlexColumnRenderer: {
+                    text: {
+                      runs: [
+                        {
+                          text: 'Nattu Nattu',
+                          navigationEndpoint: {
+                            watchEndpoint: {
+                              videoId: 'OsU0CGZoV8E',
+                              watchEndpointMusicSupportedConfigs: {
+                                watchEndpointMusicConfig: { musicVideoType: 'MUSIC_VIDEO_TYPE_ATV' },
+                              },
+                            },
+                          },
+                        },
+                      ],
+                    },
+                  },
+                },
+                {
+                  musicResponsiveListItemFlexColumnRenderer: {
+                    text: { runs: [{ text: 'Rahul Sipligunj' }] },
+                  },
+                },
+              ],
+              thumbnail: {
+                musicThumbnailRenderer: {
+                  thumbnail: { thumbnails: [{ url: 'https://lh3.googleusercontent.com/cover=w544-h544', width: 544, height: 544 }] },
+                },
+              },
+              playlistItemData: { videoId: 'OsU0CGZoV8E' },
+            },
+          },
+        ],
+      },
+    };
+
+    const lockupGridCarousel = {
+      musicGridCarouselShelfView: {
+        header: {
+          sectionHeaderViewModel: {
+            headline: { content: 'Fresh albums' },
+          },
+        },
+        contents: [
+          {
+            lockupViewModel: {
+              contentId: 'MPREb_testAlbum1',
+              contentType: 'ALBUM',
+              metadata: {
+                lockupMetadataViewModel: {
+                  title: { content: 'Midnight Signals' },
+                  metadata: {
+                    contentMetadataViewModel: {
+                      metadataRows: [{ metadataParts: [{ text: { content: 'Album' } }, { text: { content: 'Various Artists' } }] }],
+                    },
+                  },
+                },
+              },
+              contentImage: {
+                thumbnailViewModel: {
+                  image: {
+                    sources: [{ url: 'https://lh3.googleusercontent.com/album=w544-h544', width: 544, height: 544 }],
+                  },
+                },
+              },
+            },
+          },
+        ],
+      },
+    };
+
+    const tasteBuilder = { musicTasteBuilderShelfRenderer: { someUnsupportedFlag: true } };
+
+    sectionList.contents.unshift(gridCarousel, tasteBuilder);
+    sectionList.contents.push(lockupGridCarousel);
+
+    const parsed = await parseHomeResponse(raw);
+    expect(parsed.shelves.length).toBe(baseCount + 2);
+    expect(parsed.shelves[0]?.title).toBe('Quick picks');
+    expect(parsed.shelves[0]?.layout).toBe('tracks');
+    expect(parsed.shelves[0]?.seeAll).toEqual({ browseId: 'FEmusic_quick_picks', params: null });
+    expect(parsed.shelves[0]?.items[0]?.id).toBe('OsU0CGZoV8E');
+
+    const lockupShelf = parsed.shelves.find((s) => s.title === 'Fresh albums');
+    expect(lockupShelf?.layout).toBe('square');
+    expect(lockupShelf?.items[0]).toMatchObject({
+      id: 'MPREb_testAlbum1',
+      kind: 'album',
+      title: 'Midnight Signals',
+      subtitle: 'Album • Various Artists',
+      thumbnail: 'https://lh3.googleusercontent.com/album=w544-h544',
+    });
+  });
+
+  it('parses Home continuations with MusicGridCarouselShelfView and handles empty continuation cleanly', async () => {
+    const continuationRaw = {
+      continuationContents: {
+        sectionListContinuation: {
+          contents: [
+            {
+              musicGridCarouselShelfView: {
+                header: { sectionHeaderViewModel: { headline: { content: 'Trending Grid' } } },
+                contents: [
+                  {
+                    musicTwoRowItemRenderer: {
+                      title: { runs: [{ text: 'Night Drive' }] },
+                      subtitle: { runs: [{ text: 'Playlist • Raaga' }] },
+                      navigationEndpoint: { browseEndpoint: { browseId: 'VLPL_night_drive' } },
+                      thumbnailRenderer: {
+                        musicThumbnailRenderer: {
+                          thumbnail: { thumbnails: [{ url: 'https://lh3.googleusercontent.com/pl=w544-h544', width: 544, height: 544 }] },
+                        },
+                      },
+                    },
+                  },
+                ],
+              },
+            },
+            {
+              musicGridCarouselShelfView: {
+                header: { carouselTitleViewModel: { title: 'Column Picks' } },
+                columns: [
+                  {
+                    items: [
+                      {
+                        lockupViewModel: {
+                          contentId: 'MPREb_colAlbum1',
+                          contentType: 'ALBUM',
+                          metadata: { lockupMetadataViewModel: { title: { content: 'Echoes' } } },
+                          contentImage: {
+                            thumbnailViewModel: {
+                              image: { sources: [{ url: 'https://lh3.googleusercontent.com/col=w544-h544', width: 544, height: 544 }] },
+                            },
+                          },
+                        },
+                      },
+                    ],
+                  },
+                ],
+              },
+            },
+            { musicTasteBuilderShelfRenderer: { ignored: true } },
+          ],
+          continuations: [{ nextContinuationData: { continuation: 'next-home-token-2' } }],
+        },
+      },
+    };
+
+    const page = await parseHomeResponse(continuationRaw);
+    expect(page.continuation).toBe('next-home-token-2');
+    expect(page.shelves).toHaveLength(2);
+    expect(page.shelves[0]?.title).toBe('Trending Grid');
+    expect(page.shelves[0]?.items[0]?.id).toBe('VLPL_night_drive');
+    expect(page.shelves[1]?.title).toBe('Column Picks');
+    expect(page.shelves[1]?.items[0]?.id).toBe('MPREb_colAlbum1');
+
+    const ended = await parseHomeResponse({});
+    expect(ended).toEqual({ shelves: [], continuation: null });
   });
 });
 

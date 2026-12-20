@@ -25,10 +25,16 @@ import type {
 
 type AnyNode = { type: string } & Record<string, unknown>;
 type Thumb = { url: string; width: number; height: number };
-type TextLike = { text?: string; runs?: { text: string; bold?: boolean }[] } | undefined | null;
+type TextLike = { text?: string; content?: string; runs?: { text: string; bold?: boolean }[] } | undefined | null;
 
-const text = (value: TextLike | string | undefined): string =>
-  typeof value === 'string' ? value : (value?.text ?? '').trim();
+const text = (value: TextLike | string | undefined): string => {
+  if (typeof value === 'string') return value.trim();
+  if (!value) return '';
+  if (typeof value.text === 'string') return value.text.trim();
+  if (Array.isArray(value.runs)) return value.runs.map((r) => r.text ?? '').join('').trim();
+  if (typeof value.content === 'string') return value.content.trim();
+  return '';
+};
 
 function largest(thumbs: Thumb[] | undefined | null): string | null {
   if (!thumbs?.length) return null;
@@ -139,10 +145,65 @@ export function mapTwoRowItem(node: YTNodes.MusicTwoRowItem): MusicItem | null {
   };
 }
 
+function lockupKind(contentType: string | undefined, id: string, wide: boolean): ItemKind {
+  switch (contentType) {
+    case 'ALBUM':
+      return 'album';
+    case 'PLAYLIST':
+      return 'playlist';
+    case 'CHANNEL':
+      return 'artist';
+    case 'PODCAST':
+      return 'podcast';
+    case 'VIDEO': {
+      const byId = kindOf(undefined, id);
+      if (byId !== 'unknown') return byId;
+      return wide ? 'video' : 'song';
+    }
+  }
+  return kindOf(undefined, id);
+}
+
+export function mapLockupItem(node: YTNodes.LockupView): MusicItem | null {
+  const onTap = node.renderer_context?.command_context?.on_tap;
+  const linked = linkOf(onTap)?.browseId;
+  const videoId = (onTap?.payload as { videoId?: string } | undefined)?.videoId;
+  const id = node.content_id || linked || videoId;
+  if (!id) return null;
+
+  const contentImage = node.content_image as AnyNode | null | undefined;
+  const thumbNode =
+    contentImage?.type === 'CollectionThumbnailView'
+      ? ((contentImage as unknown as YTNodes.CollectionThumbnailView).primary_thumbnail as { image?: Thumb[] } | null | undefined)
+      : (contentImage as { image?: Thumb[] } | null | undefined);
+  const thumbs = thumbNode?.image;
+  const firstThumb = thumbs?.[0];
+  const wide = !!firstThumb && firstThumb.width > firstThumb.height * 1.2;
+  const subtitle = (node.metadata?.metadata?.metadata_rows ?? [])
+    .flatMap((row) => row.metadata_parts ?? [])
+    .map((part) => text(part.text))
+    .filter(Boolean)
+    .join(' • ');
+
+  return {
+    kind: lockupKind(node.content_type, id, wide),
+    id,
+    title: text(node.metadata?.title),
+    subtitle,
+    artists: [],
+    album: null,
+    thumbnail: largest(thumbs),
+    wide,
+    durationSec: null,
+    explicit: false,
+  };
+}
+
 export function mapItem(node: unknown): MusicItem | null {
   const n = node as AnyNode | null;
   if (n?.type === 'MusicResponsiveListItem') return mapResponsiveItem(n as unknown as YTNodes.MusicResponsiveListItem);
   if (n?.type === 'MusicTwoRowItem') return mapTwoRowItem(n as unknown as YTNodes.MusicTwoRowItem);
+  if (n?.type === 'LockupView') return mapLockupItem(n as unknown as YTNodes.LockupView);
   return null;
 }
 
@@ -177,6 +238,64 @@ function layoutFor(items: MusicItem[], fromList: boolean): ShelfLayout {
   return 'square';
 }
 
+interface ExtractedShelfItem {
+  item: MusicItem;
+  fromList: boolean;
+}
+
+const SHELF_LIST_KEYS = ['contents', 'items', 'carousel_items', 'columns', 'rows', 'grid_items'] as const;
+const SHELF_CHILD_KEYS = ['item', 'carousel_item', 'content', 'card'] as const;
+
+function collectShelfEntries(node: unknown, depth = 0): ExtractedShelfItem[] {
+  const mapped = mapItem(node);
+  if (mapped) {
+    const type = (node as AnyNode | null)?.type;
+    return [{ item: mapped, fromList: type === 'MusicResponsiveListItem' }];
+  }
+  if (depth >= 3 || !node || typeof node !== 'object') return [];
+  const obj = node as Record<string, unknown>;
+  const out: ExtractedShelfItem[] = [];
+  for (const key of SHELF_LIST_KEYS) {
+    const list = obj[key];
+    if (Array.isArray(list)) {
+      for (const entry of list) out.push(...collectShelfEntries(entry, depth + 1));
+    }
+  }
+  for (const key of SHELF_CHILD_KEYS) {
+    const child = obj[key];
+    if (child && typeof child === 'object') out.push(...collectShelfEntries(child, depth + 1));
+  }
+  return out;
+}
+
+function shelfViewHeader(n: AnyNode): { title: string; strapline: string | null; seeAll: BrowseLink | null } {
+  const rawHeader = n.header as AnyNode | undefined;
+  const header = (rawHeader?.header as AnyNode | undefined) ?? rawHeader;
+  const title = text(
+    (header?.title ?? header?.headline ?? header?.title_text ?? header?.title_formatted ?? n.title ?? n.headline) as
+      | TextLike
+      | string
+      | undefined,
+  );
+  const strapline =
+    text((header?.strapline ?? header?.subtitle ?? n.strapline ?? n.subtitle) as TextLike | string | undefined) || null;
+  const more = (header?.more_content ??
+    header?.more_button ??
+    header?.action_button ??
+    header?.view_all_button ??
+    n.more_content ??
+    n.more_button) as AnyNode | undefined;
+  const seeAll =
+    linkOf(more?.endpoint) ??
+    linkOf(more?.on_tap) ??
+    linkOf((more?.command_context as AnyNode | undefined)?.on_tap) ??
+    linkOf(header?.endpoint) ??
+    linkOf((header?.renderer_context as { command_context?: { on_tap?: unknown } } | undefined)?.command_context?.on_tap) ??
+    linkOf(n.endpoint) ??
+    null;
+  return { title, strapline, seeAll };
+}
+
 export function mapShelf(node: unknown): Shelf | null {
   const n = node as AnyNode;
   if (n?.type === 'MusicCarouselShelf') {
@@ -204,6 +323,19 @@ export function mapShelf(node: unknown): Shelf | null {
       seeAll: linkOf(shelf.endpoint) ?? linkOf(shelf.bottom_button?.endpoint),
     };
   }
+  if (n?.type === 'MusicGridCarouselShelfView' || n?.type === 'GridShelfView' || (typeof n?.type === 'string' && /ShelfView$/i.test(n.type))) {
+    const extracted = collectShelfEntries(n);
+    const items = extracted.map((e) => e.item);
+    const { title, strapline, seeAll } = shelfViewHeader(n);
+    if (!items.length || !title) return null;
+    return {
+      title,
+      strapline,
+      layout: layoutFor(items, extracted[0]?.fromList ?? false),
+      items,
+      seeAll,
+    };
+  }
   return null;
 }
 
@@ -213,7 +345,7 @@ export function mapShelves(sections: readonly unknown[] | undefined): Shelf[] {
 
 // ---- Pages ---------------------------------------------------------------------
 
-export function mapHome(feed: Pick<YTMusic.HomeFeed, 'sections'>): Shelf[] {
+export function mapHome(feed: { sections?: readonly unknown[] }): Shelf[] {
   return mapShelves(feed.sections);
 }
 

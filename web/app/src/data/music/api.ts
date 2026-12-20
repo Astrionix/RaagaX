@@ -1,4 +1,4 @@
-import type { YTMusic, YTNodes } from 'youtubei.js/web';
+import type { IRawResponse, YTMusic, YTNodes } from 'youtubei.js/web';
 import type { Candidate } from '@/playback/queue/builder';
 import { getInnertube, getMusicClient, getSignedInnertube } from '@/playback/youtube/innertube';
 import { isExactArtistMatch, normalizedArtistName } from '@/lib/artistCredits';
@@ -53,16 +53,66 @@ async function orEnd<T>(nextPage: () => Promise<Paged<T>>, empty: T): Promise<Pa
   }
 }
 
-function homePage(feed: YTMusic.HomeFeed): Paged<Shelf[]> {
+export interface ParsedHomePage {
+  shelves: Shelf[];
+  continuation: string | null;
+}
+
+/**
+ * Parses a raw `/browse` response for `FEmusic_home` (initial or continuation)
+ * without `youtubei.js`'s strict `.as(MusicCarouselShelf, ...)` section cast so
+ * personalized/new shelf renderers such as `MusicGridCarouselShelfView` never
+ * crash Home.
+ */
+export async function parseHomeResponse(data: unknown): Promise<ParsedHomePage> {
+  const { Parser, SectionListContinuation, YTNodes } = await import('youtubei.js/web');
+  const page = Parser.parseResponse(data as IRawResponse);
+
+  if (page.continuation_contents) {
+    if (page.continuation_contents.is(SectionListContinuation)) {
+      return {
+        shelves: mapHome({ sections: page.continuation_contents.contents ?? [] }),
+        continuation: page.continuation_contents.continuation || null,
+      };
+    }
+    return { shelves: [], continuation: null };
+  }
+
+  const root = page.contents?.is_node ? page.contents.item() : null;
+  const tab = root?.is(YTNodes.SingleColumnBrowseResults)
+    ? (root.tabs.find((t) => t.selected) ?? root.tabs[0])
+    : null;
+  const sectionList =
+    (tab?.content?.is(YTNodes.SectionList) ? tab.content : null) ??
+    page.contents_memo?.getType(YTNodes.SectionList)?.[0] ??
+    null;
+
+  if (!sectionList) return { shelves: [], continuation: null };
   return {
-    data: mapHome(feed),
-    next: feed.has_continuation ? () => orEnd(async () => homePage(await feed.getContinuation()), []) : null,
+    shelves: mapHome({ sections: sectionList.contents }),
+    continuation: sectionList.continuation || null,
+  };
+}
+
+function homePage(
+  parsed: ParsedHomePage,
+  loadContinuation: (continuation: string) => Promise<ParsedHomePage>,
+): Paged<Shelf[]> {
+  const token = parsed.continuation;
+  return {
+    data: parsed.shelves,
+    next: token ? () => orEnd(async () => homePage(await loadContinuation(token), loadContinuation), []) : null,
   };
 }
 
 export async function fetchHome(): Promise<Paged<Shelf[]>> {
   const yt = await getMusicClient();
-  return homePage(await yt.music.getHomeFeed());
+  const load = async (params: { browseId?: string; continuation?: string }) => {
+    const response = await yt.actions.execute('/browse', { ...params, client: 'YTMUSIC' });
+    return parseHomeResponse(response.data);
+  };
+  const initial = await load({ browseId: 'FEmusic_home' });
+  return homePage(initial, (continuation) => load({ continuation }));
 }
 
 /** The New page: YouTube Music's Explore, minus its podcast and mood carousels (mappers drop those). */
