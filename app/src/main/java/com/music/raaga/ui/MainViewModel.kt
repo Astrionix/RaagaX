@@ -1427,8 +1427,30 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     launch {
                         semaphore.withPermit {
                             if (!isActive) return@launch
-                            val query = "${track.title} ${track.artist}".trim()
-                            val videoId = searchWithRetry(query)
+                            val videoId = SpotifyImporter.resolveByMetadata(
+                                title = track.title,
+                                artist = track.artist,
+                                album = track.album,
+                            ) { query, filter ->
+                                var found: List<Song> = emptyList()
+                                for (attempt in 0..2) {
+                                    if (attempt > 0) delay(500L * attempt)
+                                    val page = runCatching {
+                                        YtMusicRepository.searchPage(query, filter).getOrNull()
+                                    }.getOrNull()
+                                    if (page != null) {
+                                        found = page.rows.mapNotNull { row ->
+                                            when (row) {
+                                                is SearchResult.TopTrack -> row.song
+                                                is SearchResult.Track -> row.song
+                                                else -> null
+                                            }
+                                        }
+                                        break
+                                    }
+                                }
+                                found
+                            }?.videoId
                             if (videoId != null) {
                                 matchedVideoIds.add(index to videoId)
                             }

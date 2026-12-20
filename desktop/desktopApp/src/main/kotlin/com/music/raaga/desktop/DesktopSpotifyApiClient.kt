@@ -142,6 +142,8 @@ object DesktopSpotifyApiClient {
                         it.jsonObject["name"]?.jsonPrimitive?.contentOrNull
                     }?.joinToString(", ").orEmpty()
                     val durationMs = trackObj["duration_ms"]?.jsonPrimitive?.longOrNull
+                    val albumName = trackObj["album"]?.jsonObject?.get("name")?.jsonPrimitive?.contentOrNull?.trim()
+                        ?.takeIf { it.isNotEmpty() }
                     val isrc = trackObj["external_ids"]?.jsonObject?.get("isrc")?.jsonPrimitive?.contentOrNull
 
                     tracks.add(
@@ -149,6 +151,7 @@ object DesktopSpotifyApiClient {
                             title = name,
                             artist = artists,
                             durationMs = durationMs,
+                            album = albumName,
                             id = trackId,
                             isrc = isrc,
                         )
@@ -276,6 +279,8 @@ object DesktopSpotifyApiClient {
                         it.jsonObject["name"]?.jsonPrimitive?.contentOrNull
                     }?.joinToString(", ").orEmpty()
                     val durationMs = trackObj["duration_ms"]?.jsonPrimitive?.longOrNull
+                    val albumName = trackObj["album"]?.jsonObject?.get("name")?.jsonPrimitive?.contentOrNull?.trim()
+                        ?.takeIf { it.isNotEmpty() }
                     val isrc = trackObj["external_ids"]?.jsonObject?.get("isrc")?.jsonPrimitive?.contentOrNull
 
                     tracks.add(
@@ -283,6 +288,7 @@ object DesktopSpotifyApiClient {
                             title = name,
                             artist = artists,
                             durationMs = durationMs,
+                            album = albumName,
                             id = trackId,
                             isrc = isrc,
                         )

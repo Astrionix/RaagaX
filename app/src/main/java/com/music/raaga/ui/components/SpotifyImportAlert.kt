@@ -82,26 +82,21 @@ fun SpotifyImportAlert(
     var status by remember { mutableStateOf<String?>(null) }
     var failed by remember { mutableStateOf(false) }
     var unmatched by remember { mutableStateOf<List<SpotifyImportTrack>?>(null) }
-    var selectedLanguage by remember { mutableStateOf("All") }
+    var selectedLanguage by remember { mutableStateOf("No Preference") }
+    var customLanguageInput by remember { mutableStateOf("") }
     var downloadAllAfterImport by remember { mutableStateOf(false) }
 
-    val languages = listOf("All", "English", "Hindi", "Telugu", "Tamil", "Punjabi", "Spanish", "Korean", "Japanese")
-
-    fun matchesLanguage(song: Song, lang: String): Boolean {
-        if (lang == "All") return true
-        val text = "${song.title} ${song.artist}".lowercase(Locale.ROOT)
-        return when (lang) {
-            "Hindi" -> text.any { it in '\u0900'..'\u097F' } || text.contains("hindi")
-            "Telugu" -> text.any { it in '\u0C00'..'\u0C7F' } || text.contains("telugu")
-            "Tamil" -> text.any { it in '\u0B80'..'\u0BFF' } || text.contains("tamil")
-            "Punjabi" -> text.any { it in '\u0A00'..'\u0A7F' } || text.contains("punjabi")
-            "Korean" -> text.any { it in '\uAC00'..'\uD7AF' }
-            "Japanese" -> text.any { it in '\u3040'..'\u30FF' } || text.any { it in '\u4E00'..'\u9FAF' }
-            "Spanish" -> text.contains("español") || text.contains("spanish")
-            "English" -> text.all { it.code < 128 }
-            else -> true
-        }
-    }
+    val languages = listOf(
+        "Tamil",
+        "Telugu",
+        "Kannada",
+        "Malayalam",
+        "Hindi",
+        "English",
+        "Multilingual",
+        "No Preference",
+        "Manual / Other",
+    )
 
     fun start() {
         val trimmed = link.trim()
@@ -111,6 +106,11 @@ fun SpotifyImportAlert(
             status = context.getString(R.string.spotify_import_invalid)
             failed = true
             return
+        }
+        val effectiveLanguage = if (selectedLanguage == "Manual / Other") {
+            customLanguageInput.trim().ifBlank { null }
+        } else {
+            selectedLanguage
         }
         working = true
         failed = false
@@ -122,22 +122,22 @@ fun SpotifyImportAlert(
                         val obj = el.jsonObject
                         val title = obj["title"]?.jsonPrimitive?.content ?: obj["name"]?.jsonPrimitive?.content
                         val artist = obj["artist"]?.jsonPrimitive?.content ?: obj["artists"]?.jsonPrimitive?.content
+                        val album = obj["album"]?.jsonPrimitive?.content
                         if (!title.isNullOrBlank() && !artist.isNullOrBlank()) {
-                            SpotifyImportTrack(title = title, artist = artist)
+                            SpotifyImportTrack(title = title, artist = artist, album = album)
                         } else null
                     }
                     "Imported Playlist" to list
                 } else {
                     SpotifyImporter.fetchPlaylistTracks(id!!)
                 }
-                val (songs, missed) = SpotifyImporter.resolveToSongs(tracks) { done, total ->
+                val (songs, missed) = SpotifyImporter.resolveToSongs(tracks, effectiveLanguage) { done, total ->
                     status = context.getString(R.string.spotify_import_matching, done, total)
                 }
-                val filteredSongs = if (selectedLanguage == "All") songs else songs.filter { matchesLanguage(it, selectedLanguage) }
-                if (filteredSongs.isEmpty()) error(context.getString(R.string.spotify_import_none))
-                onImported(name, privacy, filteredSongs)
+                if (songs.isEmpty()) error(context.getString(R.string.spotify_import_none))
+                onImported(name, privacy, songs)
                 if (downloadAllAfterImport) {
-                    filteredSongs.forEach { Downloads.enqueue(context, it, name) }
+                    songs.forEach { Downloads.enqueue(context, it, name) }
                 }
                 if (missed.isEmpty()) onDismiss() else unmatched = missed
             } catch (e: CancellationException) {
@@ -220,7 +220,7 @@ fun SpotifyImportAlert(
                     keyboardActions = KeyboardActions(onDone = { if (link.isNotBlank() && !working) start() }),
                 )
                 Text(
-                    text = "Filter by Language",
+                    text = "Preferred Language",
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 10.dp, bottom = 6.dp),
@@ -254,6 +254,15 @@ fun SpotifyImportAlert(
                             )
                         }
                     }
+                }
+                if (selectedLanguage == "Manual / Other") {
+                    PillTextField(
+                        value = customLanguageInput,
+                        onValueChange = { customLanguageInput = it },
+                        placeholder = "Enter language (e.g. Bengali, Marathi)",
+                        enabled = !working,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
                 }
                 Row(
                     modifier = Modifier

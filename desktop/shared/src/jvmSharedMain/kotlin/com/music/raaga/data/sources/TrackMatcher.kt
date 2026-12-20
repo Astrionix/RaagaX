@@ -171,6 +171,94 @@ object TrackMatcher {
     }
 
     /**
+     * Queries tailored for Spotify -> InnerTube matching: prepends an album- or
+     * movie-qualified query when the release isn't compilation noise, so two
+     * songs sharing a title & singer resolve to the intended film/album first.
+     */
+    fun spotifyQueries(target: Target): List<String> {
+        val base = queries(target)
+        val title = searchableTitle(target.title, target.artist)
+        if (title.isBlank()) return base
+        val artist = primaryArtist(target.artist)
+        val release = releaseHint(target.title, target.album)
+            ?.takeIf { !it.equals(title, ignoreCase = true) }
+            ?: return base
+        val qualified = listOf(title, artist, release).filter { it.isNotBlank() }.joinToString(" ")
+        return (listOf(qualified) + base).distinct()
+    }
+
+    /**
+     * Strict Spotify -> InnerTube matcher that **never vetoes on duration**
+     * (longer music videos stay eligible) while rejecting same-title collisions:
+     *
+     *  - Requires exact core title equality (no loose substring `contains()`).
+     *  - Requires identical version markers in both directions.
+     *  - Requires a shared artist credit and rewards fuller artist overlap.
+     *  - Rejects explicit non-compilation movie/album conflicts (e.g. "Theme"
+     *    from Leo vs "Theme" from Jailer by the same composer), while leaving
+     *    unlabelled video uploads eligible.
+     */
+    fun bestStrict(candidates: List<Song>, target: Target): Song? {
+        val wanted = parseTitle(target.title, target.artist)
+        if (wanted.core.isBlank()) return null
+        val wantArtists = artistNames(target.artist)
+        val wantRelease = releaseKey(target.title, target.album)
+        return candidates
+            .mapNotNull { candidate ->
+                val got = parseTitle(candidate.title, candidate.artist)
+                if (got.core.isBlank()) return@mapNotNull null
+                val exactTitle = wanted.core == got.core ||
+                    romajiOf(wanted.core) == romajiOf(got.core) ||
+                    isTranslationMatch(wanted, got)
+                if (!exactTitle) return@mapNotNull null
+                val albumMarks = albumVersionMarkers(candidate.albumName)
+                val effectiveVersions = got.versions + (albumMarks intersect NOVOCAL_TAKES) +
+                    (albumMarks intersect wanted.versions)
+                if (wanted.versions != effectiveVersions) return@mapNotNull null
+                val artist = artistScore(target.artist, candidate.artist) ?: return@mapNotNull null
+                val gotRelease = releaseKey(candidate.title, candidate.albumName)
+                if (wantRelease != null && gotRelease != null &&
+                    wantRelease != gotRelease &&
+                    !wantRelease.contains(gotRelease) &&
+                    !gotRelease.contains(wantRelease)
+                ) {
+                    return@mapNotNull null
+                }
+                val gotArtists = artistNames(candidate.artist)
+                val overlap = wantArtists.count { w -> gotArtists.any { g -> sameArtist(w, g) } }
+                val explicit = explicitScore(target.isExplicit, candidate.isExplicit) ?: return@mapNotNull null
+                val releaseBoost = if (wantRelease != null && gotRelease != null && wantRelease == gotRelease) 50 else 0
+                val score = BASE + artist + overlap * 8 + releaseBoost +
+                    albumScore(target.album, candidate.albumName) + explicit + contextScore(wanted, got)
+                candidate to score
+            }
+            .sortedByDescending { it.second }
+            .firstOrNull()
+            ?.first
+    }
+
+    private fun releaseHint(title: String, album: String?): String? {
+        val fromTitle = FROM_MOVIE.find(title)?.groupValues?.get(1)?.trim()
+        val raw = fromTitle?.takeIf { it.isNotBlank() } ?: album?.trim().orEmpty()
+        if (raw.length < 2) return null
+        if (COMPILATION_NOISE.containsMatchIn(raw)) return null
+        if (raw.equals("single", ignoreCase = true) || raw.equals("ep", ignoreCase = true)) return null
+        return raw
+    }
+
+    private fun releaseKey(title: String, album: String?): String? =
+        releaseHint(title, album)?.let(::albumKey)
+
+    private val FROM_MOVIE = Regex(
+        """\(\s*(?:from|ost|original\s+motion\s+picture\s+soundtrack\s+from)\s+["“']?([^"”')]+)["”']?\s*\)""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val COMPILATION_NOISE = Regex(
+        """\b(best of|greatest hits|top\s+\d+|hits of|collection|compilation|anthology|essential|essentials|evergreen|nonstop|non-stop|party mix|workout|chill|jukebox|favorites|favourites|all time|love songs|sad songs|mashup)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /**
      * Every candidate that really is [target], most confident first.
      *
      * The whole list rather than the winner, because identity is not the only

@@ -7,6 +7,7 @@ import com.music.raaga.data.YtMusicRepository
 import com.music.raaga.data.model.SearchFilter
 import com.music.raaga.data.model.SearchResult
 import com.music.raaga.data.model.Song
+import com.music.raaga.data.spotify.SpotifyImporter
 import com.music.raaga.data.spotify.SpotifyPlaylistParser
 import com.music.raaga.data.spotify.SpotifyTrack
 import kotlinx.coroutines.async
@@ -278,17 +279,22 @@ object BlendEngine {
         tracks.map { meta ->
             async {
                 semaphore.withPermit {
-                    val query = "${meta.title} ${meta.artist}".trim()
-                    runCatching {
-                        val searchRes = YtMusicRepository.searchPage(query, SearchFilter.SONGS).getOrNull()
-                        searchRes?.rows?.firstNotNullOfOrNull { row ->
-                            when (row) {
-                                is SearchResult.TopTrack -> row.song
-                                is SearchResult.Track -> row.song
-                                else -> null
-                            }
-                        }
-                    }.getOrNull()
+                    SpotifyImporter.resolveByMetadata(
+                        title = meta.title,
+                        artist = meta.artist,
+                        album = meta.album,
+                    ) { query, filter ->
+                        runCatching {
+                            val searchRes = YtMusicRepository.searchPage(query, filter).getOrNull()
+                            searchRes?.rows?.mapNotNull { row ->
+                                when (row) {
+                                    is SearchResult.TopTrack -> row.song
+                                    is SearchResult.Track -> row.song
+                                    else -> null
+                                }
+                            }.orEmpty()
+                        }.getOrDefault(emptyList())
+                    }
                 }
             }
         }.awaitAll().filterNotNull()

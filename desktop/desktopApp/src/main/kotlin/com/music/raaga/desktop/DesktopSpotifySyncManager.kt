@@ -5,6 +5,7 @@ import com.music.raaga.data.model.PlaylistPrivacy
 import com.music.raaga.data.model.SearchFilter
 import com.music.raaga.data.model.SearchResult
 import com.music.raaga.data.model.Song
+import com.music.raaga.data.sources.TrackMatcher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -320,43 +321,64 @@ object DesktopSpotifySyncManager {
     }
 
     /**
+     * Resolves a Spotify track to its YouTube Music counterpart without vetoing
+     * on duration (InnerTube counterparts can be music videos with intros/outros).
+     * Requires cleaned title, matching version tags, and a shared artist — never
+     * falls back blindly to search result #1 or title-only search.
+     */
+    internal suspend fun resolveByMetadata(
+        title: String,
+        artist: String,
+        album: String? = null,
+        search: suspend (query: String, filter: SearchFilter) -> List<Song>,
+    ): Song? {
+        val target = TrackMatcher.Target(
+            title = title,
+            artist = artist,
+            durationSec = null,
+            album = album,
+        )
+        val queries = TrackMatcher.spotifyQueries(target).ifEmpty {
+            listOf(listOf(title, artist).filter { it.isNotBlank() }.joinToString(" ").trim())
+                .filter { it.isNotEmpty() }
+        }
+        for (query in queries) {
+            val candidates = search(query, SearchFilter.SONGS)
+            val hit = TrackMatcher.bestStrict(candidates, target)
+            if (hit != null) return hit
+        }
+        val videoQuery = queries.firstOrNull() ?: return null
+        val videoCandidates = search(videoQuery, SearchFilter.VIDEOS)
+        return TrackMatcher.bestStrict(videoCandidates, target)
+    }
+
+    /**
      * Resolves a Spotify track to a YouTube Music Song object.
      */
     suspend fun resolveTrack(track: DesktopSpotifyTrack): Song? = withContext(Dispatchers.IO) {
-        val query1 = "${track.title} ${track.artist}".trim()
-        val res1 = searchWithRetry(query1)
-        if (res1 != null) return@withContext res1
-
-        // Strip suffixes like (feat. ...), (with ...), etc.
-        val cleanTitle = track.title
-            .replace(Regex("""\s*\([fF]eat\..*?\)"""), "")
-            .replace(Regex("""\s*\(with.*?\)"""), "")
-            .replace(Regex("""\s*\[.*?\]"""), "")
-            .trim()
-
-        if (cleanTitle != track.title) {
-            val query2 = "$cleanTitle ${track.artist}".trim()
-            val res2 = searchWithRetry(query2)
-            if (res2 != null) return@withContext res2
-        }
-
-        // Just title
-        val res3 = searchWithRetry(track.title)
-        return@withContext res3
+        resolveByMetadata(
+            title = track.title,
+            artist = track.artist,
+            album = track.album,
+            search = { query, filter -> searchCandidatesWithRetry(query, filter) },
+        )
     }
 
-    private suspend fun searchWithRetry(query: String, retries: Int = 2): Song? {
+    private suspend fun searchCandidatesWithRetry(
+        query: String,
+        filter: SearchFilter,
+        retries: Int = 2,
+    ): List<Song> {
         repeat(retries) { attempt ->
             try {
-                val results = DesktopSearchClient.search(query, SearchFilter.SONGS).getOrNull()
-                val topSong = results?.firstOrNull()?.toSong()
-                if (topSong != null) return topSong
-            } catch (e: Exception) {
-                if (attempt == retries - 1) return null
+                val results = DesktopSearchClient.search(query, filter).getOrNull()
+                if (results != null) return results.mapNotNull { it.toSong() }
+            } catch (_: Exception) {
+                if (attempt == retries - 1) return emptyList()
                 delay(200L * (attempt + 1))
             }
         }
-        return null
+        return emptyList()
     }
 
     private fun SearchResult.toSong(): Song? = when (this) {

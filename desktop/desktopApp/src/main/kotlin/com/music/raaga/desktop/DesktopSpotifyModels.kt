@@ -7,6 +7,7 @@ data class DesktopSpotifyTrack(
     val title: String,
     val artist: String,
     val durationMs: Long? = null,
+    val album: String? = null,
     val id: String? = null,
     val isrc: String? = null,
 )

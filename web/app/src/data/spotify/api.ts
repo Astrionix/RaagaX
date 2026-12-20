@@ -1,5 +1,5 @@
 import type { SpotifyPlaylist, SpotifyTrack } from '@raaga/shared/bridge';
-import { best, type MatchCandidate } from '@/data/match/trackMatcher';
+import { best, bestStrict, spotifyQueries, type MatchCandidate } from '@/data/match/trackMatcher';
 import { searchSongs } from '@/data/music/api';
 import type { Track } from '@/data/music/types';
 import { getBridge } from '@/extension/bridge';
@@ -76,22 +76,30 @@ export function candidateOf(track: Track): MatchCandidate {
 const matched = new Map<string, Track | null>();
 
 /**
- * The YouTube Music song that is [track], or null if there is none:
- * the best candidate by title, artist, length and album, and failing that
- * the search's first hit (SpotifyImporter.matchTrack).
+ * The YouTube Music song that is [track], or null if no candidate matches
+ * title, version tags, and artist. Duration is intentionally omitted so
+ * longer music-video counterparts on InnerTube can still match.
  */
 export async function matchToYouTube(track: SpotifyTrack): Promise<Track | null> {
   if (matched.has(track.id)) return matched.get(track.id)!;
-  const query = [track.title, track.artist].filter((s) => s.trim()).join(' ');
-  const candidates = await searchSongs(query);
   const target = {
     title: track.title,
     artist: track.artist,
-    durationSec: track.durationMs > 0 ? Math.round(track.durationMs / 1000) : null,
+    durationSec: null,
     album: track.album,
   };
-  const scored = best(candidates.map((c) => ({ ...candidateOf(c), track: c })), target);
-  const found = scored?.track ?? candidates[0] ?? null;
+  const searchQueries = spotifyQueries(target);
+  const fallbackQuery = [track.title, track.artist].filter((s) => s.trim()).join(' ');
+  const list = searchQueries.length > 0 ? searchQueries : fallbackQuery ? [fallbackQuery] : [];
+  let found: Track | null = null;
+  for (const query of list) {
+    const candidates = await searchSongs(query);
+    const scored = bestStrict(candidates.map((c) => ({ ...candidateOf(c), track: c })), target);
+    if (scored?.track) {
+      found = scored.track;
+      break;
+    }
+  }
   const result = found && { ...found, thumbnail: found.thumbnail ?? track.imageUrl };
   matched.set(track.id, result);
   return result;

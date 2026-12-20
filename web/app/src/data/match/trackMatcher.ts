@@ -162,6 +162,85 @@ export function sharesArtist(wanted: string, got: string): boolean {
 
 // ── Judging ────────────────────────────────────────────────────────────────
 
+const FROM_MOVIE_RE = /\(\s*(?:from|ost|original\s+motion\s+picture\s+soundtrack\s+from)\s+["“']?([^"”')]+)["”']?\s*\)/i;
+const COMPILATION_NOISE_RE =
+  /\b(best of|greatest hits|top\s+\d+|hits of|collection|compilation|anthology|essential|essentials|evergreen|nonstop|non-stop|party mix|workout|chill|jukebox|favorites|favourites|all time|love songs|sad songs|mashup)\b/i;
+
+function releaseHint(title: string, album: string | null | undefined): string | null {
+  const fromTitle = FROM_MOVIE_RE.exec(title)?.[1]?.trim();
+  const raw = fromTitle || album?.trim() || '';
+  if (raw.length < 2) return null;
+  if (COMPILATION_NOISE_RE.test(raw)) return null;
+  if (/^(single|ep)$/i.test(raw)) return null;
+  return raw;
+}
+
+function releaseKey(title: string, album: string | null | undefined): string | null {
+  const hint = releaseHint(title, album);
+  return hint ? albumKey(hint) : null;
+}
+
+/** Album/movie-qualified queries first for Spotify -> InnerTube matching. */
+export function spotifyQueries(target: MatchTarget): string[] {
+  const base = queries(target);
+  const title = searchableTitle(target.title, target.artist ?? '');
+  if (!title) return base;
+  const artist = primaryArtist(target.artist ?? '');
+  const release = releaseHint(target.title, target.album);
+  if (!release || release.toLowerCase() === title.toLowerCase()) return base;
+  const qualified = [title, artist, release].filter(Boolean).join(' ');
+  return [...new Set([qualified, ...base])];
+}
+
+/**
+ * Strict Spotify -> InnerTube matcher that never vetoes on duration (longer
+ * music videos stay eligible) while rejecting same-title collisions via exact
+ * core title, version tags, shared artist, and explicit movie/album conflicts.
+ */
+export function bestStrict<T extends MatchCandidate>(candidates: T[], target: MatchTarget): T | null {
+  const wanted = parseTitle(target.title, target.artist ?? '');
+  if (!wanted.core.trim()) return null;
+  const wantArtists = artistNames(target.artist ?? '');
+  const wantRelease = releaseKey(target.title, target.album);
+  let winner: { candidate: T; value: number } | null = null;
+  for (const candidate of candidates) {
+    const got = parseTitle(candidate.title, candidate.artist);
+    if (!got.core.trim()) continue;
+    const exactTitle = wanted.core === got.core || romajiOf(wanted.core) === romajiOf(got.core);
+    if (!exactTitle) continue;
+    const albumMarks = albumVersionMarkers(candidate.album);
+    const effectiveVersions = union(got.versions, intersect(albumMarks, NOVOCAL_TAKES), intersect(albumMarks, wanted.versions));
+    if (!sameSet(wanted.versions, effectiveVersions)) continue;
+    const artist = artistScore(target.artist ?? '', candidate.artist);
+    if (artist === null) continue;
+    const gotRelease = releaseKey(candidate.title, candidate.album);
+    if (
+      wantRelease &&
+      gotRelease &&
+      wantRelease !== gotRelease &&
+      !wantRelease.includes(gotRelease) &&
+      !gotRelease.includes(wantRelease)
+    ) {
+      continue;
+    }
+    const gotArtists = artistNames(candidate.artist);
+    const overlap = wantArtists.filter((w) => gotArtists.some((g) => sameArtist(w, g))).length;
+    const explicit = explicitScore(target.isExplicit ?? null, candidate.explicit ?? null);
+    if (explicit === null) continue;
+    const releaseBoost = wantRelease && gotRelease && wantRelease === gotRelease ? 50 : 0;
+    const value =
+      BASE +
+      artist +
+      overlap * 8 +
+      releaseBoost +
+      albumScore(target.album ?? null, candidate.album) +
+      explicit +
+      contextScore(wanted, got);
+    if (!winner || value > winner.value) winner = { candidate, value };
+  }
+  return winner?.candidate ?? null;
+}
+
 export function best<T extends MatchCandidate>(candidates: T[], target: MatchTarget): T | null {
   return ranked(candidates, target)[0] ?? null;
 }

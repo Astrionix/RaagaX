@@ -100,6 +100,8 @@ object SpotifyApiClient {
                         }?.joinToString(", ").orEmpty()
 
                         val durationMs = trackObj["duration_ms"]?.jsonPrimitive?.longOrNull
+                        val albumName = trackObj["album"]?.jsonObject?.get("name")?.jsonPrimitive?.content?.trim()
+                            ?.takeIf { it.isNotEmpty() }
                         val isrc = trackObj["external_ids"]?.jsonObject?.get("isrc")?.jsonPrimitive?.content
 
                         tracks.add(
@@ -107,6 +109,7 @@ object SpotifyApiClient {
                                 title = name,
                                 artist = artists,
                                 durationMs = durationMs,
+                                album = albumName,
                                 id = trackId,
                                 isrc = isrc,
                             )
@@ -240,6 +243,8 @@ object SpotifyApiClient {
                         }?.joinToString(", ").orEmpty()
 
                         val durationMs = trackObj["duration_ms"]?.jsonPrimitive?.longOrNull
+                        val albumName = trackObj["album"]?.jsonObject?.get("name")?.jsonPrimitive?.content?.trim()
+                            ?.takeIf { it.isNotEmpty() }
                         val isrc = trackObj["external_ids"]?.jsonObject?.get("isrc")?.jsonPrimitive?.content
 
                         tracks.add(
@@ -247,6 +252,7 @@ object SpotifyApiClient {
                                 title = name,
                                 artist = artists,
                                 durationMs = durationMs,
+                                album = albumName,
                                 id = trackId,
                                 isrc = isrc,
                             )
