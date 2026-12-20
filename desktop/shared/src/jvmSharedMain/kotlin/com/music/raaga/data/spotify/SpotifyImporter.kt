@@ -27,6 +27,7 @@ import java.util.concurrent.atomic.AtomicInteger
 data class SpotifyImportTrack(
     val title: String,
     val artist: String,
+    val album: String? = null,
 )
 
 /** The result of fetching and resolving a Spotify playlist's tracks. */
@@ -155,27 +156,108 @@ object SpotifyImporter {
             Pair(playlistTitle, tracks)
         }
 
-    /**
-     * The YouTube Music song that is [track], or null if there is none: the
-     * best candidate by title, artist, length and album, and failing that the
-     * search's first hit.
-     */
-    suspend fun matchTrack(track: SpotifyTrack): Song? {
-        val query = listOf(track.title, track.artist).filter { it.isNotBlank() }.joinToString(" ")
-        val candidates = YtMusicRepository.search(query, SearchFilter.SONGS).getOrNull()
-            ?.filterIsInstance<SearchResult.Track>()
-            ?.map { it.song }
-            .orEmpty()
-        return TrackMatcher.best(
-            candidates,
-            TrackMatcher.Target(
-                title = track.title,
-                artist = track.artist,
-                durationSec = track.durationMs.takeIf { it > 0 }?.div(1000),
-                album = track.album,
-            ),
-        ) ?: candidates.firstOrNull()
+    private val KNOWN_LANGUAGES = listOf(
+        "Tamil", "Telugu", "Kannada", "Malayalam", "Hindi",
+        "English", "Punjabi", "Marathi", "Bengali", "Bhojpuri", "Gujarati",
+    )
+
+    private fun normalizeLanguage(language: String?): String? =
+        language?.trim()?.takeIf {
+            it.isNotBlank() &&
+                !it.equals("All", ignoreCase = true) &&
+                !it.equals("No Preference", ignoreCase = true) &&
+                !it.equals("Multilingual", ignoreCase = true)
+        }
+
+    private fun filterConflictingLanguages(candidates: List<Song>, language: String): List<Song> {
+        val conflicting = KNOWN_LANGUAGES.filter { !it.equals(language, ignoreCase = true) }
+        return candidates.filter { candidate ->
+            val meta = "${candidate.title} ${candidate.artist} ${candidate.albumName.orEmpty()}".lowercase()
+            conflicting.none { other ->
+                val l = other.lowercase()
+                meta.contains("($l)") ||
+                    meta.contains("[$l]") ||
+                    meta.contains("$l version") ||
+                    meta.contains("$l song") ||
+                    meta.contains("- $l")
+            }
+        }
     }
+
+    /**
+     * Resolves a Spotify track to its YouTube Music counterpart without vetoing
+     * on duration (InnerTube results may be longer music videos with intros/outros).
+     * Requires exact cleaned title, matching version markers, a shared artist,
+     * and non-conflicting movie/album — optionally disambiguating by [language].
+     * Never blindly falls back to the search engine's first row.
+     */
+    internal suspend fun resolveByMetadata(
+        title: String,
+        artist: String,
+        album: String? = null,
+        language: String? = null,
+        search: suspend (query: String, filter: SearchFilter) -> List<Song> = { query, filter ->
+            YtMusicRepository.search(query, filter).getOrNull()
+                ?.filterIsInstance<SearchResult.Track>()
+                ?.map { it.song }
+                .orEmpty()
+        },
+    ): Song? {
+        val cleanLang = normalizeLanguage(language)
+        val target = TrackMatcher.Target(
+            title = title,
+            artist = artist,
+            durationSec = null,
+            album = album,
+        )
+        val baseQueries = TrackMatcher.spotifyQueries(target).ifEmpty {
+            listOf(listOf(title, artist).filter { it.isNotBlank() }.joinToString(" ").trim())
+                .filter { it.isNotEmpty() }
+        }
+        val queries = if (cleanLang != null) {
+            val withLang = baseQueries.firstOrNull()?.let { "$it $cleanLang" }
+            listOfNotNull(withLang) + baseQueries
+        } else {
+            baseQueries
+        }.distinct()
+
+        fun pickStrict(candidates: List<Song>): Song? {
+            if (cleanLang == null) return TrackMatcher.bestStrict(candidates, target)
+            val filtered = filterConflictingLanguages(candidates, cleanLang)
+            return TrackMatcher.bestStrict(filtered, target)
+        }
+
+        for (query in queries) {
+            val candidates = search(query, SearchFilter.SONGS)
+            val hit = pickStrict(candidates)
+            if (hit != null) return hit
+        }
+        val videoQuery = queries.firstOrNull() ?: return null
+        val videoCandidates = search(videoQuery, SearchFilter.VIDEOS)
+        val videoHit = pickStrict(videoCandidates)
+        if (videoHit != null) return videoHit
+        return if (cleanLang != null) {
+            for (query in baseQueries) {
+                val fallbackHit = TrackMatcher.bestStrict(search(query, SearchFilter.SONGS), target)
+                if (fallbackHit != null) return fallbackHit
+            }
+            null
+        } else {
+            null
+        }
+    }
+
+    /**
+     * The YouTube Music song that is [track], or null if no candidate matches
+     * exact title, version tags, artist, and non-conflicting movie/album.
+     * Duration is intentionally not vetoed so music-video counterparts match.
+     */
+    suspend fun matchTrack(track: SpotifyTrack): Song? =
+        resolveByMetadata(
+            title = track.title,
+            artist = track.artist,
+            album = track.album,
+        )
 
     /** Tracks the embed page lists before it cuts off. */
     private const val EMBED_TRACK_LIMIT = 100
@@ -222,7 +304,9 @@ object SpotifyImporter {
                     ?.mapNotNull { it.jsonObject["profile"]?.jsonObject?.get("name")?.jsonPrimitive?.content }
                     ?.joinToString(", ")
                     .orEmpty()
-                out.add(SpotifyImportTrack(title = title, artist = artist))
+                val album = data["albumOfTrack"]?.jsonObject?.get("name")?.jsonPrimitive?.content?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                out.add(SpotifyImportTrack(title = title, artist = artist, album = album))
             }
             val total = content["totalCount"]?.jsonPrimitive?.content?.toIntOrNull() ?: break
             offset += items.size
@@ -233,10 +317,12 @@ object SpotifyImporter {
 
     /**
      * Resolves a list of Spotify tracks to full Song objects using Innertube search.
+     * Optionally disambiguates multi-language releases by [language].
      * Reports real-time progress via [onProgress].
      */
     suspend fun resolveToSongs(
         tracks: List<SpotifyImportTrack>,
+        language: String? = null,
         onProgress: (completed: Int, total: Int) -> Unit,
     ): Pair<List<Song>, List<SpotifyImportTrack>> = coroutineScope {
         val total = tracks.size
@@ -246,10 +332,12 @@ object SpotifyImporter {
         val deferredResults = tracks.map { track ->
             async(Dispatchers.IO) {
                 semaphore.withPermit {
-                    val query = "${track.title} ${track.artist}".trim()
-                    val searchResult = YtMusicRepository.search(query, SearchFilter.SONGS).getOrNull()
-                    val matchedSong = searchResult?.filterIsInstance<SearchResult.Track>()
-                        ?.firstOrNull()?.song
+                    val matchedSong = resolveByMetadata(
+                        title = track.title,
+                        artist = track.artist,
+                        album = track.album,
+                        language = language,
+                    )
 
                     val done = completedCount.incrementAndGet()
                     onProgress(done, total)
