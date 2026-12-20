@@ -4,8 +4,11 @@ import {
   Laptop,
   Pause,
   Play,
+  SkipBack,
+  SkipForward,
   Smartphone,
   Trash2,
+  Volume2,
   X,
 } from 'lucide-react';
 import { ConnectIcon } from '@/components/icons/ConnectIcon';
@@ -33,7 +36,7 @@ export function ConnectPanel() {
     sendControl,
   } = useConnect();
 
-  const [address, setAddress] = useState(lastHost || `192.168.1.1:${CONNECT_DEFAULT_PORT}`);
+  const [address, setAddress] = useState(lastHost || '');
   const [error, setError] = useState<string | null>(null);
 
   const handleConnect = async (e: FormEvent) => {
@@ -124,6 +127,36 @@ export function ConnectPanel() {
               )}
             </div>
 
+            {activeRemoteId && (
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => sendControl('previous')}
+                  className="grid size-8 place-items-center rounded-full bg-white/10 hover:bg-white/20 cursor-pointer flex-none"
+                  aria-label="Previous"
+                >
+                  <SkipBack size={14} />
+                </button>
+                <button
+                  onClick={() => sendControl('next')}
+                  className="grid size-8 place-items-center rounded-full bg-white/10 hover:bg-white/20 cursor-pointer flex-none"
+                  aria-label="Next"
+                >
+                  <SkipForward size={14} />
+                </button>
+                <Volume2 size={15} className="text-secondary flex-none ml-1" />
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.02}
+                  value={Math.max(0, Math.min(1, remoteStatus?.volume ?? 1))}
+                  onChange={(e) => sendControl('volume', { volume: Number(e.target.value) })}
+                  aria-label="Remote volume"
+                  className="flex-1 accent-emerald-400 cursor-pointer"
+                />
+              </div>
+            )}
+
             <div className="flex gap-2">
               {activeRemoteId ? (
                 <button
@@ -182,7 +215,7 @@ export function ConnectPanel() {
             </button>
           </div>
           <p className="type-caption-2 text-secondary/75">
-            Default port is {CONNECT_DEFAULT_PORT}. First connection displays a 6-digit P-256 ECDH confirmation code on both screens.
+            Default port is {CONNECT_DEFAULT_PORT}. Check Audio output on your phone for its LAN IP &amp; port. First connection shows a 6-digit P-256 ECDH code on both screens.
           </p>
         </form>
 

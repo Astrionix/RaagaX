@@ -60,6 +60,12 @@ object DesktopConnect {
     var liveQueueProvider: (() -> List<Song>)? = null
     var onNext: (() -> Unit)? = null
     var onPrevious: (() -> Unit)? = null
+    var repeatProvider: (() -> String)? = null
+    var shuffleProvider: (() -> Boolean)? = null
+    var onRepeatMode: ((Int) -> Unit)? = null
+    var onShuffle: ((Boolean) -> Unit)? = null
+    var onAutoplay: ((Boolean) -> Unit)? = null
+    var onFavorite: ((String, Boolean) -> Unit)? = null
 
     val controlledByDeviceName = MutableStateFlow<String?>(null)
 
@@ -82,8 +88,8 @@ object DesktopConnect {
                 positionMs = s?.positionMs ?: 0L,
                 durationMs = dur,
                 volume = s?.volume ?: 1f,
-                repeat = "off",
-                shuffle = false,
+                repeat = repeatProvider?.invoke() ?: "off",
+                shuffle = shuffleProvider?.invoke() ?: false,
                 rate = 1f,
             )
         },
@@ -123,10 +129,9 @@ object DesktopConnect {
                     "next" -> onNext?.invoke()
                     "previous" -> onPrevious?.invoke()
                     "volume" -> cmd.volume?.let { engine.setVolume(it) }
-                    "repeat" -> {
-                        // Hook kept lightweight; DesktopApp owns repeat UI state.
-                        ConnectRepeat.toMode(cmd.repeat)
-                    }
+                    "repeat" -> onRepeatMode?.invoke(ConnectRepeat.toMode(cmd.repeat))
+                    "shuffle" -> cmd.shuffle?.let { onShuffle?.invoke(it) }
+                    "autoplay" -> cmd.autoplay?.let { onAutoplay?.invoke(it) }
                     "jump" -> {
                         val songs = liveQueueProvider?.invoke().orEmpty()
                         val idx = songs.indexOfFirst { it.videoId == cmd.id }
@@ -156,6 +161,9 @@ object DesktopConnect {
                     onPlaySong?.invoke(track.toSong(), positionMs, playing)
                 }
             }
+        },
+        onFavoriteReceived = { id, liked ->
+            scope.launch { onFavorite?.invoke(id, liked) }
         },
         onToast = { msg -> DesktopPlayerHost.showMessage(msg) },
         onInstallAddon = { addon: ConnectAddon ->

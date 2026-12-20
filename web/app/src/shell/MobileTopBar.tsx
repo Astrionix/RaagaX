@@ -1,6 +1,8 @@
 import { Menu, Search } from 'lucide-react';
 import { PrefetchLink } from '@/components/PrefetchLink';
+import { ConnectIcon } from '@/components/icons/ConnectIcon';
 import { JamIcon } from '@/components/icons/JamIcon';
+import { useConnect } from '@/playback/connect/connectManager';
 import { useParty } from '@/party/listenTogether';
 import { useUi } from '@/state/ui';
 
@@ -9,6 +11,7 @@ export function MobileTopBar() {
   const setDrawerOpen = useUi((s) => s.setDrawerOpen);
   const toggleSidePanel = useUi((s) => s.toggleSidePanel);
   const sidePanel = useUi((s) => s.sidePanel);
+  const connectActive = useConnect((s) => Boolean(s.connectedDeviceId));
   const inParty = useParty((s) => Boolean(s.code));
 
   return (
@@ -31,6 +34,20 @@ export function MobileTopBar() {
         </picture>
       </PrefetchLink>
       <div className="flex items-center gap-1 justify-self-end">
+        <button
+          onClick={() => toggleSidePanel('connect')}
+          aria-label="Connect to Phone (LAN)"
+          aria-pressed={sidePanel === 'connect'}
+          className={`relative grid size-10 place-items-center rounded-full active:scale-95 transition-all ${
+            sidePanel === 'connect'
+              ? 'bg-emerald-500/20 text-emerald-400'
+              : connectActive
+                ? 'bg-emerald-500/15 text-emerald-400'
+                : 'text-secondary hover:text-primary hover:bg-quinary'
+          }`}
+        >
+          <ConnectIcon size={19} connected={connectActive} />
+        </button>
         <button
           onClick={() => toggleSidePanel('jam')}
           aria-label="Jam (Listen Together)"

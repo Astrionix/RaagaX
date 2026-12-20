@@ -15,6 +15,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.net.InetAddress
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
 /**
@@ -76,6 +77,14 @@ class DesktopConnectManager(
     private val _remoteStatus = MutableStateFlow<State?>(null)
     val remoteStatus: StateFlow<State?> = _remoteStatus.asStateFlow()
 
+    private val _isScanning = MutableStateFlow(false)
+    val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
+
+    private val _lastError = MutableStateFlow<String?>(null)
+    val lastError: StateFlow<String?> = _lastError.asStateFlow()
+
+    private val scanningFlag = AtomicBoolean(false)
+
     @Volatile
     private var servingFor: String? = null
     @Volatile
@@ -116,7 +125,58 @@ class DesktopConnectManager(
 
     fun refreshDiscovery() {
         if (!_enabled.value) return
+        _lastError.value = null
         scope.launch { scan() }
+    }
+
+    fun clearError() {
+        _lastError.value = null
+    }
+
+    fun connectManual(rawAddress: String) {
+        val parsed = parseManualAddress(rawAddress)
+        if (parsed == null) {
+            _lastError.value = "Enter a valid IP or host:port (default ${ConnectProtocol.DEFAULT_PORT})"
+            return
+        }
+        val (host, port) = parsed
+        if (!_enabled.value) setEnabled(true)
+        _lastError.value = null
+        scope.launch {
+            _isScanning.value = true
+            try {
+                val greeting = ConnectLink.greet(host, port, own(), 4_000L)
+                val id = greeting.hello.id
+                val found = ConnectDiscovery.Found(id, greeting.hello.name, host, port, "manual")
+                val entry = live.computeIfAbsent(id) { LiveEntry() }
+                entry.found = found
+                entry.hello = greeting.hello
+                val paired = store.find(id)
+                if (paired != null && greeting.hello.known == true) {
+                    val keyBytes = Base64.getDecoder().decode(paired.key)
+                    val link = ConnectLink.resume(
+                        greeting = greeting,
+                        key = keyBytes,
+                        own = own(),
+                        onMessage = { msg -> onMessage(id, msg) },
+                        onClosed = { onLinkClosed(id) },
+                    )
+                    attach(id, link, found)
+                } else {
+                    if (paired != null && greeting.hello.known != true) {
+                        store.forget(id)
+                        _paired.value = store.paired()
+                    }
+                    greeting.close("manual")
+                    publishSnapshot()
+                    pair(id)
+                }
+            } catch (e: ConnectLink.HandshakeException) {
+                _lastError.value = "Couldn't reach $host:$port (${e.message})"
+            } finally {
+                _isScanning.value = false
+            }
+        }
     }
 
     fun installAddon(addon: ConnectAddon) = onInstallAddon(addon)
@@ -324,7 +384,8 @@ class DesktopConnectManager(
         scanJob = scope.launch {
             while (isActive) {
                 delay(SCAN_MS)
-                if (store.paired().any { live[it.id]?.link == null }) {
+                val paired = store.paired()
+                if (paired.isEmpty() || paired.any { live[it.id]?.link == null }) {
                     scan()
                 }
             }
@@ -362,22 +423,29 @@ class DesktopConnectManager(
     }
 
     private suspend fun scan() {
-        val mdns = ConnectDiscovery.browse()
-        val gws = ConnectDiscovery.gateways()
-        val candidates = ArrayList<ConnectDiscovery.Found>(mdns)
-        for (p in store.paired()) {
-            val host = p.host
-            if (!host.isNullOrBlank() && candidates.none { it.id == p.id }) {
-                candidates += ConnectDiscovery.Found(p.id, p.name, host, p.port ?: ConnectProtocol.DEFAULT_PORT, "remembered")
+        if (!scanningFlag.compareAndSet(false, true)) return
+        _isScanning.value = true
+        try {
+            val mdns = ConnectDiscovery.browse()
+            val gws = ConnectDiscovery.gateways()
+            val candidates = ArrayList<ConnectDiscovery.Found>(mdns)
+            for (p in store.paired()) {
+                val host = p.host
+                if (!host.isNullOrBlank() && candidates.none { it.id == p.id }) {
+                    candidates += ConnectDiscovery.Found(p.id, p.name, host, p.port ?: ConnectProtocol.DEFAULT_PORT, "remembered")
+                }
             }
-        }
-        for (gw in gws) {
-            if (candidates.none { it.host == gw }) {
-                candidates += ConnectDiscovery.Found(null, null, gw, ConnectProtocol.DEFAULT_PORT, "gateway")
+            for (gw in gws) {
+                if (candidates.none { it.host == gw }) {
+                    candidates += ConnectDiscovery.Found(null, null, gw, ConnectProtocol.DEFAULT_PORT, "gateway")
+                }
             }
-        }
-        candidates.forEach { candidate ->
-            scope.launch { consider(candidate) }
+            candidates.forEach { candidate ->
+                scope.launch { consider(candidate) }
+            }
+        } finally {
+            scanningFlag.set(false)
+            _isScanning.value = false
         }
     }
 
@@ -423,6 +491,8 @@ class DesktopConnectManager(
             if (e.code == "unpaired" && candidate.id != null) {
                 store.forget(candidate.id)
                 _paired.value = store.paired()
+            } else if (candidate.via == "mdns") {
+                System.err.println("RaagaConnect: greet ${candidate.host}:${candidate.port} failed (${e.code}): ${e.message}")
             }
         } finally {
             dialling.remove(key)
@@ -614,6 +684,41 @@ class DesktopConnectManager(
         private const val NETWORK_POLL_MS = 4_000L
         private const val PUBLISH_TICK_MS = 250L
         private const val DRIFT_MS = 250L
+
+        fun parseManualAddress(
+            raw: String,
+            defaultPort: Int = ConnectProtocol.DEFAULT_PORT,
+        ): Pair<String, Int>? {
+            val trimmed = raw.trim()
+                .removePrefix("ws://")
+                .removePrefix("wss://")
+                .removePrefix("http://")
+                .removePrefix("https://")
+                .substringBefore('/')
+                .trim()
+            if (trimmed.isEmpty()) return null
+            if (trimmed.startsWith("[")) {
+                val close = trimmed.indexOf(']')
+                if (close <= 1) return null
+                val host = trimmed.substring(1, close).trim()
+                if (host.isEmpty()) return null
+                val rest = trimmed.substring(close + 1)
+                if (rest.isEmpty()) return host to defaultPort
+                if (!rest.startsWith(":")) return null
+                val port = rest.substring(1).toIntOrNull() ?: return null
+                return if (port in 1..65535) host to port else null
+            }
+            val colon = trimmed.lastIndexOf(':')
+            return if (colon > 0 && trimmed.indexOf(':') == colon) {
+                val host = trimmed.substring(0, colon).trim()
+                val port = trimmed.substring(colon + 1).toIntOrNull() ?: return null
+                if (host.isNotEmpty() && port in 1..65535) host to port else null
+            } else if (trimmed.indexOf(':') == -1) {
+                trimmed to defaultPort
+            } else {
+                null
+            }
+        }
 
         fun defaultHostName(): String {
             val host = runCatching { InetAddress.getLocalHost().hostName }.getOrDefault("PC")

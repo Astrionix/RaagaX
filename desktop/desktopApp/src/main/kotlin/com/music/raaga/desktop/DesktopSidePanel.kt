@@ -69,7 +69,7 @@ import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.hazeEffect
 
 /** What the column beside the page is showing. */
-internal enum class DesktopSidePanel { NOW_PLAYING, LYRICS, QUEUE, AUDIO_OUTPUT, JAM }
+internal enum class DesktopSidePanel { NOW_PLAYING, LYRICS, QUEUE, AUDIO_OUTPUT, CONNECT, JAM }
 
 /**
  * Spotify-style right-hand side dockable panel: Now Playing view, Lyrics,
@@ -146,6 +146,7 @@ internal fun DesktopSidePanelColumn(
                                     DesktopSidePanel.LYRICS -> DesktopStrings["lyrics", "Lyrics"]
                                     DesktopSidePanel.QUEUE -> "Queue"
                                     DesktopSidePanel.AUDIO_OUTPUT -> DesktopStrings["audio_output", "Audio output"]
+                                    DesktopSidePanel.CONNECT -> DesktopStrings["connect_to_device", "Connect to a device"]
                                     DesktopSidePanel.JAM -> "Raaga Jam"
                                 },
                                 color = Color.White,

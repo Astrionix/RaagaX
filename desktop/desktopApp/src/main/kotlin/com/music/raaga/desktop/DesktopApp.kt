@@ -1242,6 +1242,9 @@ fun RaagaDesktopApp() {
         }
         persistence.saveLikedIds(likedIds)
         persistence.saveDislikedIds(dislikedIds)
+        if (status == LikeStatus.LIKE || (status == LikeStatus.INDIFFERENT && wasLiked)) {
+            DesktopConnect.manager.announceLike(song.videoId, status == LikeStatus.LIKE)
+        }
         scope.launch {
             DesktopSearchClient.rate(song.videoId, status)
                 .onFailure { DesktopTrackLog.log("youtube: rating ${song.videoId} failed: ${it.message}") }
@@ -1872,6 +1875,36 @@ fun RaagaDesktopApp() {
         }
         DesktopConnect.onNext = { playNext() }
         DesktopConnect.onPrevious = { playPrevious() }
+        DesktopConnect.repeatProvider = {
+            when (repeatMode) {
+                DesktopRepeatMode.ONE -> "one"
+                DesktopRepeatMode.ALL -> "all"
+                DesktopRepeatMode.OFF -> "off"
+            }
+        }
+        DesktopConnect.shuffleProvider = { shuffle }
+        DesktopConnect.onRepeatMode = { mode ->
+            val next = when (mode) {
+                1 -> DesktopRepeatMode.ONE
+                2 -> DesktopRepeatMode.ALL
+                else -> DesktopRepeatMode.OFF
+            }
+            repeatMode = next
+            persistence.saveString("repeat_mode", next.name)
+        }
+        DesktopConnect.onShuffle = { enabled ->
+            setShuffle(enabled)
+        }
+        DesktopConnect.onAutoplay = { enabled ->
+            autoplay = enabled
+            persistence.saveBoolean("autoplay", enabled)
+        }
+        DesktopConnect.onFavorite = { id, liked ->
+            likedIds = if (liked) likedIds + id else likedIds - id
+            if (liked) dislikedIds = dislikedIds - id
+            persistence.saveLikedIds(likedIds)
+            persistence.saveDislikedIds(dislikedIds)
+        }
         DesktopConnect.start()
     }
     val partySync = remember(playbackEngine) {
@@ -3658,10 +3691,27 @@ fun RaagaDesktopApp() {
                         onPlayPause = { if (effectiveSong != null) togglePlayPauseFromUser() },
                         onPrevious = ::playPrevious,
                         onNext = ::playNext,
-                        onShuffleChange = ::setShuffle,
+                        onShuffleChange = { enabled ->
+                            val remote = DesktopConnect.manager.activeRemoteDevice.value
+                            if (remote != null) {
+                                DesktopConnect.manager.sendShuffle(enabled)
+                            } else {
+                                setShuffle(enabled)
+                            }
+                        },
                         onRepeatModeChange = {
-                            repeatMode = it
-                            persistence.saveString("repeat_mode", it.name)
+                            val remote = DesktopConnect.manager.activeRemoteDevice.value
+                            if (remote != null) {
+                                val modeInt = when (it) {
+                                    DesktopRepeatMode.ONE -> 1
+                                    DesktopRepeatMode.ALL -> 2
+                                    DesktopRepeatMode.OFF -> 0
+                                }
+                                DesktopConnect.manager.sendRepeat(modeInt)
+                            } else {
+                                repeatMode = it
+                                persistence.saveString("repeat_mode", it.name)
+                            }
                         },
                         onSeek = { fraction ->
                             val targetMs = (fraction * effectiveDur.toFloat()).toLong()
@@ -3693,7 +3743,7 @@ fun RaagaDesktopApp() {
                 trailing = {
                     val current = effectiveSong
                     DesktopSidePanelColumn(
-                        panel = overlays.sidePanel.takeIf { it == DesktopSidePanel.AUDIO_OUTPUT || it == DesktopSidePanel.JAM || current != null },
+                        panel = overlays.sidePanel.takeIf { it == DesktopSidePanel.AUDIO_OUTPUT || it == DesktopSidePanel.CONNECT || it == DesktopSidePanel.JAM || current != null },
                         onClose = { overlays.sidePanel = null },
                     ) { which ->
                         when (which) {
@@ -3743,6 +3793,9 @@ fun RaagaDesktopApp() {
                                 onOpenPipeline = {
                                     overlays.settingsPage = DesktopSettingsPage.AUDIO_OUTPUT
                                 },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            DesktopSidePanel.CONNECT -> ConnectSidePanel(
                                 modifier = Modifier.fillMaxSize(),
                             )
                             DesktopSidePanel.JAM -> DesktopJamSidePanel(
@@ -4100,6 +4153,10 @@ fun RaagaDesktopApp() {
                         )
                     }
 
+                    if (overlays.connectDevice) {
+                        DesktopConnectDialog(onDismiss = { overlays.connectDevice = false })
+                    }
+
                     if (overlays.spotifySync) {
                         DesktopSpotifySyncDialog(
                             onDismiss = { overlays.spotifySync = false },
@@ -4119,7 +4176,7 @@ fun RaagaDesktopApp() {
                     }
                 },
             ) { rawContentPadding ->
-                val sidePanelActive = overlays.sidePanel != null && (effectiveSong != null || (overlays.sidePanel == DesktopSidePanel.AUDIO_OUTPUT || overlays.sidePanel == DesktopSidePanel.JAM))
+                val sidePanelActive = overlays.sidePanel != null && (effectiveSong != null || (overlays.sidePanel == DesktopSidePanel.AUDIO_OUTPUT || overlays.sidePanel == DesktopSidePanel.CONNECT || overlays.sidePanel == DesktopSidePanel.JAM))
                 val panelEndMargin = if (sidePanelActive) 18.dp else 0.dp
                 val contentPadding = PaddingValues(
                     start = rawContentPadding.calculateStartPadding(androidx.compose.ui.unit.LayoutDirection.Ltr),
@@ -6804,6 +6861,20 @@ private fun DesktopPlayerBar(
                         imageVector = Icons.Rounded.Headphones,
                         contentDescription = "Audio output",
                         tint = if (isAudioOutputOpen) Color(0xFF1DB954) else Color.White.copy(alpha = 0.65f),
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+
+                // Connect to a device Toggle
+                val isConnectOpen = sidePanel == DesktopSidePanel.CONNECT
+                IconButton(
+                    onClick = { onToggleSidePanel(DesktopSidePanel.CONNECT) },
+                    modifier = Modifier.size(32.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Devices,
+                        contentDescription = DesktopStrings["connect_to_device", "Connect to a device"],
+                        tint = if (isConnectOpen || activeRemoteDevice != null) Color(0xFF1DB954) else Color.White.copy(alpha = 0.65f),
                         modifier = Modifier.size(18.dp),
                     )
                 }

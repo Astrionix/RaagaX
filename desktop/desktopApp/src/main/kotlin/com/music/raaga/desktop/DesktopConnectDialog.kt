@@ -31,6 +31,8 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speaker
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material3.CircularProgressIndicator
@@ -38,6 +40,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -82,7 +86,7 @@ internal fun ConnectSidePanel(modifier: Modifier = Modifier) {
     ConnectDeviceContent(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 6.dp)
+            .padding(horizontal = 12.dp)
             .padding(top = 4.dp, bottom = 8.dp),
         showHeader = false,
         onDismiss = null,
@@ -101,11 +105,14 @@ internal fun ConnectDeviceContent(
     val activeRemote by connectManager.activeRemoteDevice.collectAsState()
     val remoteStatus by connectManager.remoteStatus.collectAsState()
     val pairing by connectManager.pairing.collectAsState()
+    val isScanning by connectManager.isScanning.collectAsState()
+    val lastError by connectManager.lastError.collectAsState()
     val controlledByDevice by DesktopConnect.controlledByDeviceName.collectAsState()
     val localDeviceName by connectManager.currentDeviceName.collectAsState()
 
     var isEditingName by remember { mutableStateOf(false) }
     var editedName by remember(localDeviceName) { mutableStateOf(localDeviceName) }
+    var manualAddress by remember { mutableStateOf("") }
 
     val selectedAudio by DesktopAudioDevices.selected.collectAsState()
     val audioChanges by DesktopAudioDevices.changes.collectAsState()
@@ -235,6 +242,34 @@ internal fun ConnectDeviceContent(
                             modifier = Modifier.size(18.dp),
                         )
                     }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    IconButton(
+                        onClick = { connectManager.sendPrevious() },
+                        modifier = Modifier.size(30.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.08f)),
+                    ) {
+                        Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous", tint = Color.White, modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(
+                        onClick = { connectManager.sendNext() },
+                        modifier = Modifier.size(30.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.08f)),
+                    ) {
+                        Icon(Icons.Rounded.SkipNext, contentDescription = "Next", tint = Color.White, modifier = Modifier.size(18.dp))
+                    }
+                    Slider(
+                        value = (remoteStatus?.volume ?: 1f).coerceIn(0f, 1f),
+                        onValueChange = { connectManager.sendVolume(it) },
+                        colors = SliderDefaults.colors(
+                            thumbColor = ConnectGreen,
+                            activeTrackColor = ConnectGreen,
+                            inactiveTrackColor = Color.White.copy(alpha = 0.18f),
+                        ),
+                        modifier = Modifier.weight(1f),
+                    )
                 }
                 Box(
                     modifier = Modifier
@@ -416,8 +451,16 @@ internal fun ConnectDeviceContent(
                     letterSpacing = 1.2.sp,
                 )
                 if (!showHeader) {
-                    IconButton(onClick = { connectManager.refreshDiscovery() }, modifier = Modifier.size(22.dp)) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Rescan", tint = DesktopSecondary, modifier = Modifier.size(14.dp))
+                    IconButton(
+                        onClick = { connectManager.refreshDiscovery() },
+                        enabled = !isScanning,
+                        modifier = Modifier.size(22.dp),
+                    ) {
+                        if (isScanning) {
+                            CircularProgressIndicator(modifier = Modifier.size(13.dp), color = ConnectGreen, strokeWidth = 1.8.dp)
+                        } else {
+                            Icon(Icons.Rounded.Refresh, contentDescription = "Rescan", tint = DesktopSecondary, modifier = Modifier.size(14.dp))
+                        }
                     }
                 }
             }
@@ -474,6 +517,45 @@ internal fun ConnectDeviceContent(
                             Icon(Icons.Rounded.DeleteOutline, contentDescription = "Forget", tint = DesktopSecondary.copy(alpha = 0.6f), modifier = Modifier.size(16.dp))
                         }
                     }
+                    val addons = device.addons.orEmpty()
+                    if (addons.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 34.dp, top = 2.dp, bottom = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            addons.forEach { addon ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Color.White.copy(alpha = 0.04f))
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = addon.name,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White.copy(alpha = 0.85f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text(
+                                        text = if (addon.kind == "module") "Android only" else "Add",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (addon.kind == "module") DesktopSecondary else ConnectGreen,
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .clickable { connectManager.installAddon(addon) }
+                                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -518,31 +600,103 @@ internal fun ConnectDeviceContent(
             }
         }
 
-        HorizontalDivider(thickness = 1.dp, color = Color.White.copy(alpha = 0.08f))
-
-        // Hardware audio outputs
+        // Manual LAN connect fallback (for networks blocking mDNS multicast)
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
-                text = DesktopStrings["audio_output", "AUDIO OUTPUT HARDWARE"],
+                text = "CONNECT BY IP ADDRESS",
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.Bold,
                 color = DesktopSecondary,
                 letterSpacing = 1.2.sp,
             )
-            AudioRow(
-                name = DesktopStrings["d_system_default", "System default"],
-                description = "Operating system default audio route",
-                chosen = selectedAudio == DesktopAudioDevices.SYSTEM_DEFAULT,
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                DesktopAudioDevices.select(DesktopAudioDevices.SYSTEM_DEFAULT)
-            }
-            audioDevices.forEach { dev ->
-                AudioRow(
-                    name = dev.name,
-                    description = dev.description,
-                    chosen = selectedAudio == dev.id,
+                BasicTextField(
+                    value = manualAddress,
+                    onValueChange = {
+                        manualAddress = it
+                        if (lastError != null) connectManager.clearError()
+                    },
+                    textStyle = MaterialTheme.typography.bodySmall.copy(color = Color.White),
+                    singleLine = true,
+                    decorationBox = { inner ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color.White.copy(alpha = 0.06f))
+                                .border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(10.dp))
+                                .padding(horizontal = 10.dp, vertical = 9.dp),
+                        ) {
+                            if (manualAddress.isEmpty()) {
+                                Text(
+                                    text = "192.168.1.42:47232",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = DesktopSecondary.copy(alpha = 0.6f),
+                                )
+                            }
+                            inner()
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (manualAddress.isNotBlank() && !isScanning) ConnectGreen else Color.White.copy(alpha = 0.1f))
+                        .clickable(enabled = manualAddress.isNotBlank() && !isScanning) {
+                            connectManager.connectManual(manualAddress)
+                        }
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    DesktopAudioDevices.select(dev.id)
+                    Text(
+                        text = "Connect",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (manualAddress.isNotBlank() && !isScanning) Color.Black else DesktopSecondary,
+                    )
+                }
+            }
+            if (lastError != null) {
+                Text(
+                    text = lastError!!,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFFFF6B6B),
+                )
+            }
+        }
+
+        if (showHeader) {
+            HorizontalDivider(thickness = 1.dp, color = Color.White.copy(alpha = 0.08f))
+
+            // Hardware audio outputs (shown in modal dialog only; side panel has dedicated Audio output tab)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = DesktopStrings["audio_output", "AUDIO OUTPUT HARDWARE"],
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = DesktopSecondary,
+                    letterSpacing = 1.2.sp,
+                )
+                AudioRow(
+                    name = DesktopStrings["d_system_default", "System default"],
+                    description = "Operating system default audio route",
+                    chosen = selectedAudio == DesktopAudioDevices.SYSTEM_DEFAULT,
+                ) {
+                    DesktopAudioDevices.select(DesktopAudioDevices.SYSTEM_DEFAULT)
+                }
+                audioDevices.forEach { dev ->
+                    AudioRow(
+                        name = dev.name,
+                        description = dev.description,
+                        chosen = selectedAudio == dev.id,
+                    ) {
+                        DesktopAudioDevices.select(dev.id)
+                    }
                 }
             }
         }

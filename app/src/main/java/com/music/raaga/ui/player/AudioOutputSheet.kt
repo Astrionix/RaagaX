@@ -733,6 +733,16 @@ private fun RaagaConnectSection(
     val paired by connectManager.paired.collectAsStateWithLifecycle()
     val remoteStatus by connectManager.remoteStatus.collectAsStateWithLifecycle()
     val localDeviceName by connectManager.name.collectAsStateWithLifecycle()
+    val boundPort by connectManager.boundPort.collectAsStateWithLifecycle()
+    val addressHint by androidx.compose.runtime.produceState<String?>(null, enabled, boundPort) {
+        value = if (!enabled || boundPort <= 0) {
+            null
+        } else {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                connectManager.localAddressHint()
+            }
+        }
+    }
     // Observe configs so installing an addon from a PC flips it to "Added" immediately.
     @Suppress("UNUSED_VARIABLE")
     val sources by com.music.raaga.data.sources.SourceRegistry.configs.collectAsStateWithLifecycle()
@@ -943,7 +953,11 @@ private fun RaagaConnectSection(
                         }
                     }
                     Text(
-                        text = if (enabled) "Listening on LAN (E2EE WebSocket)" else "Connect to PC is turned off",
+                        text = when {
+                            !enabled -> "Connect to PC is turned off"
+                            addressHint != null -> "Listening at $addressHint"
+                            else -> "Listening on LAN (E2EE WebSocket)"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = if (enabled) ConnectGreen else Color.White.copy(alpha = 0.5f),
                     )
@@ -1028,7 +1042,7 @@ private fun RaagaConnectSection(
                             Text(
                                 text = when {
                                     isActive -> "Playing here (remote active)"
-                                    peer != null -> peer.state?.track?.takeIf { peer.state?.active == true }
+                                    peer != null -> peer.state?.track?.takeIf { peer.state.active }
                                         ?.let { "Playing ${it.title} • Tap to transfer" }
                                         ?: "Connected on LAN • Tap to play here"
                                     else -> "Not on this network"

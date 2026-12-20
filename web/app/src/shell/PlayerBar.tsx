@@ -13,7 +13,9 @@ import {
 } from '@/components/icons/Transport';
 import { FavoriteButton } from '@/components/music/FavoriteButton';
 import { TrackMenu } from '@/components/music/TrackMenu';
+import { ConnectIcon } from '@/components/icons/ConnectIcon';
 import { JamIcon } from '@/components/icons/JamIcon';
+import { useConnect } from '@/playback/connect/connectManager';
 import { usePlayer } from '@/state/player';
 import { useUi } from '@/state/ui';
 import { Lcd } from './Lcd';
@@ -31,6 +33,7 @@ const fading = `${action} ${fadeForVolume}`;
 export function PlayerBar() {
   const sidePanel = useUi((s) => s.sidePanel);
   const toggleSidePanel = useUi((s) => s.toggleSidePanel);
+  const connectActive = useConnect((s) => Boolean(s.connectedDeviceId));
   const hasTrack = usePlayer((s) => s.nowPlaying !== null);
   const videoId = usePlayer((s) => s.nowPlaying?.videoId ?? null);
   // The queue's entry for what's playing: the track menu needs the full track.
@@ -113,6 +116,15 @@ export function PlayerBar() {
           {track && <TrackMenu track={track} className={fading} placement="above-end" />}
           <button className={fading} aria-label="Lyrics" aria-pressed={sidePanel === 'lyrics'} onClick={() => toggleSidePanel('lyrics')}>
             {sidePanel === 'lyrics' ? <LyricsActiveIcon size={18} /> : <LyricsIcon size={18} />}
+          </button>
+          <button
+            className={fading}
+            aria-label="Connect to Phone (LAN)"
+            aria-pressed={sidePanel === 'connect'}
+            onClick={() => toggleSidePanel('connect')}
+            title="Connect to Phone (LAN)"
+          >
+            <ConnectIcon size={18} connected={connectActive} />
           </button>
           <button
             className={fading}

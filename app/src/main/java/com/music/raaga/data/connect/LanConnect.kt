@@ -109,6 +109,24 @@ object LanConnect {
     private val _name = MutableStateFlow("")
     val name: StateFlow<String> = _name.asStateFlow()
 
+    private val _boundPort = MutableStateFlow(0)
+    val boundPort: StateFlow<Int> = _boundPort.asStateFlow()
+
+    /** Best-effort LAN address hint (`ip:port`) for manual Desktop / Web connections. */
+    fun localAddressHint(): String? {
+        val p = _boundPort.value
+        if (p <= 0) return null
+        val ip = runCatching {
+            java.net.NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+                .filter { it.isUp && !it.isLoopback }
+                .flatMap { it.inetAddresses.toList() }
+                .filterIsInstance<java.net.Inet4Address>()
+                .mapNotNull { it.hostAddress }
+                .firstOrNull { !it.startsWith("127.") && !it.startsWith("169.254.") }
+        }.getOrNull() ?: return null
+        return "$ip:$p"
+    }
+
     private val _speakerPeer = MutableStateFlow<String?>(null)
     val speakerPeer: StateFlow<String?> = _speakerPeer.asStateFlow()
 
@@ -573,6 +591,7 @@ object LanConnect {
                         server = started
                         serverParentJob = parentJob
                         port = boundPort
+                        _boundPort.value = boundPort
                         starting = false
                         false
                     }
@@ -624,6 +643,7 @@ object LanConnect {
             server = null
             serverParentJob = null
             port = 0
+            _boundPort.value = 0
             old to oldJob
         }
         unregisterNsd()

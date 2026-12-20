@@ -5,6 +5,7 @@ import com.music.raaga.data.connect.ConnectDiscovery
 import com.music.raaga.data.connect.ConnectMessage
 import com.music.raaga.data.connect.ConnectProtocol
 import com.music.raaga.data.connect.ConnectTrack
+import com.music.raaga.data.connect.DesktopConnectManager
 import com.music.raaga.data.connect.Load
 import com.music.raaga.data.connect.isPortableTrackId
 import java.io.ByteArrayOutputStream
@@ -152,5 +153,18 @@ class DesktopConnectTest {
         assertEquals(msg, ConnectProtocol.json.decodeFromString(ConnectMessage.serializer(), raw))
         assertTrue(isPortableTrackId("dQw4w9WgXcQ"))
         assertFalse(isPortableTrackId("file:///x.mp3"))
+    }
+
+    @Test
+    fun `manual address parser handles ipv4 host port ipv6 and rejects invalid input`() {
+        assertEquals("192.168.1.42" to 47232, DesktopConnectManager.parseManualAddress("192.168.1.42"))
+        assertEquals("192.168.1.42" to 41405, DesktopConnectManager.parseManualAddress("192.168.1.42:41405"))
+        assertEquals("192.168.1.42" to 47232, DesktopConnectManager.parseManualAddress("ws://192.168.1.42:47232/connect"))
+        assertEquals("::1" to 47232, DesktopConnectManager.parseManualAddress("[::1]"))
+        assertEquals("::1" to 48000, DesktopConnectManager.parseManualAddress("[::1]:48000"))
+        assertEquals(null, DesktopConnectManager.parseManualAddress(""))
+        assertEquals(null, DesktopConnectManager.parseManualAddress("192.168.1.42:99999"))
+        assertEquals(null, DesktopConnectManager.parseManualAddress("192.168.1.42:abc"))
+        assertEquals(null, DesktopConnectManager.parseManualAddress("bad:host:name"))
     }
 }

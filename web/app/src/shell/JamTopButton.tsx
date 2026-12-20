@@ -1,5 +1,7 @@
+import { ConnectIcon } from '@/components/icons/ConnectIcon';
 import { JamIcon } from '@/components/icons/JamIcon';
 import { DesktopDownloadButton } from '@/components/DesktopDownloadButton';
+import { useConnect } from '@/playback/connect/connectManager';
 import { useNearbyJams, useParty } from '@/party/listenTogether';
 import { useUi } from '@/state/ui';
 
@@ -11,6 +13,7 @@ import { useUi } from '@/state/ui';
 export function JamTopButton() {
   const toggleSidePanel = useUi((s) => s.toggleSidePanel);
   const sidePanel = useUi((s) => s.sidePanel);
+  const connectActive = useConnect((s) => Boolean(s.connectedDeviceId));
   const inParty = useParty((s) => Boolean(s.code));
   const memberCount = useParty((s) => s.members.length);
   const nearbyJams = useNearbyJams((s) => s.nearbyJams);
@@ -25,6 +28,29 @@ export function JamTopButton() {
     >
       {/* Desktop Download button */}
       <DesktopDownloadButton />
+
+      {/* Connect to Phone (LAN) button */}
+      <button
+        id="connect-top-bar-button"
+        onClick={() => toggleSidePanel('connect')}
+        aria-label="Connect to Phone (LAN)"
+        aria-pressed={sidePanel === 'connect'}
+        title={connectActive ? 'Connected to phone over LAN' : 'Connect to Phone (LAN)'}
+        className={`group relative grid size-10 place-items-center rounded-full border-[0.75px] transition-all duration-200 active:scale-95 shadow-sm cursor-pointer select-none touch-manipulation ${
+          sidePanel === 'connect'
+            ? 'border-emerald-400 bg-emerald-500/15 text-emerald-400 ring-2 ring-emerald-500/30'
+            : connectActive
+              ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-400 shadow-[0_0_12px_rgba(16,185,129,0.25)]'
+              : 'border-quaternary bg-quinary text-primary hover:bg-quaternary hover:text-primary'
+        }`}
+      >
+        <ConnectIcon size={18} connected={connectActive} />
+        {connectActive && (
+          <span className="absolute -top-0.5 -right-0.5 flex size-3">
+            <span className="relative inline-flex size-3 rounded-full bg-emerald-400 border-2 border-page" />
+          </span>
+        )}
+      </button>
 
       {/* Jam (Listen Together) button */}
       <button

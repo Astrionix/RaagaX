@@ -105,9 +105,8 @@ class ConnectLink private constructor(
                     pingInterval(10, TimeUnit.SECONDS)
                 }
             }
-            install(WebSockets) {
-                maxFrameSize = 2L * 1024 * 1024
-            }
+            // OkHttp WebSockets engine throws if maxFrameSize is overridden.
+            install(WebSockets)
         }
 
         private fun decodeMessage(text: String): ConnectMessage? =
