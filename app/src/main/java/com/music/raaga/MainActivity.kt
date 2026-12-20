@@ -243,8 +243,11 @@ import com.music.raaga.ui.components.rememberAudioPermissionState
 import androidx.media3.session.MediaController
 import android.view.KeyEvent
 import com.music.raaga.data.connect.AndroidConnect
+import com.music.raaga.data.connect.ConnectRepeat
 import com.music.raaga.data.connect.LanConnect
 import com.music.raaga.data.connect.formatConnectDuration
+import com.music.raaga.data.connect.toSong
+import com.music.raaga.ui.player.AudioOutputSheet
 import com.music.raaga.playback.QualityUpgrade
 import com.music.raaga.playback.rememberMediaController
 import com.music.raaga.playback.rememberPlayerState
@@ -616,6 +619,7 @@ private fun RaagaApp(
     var showDriveDevices by remember { mutableStateOf(false) }
     val driveAlerts = remember { DriveBackupAlerts() }
     var showSpotifyCanvasAuth by remember { mutableStateOf(false) }
+    var showConnectSheet by remember { mutableStateOf(false) }
 
     // Hosted here rather than inside SourcesScreen so its frosted card has
     // something to blur: that screen is drawn inside the `hazeSource` subtree,
@@ -2278,6 +2282,7 @@ private fun RaagaApp(
     }
     val activeRemoteDevice by AndroidConnect.manager.activeRemoteDevice.collectAsStateWithLifecycle()
     val remoteStatus by AndroidConnect.manager.remoteStatus.collectAsStateWithLifecycle()
+    val remoteQueue by AndroidConnect.manager.remoteQueue.collectAsStateWithLifecycle()
     val pendingPairRequest by LanConnect.pairing.collectAsStateWithLifecycle()
 
     if (pendingPairRequest != null) {
@@ -2489,12 +2494,22 @@ private fun RaagaApp(
                     }
                 }
             },
-            queue = player.queue,
-            queueIndex = player.queueIndex,
+            queue = if (activeRemoteDevice != null) {
+                remoteQueue?.tracks?.map { it.toSong() }?.takeIf { it.isNotEmpty() } ?: listOf(displayedSong)
+            } else {
+                player.queue
+            },
+            queueIndex = if (activeRemoteDevice != null) {
+                val remoteTracks = remoteQueue?.tracks
+                val targetSize = remoteTracks?.size?.takeIf { it > 0 } ?: 1
+                (remoteQueue?.index ?: 0).coerceIn(0, targetSize - 1)
+            } else {
+                player.queueIndex
+            },
             hasPrevious = if (activeRemoteDevice != null) true else (player.hasPrevious || player.queueIndex > 0),
             hasNext = if (activeRemoteDevice != null) true else (player.hasNext || autoplayEnabled || player.queueIndex < player.queue.size - 1),
-            repeatMode = player.repeatMode,
-            shuffleEnabled = shuffleEnabled,
+            repeatMode = if (activeRemoteDevice != null) ConnectRepeat.toMode(remoteStatus?.repeat) else player.repeatMode,
+            shuffleEnabled = if (activeRemoteDevice != null) (remoteStatus?.shuffle ?: shuffleEnabled) else shuffleEnabled,
             autoplayEnabled = autoplayEnabled,
             signedIn = signedIn,
             likeStatus = likeStatuses[song.videoId] ?: LikeStatus.INDIFFERENT,
@@ -2502,41 +2517,70 @@ private fun RaagaApp(
             // The service owns both the queue and the Shuffle state. Keeping
             // the toggle on that side prevents the UI from changing the icon
             // before its asynchronous reorder command has actually landed.
-            onToggleShuffle = { controller?.toggleShuffle() },
+            onToggleShuffle = {
+                if (activeRemoteDevice != null) {
+                    AndroidConnect.manager.sendShuffle(!(remoteStatus?.shuffle ?: false))
+                } else {
+                    controller?.toggleShuffle()
+                }
+            },
             onCycleRepeat = {
-                controller?.let {
-                    val next = when (it.repeatMode) {
+                if (activeRemoteDevice != null) {
+                    val cur = ConnectRepeat.toMode(remoteStatus?.repeat)
+                    val next = when (cur) {
                         Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
                         Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
                         else -> Player.REPEAT_MODE_OFF
                     }
-                    // Persist the new repeat mode so it survives app restarts.
-                    AppSettings.setRepeatMode(next)
-                    // Nothing else to do here: PlaybackService watches the
-                    // repeat mode itself and takes AutoPlay's tracks out of
-                    // the queue for the duration of repeat-all — and, unlike
-                    // this screen, is still around to put them back when the
-                    // loop ends.
-                    it.repeatMode = next
+                    AndroidConnect.manager.sendRepeat(next)
+                } else {
+                    controller?.let {
+                        val next = when (it.repeatMode) {
+                            Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+                            Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+                            else -> Player.REPEAT_MODE_OFF
+                        }
+                        // Persist the new repeat mode so it survives app restarts.
+                        AppSettings.setRepeatMode(next)
+                        // Nothing else to do here: PlaybackService watches the
+                        // repeat mode itself and takes AutoPlay's tracks out of
+                        // the queue for the duration of repeat-all — and, unlike
+                        // this screen, is still around to put them back when the
+                        // loop ends.
+                        it.repeatMode = next
+                    }
                 }
             },
             onToggleAutoplay = {
-                // PlaybackService owns the setting and queue extension so
-                // this path and the notification use exactly one loader.
-                controller?.toggleAutoplay()
+                if (activeRemoteDevice != null) {
+                    val nextAutoplay = !autoplayEnabled
+                    AppSettings.setAutoplay(nextAutoplay)
+                    AndroidConnect.manager.sendAutoplay(nextAutoplay)
+                } else {
+                    // PlaybackService owns the setting and queue extension so
+                    // this path and the notification use exactly one loader.
+                    controller?.toggleAutoplay()
+                }
             },
             onJumpTo = { index ->
-                controller?.let { c ->
-                    val historySong = player.queue.getOrNull(index)
-                        ?.takeIf { index < c.currentMediaItemIndex }
-                    if (historySong == null) {
-                        QueueCoordinator.jumpToQueueItem(c, index, player.queue)
-                    } else {
-                        scope.launch {
-                            if (!c.replayFromHistory(index, historySong)) {
-                                QueueCoordinator.jumpToQueueItem(c, index, player.queue)
+                if (activeRemoteDevice != null) {
+                    val target = remoteQueue?.tracks?.getOrNull(index)
+                    if (target != null) {
+                        AndroidConnect.manager.sendJump(target.id, index)
+                    }
+                } else {
+                    controller?.let { c ->
+                        val historySong = player.queue.getOrNull(index)
+                            ?.takeIf { index < c.currentMediaItemIndex }
+                        if (historySong == null) {
+                            QueueCoordinator.jumpToQueueItem(c, index, player.queue)
+                        } else {
+                            scope.launch {
+                                if (!c.replayFromHistory(index, historySong)) {
+                                    QueueCoordinator.jumpToQueueItem(c, index, player.queue)
+                                }
+                                c.play()
                             }
-                            c.play()
                         }
                     }
                 }
@@ -2711,6 +2755,9 @@ private fun RaagaApp(
         }
         BackHandler(enabled = showDriveBackup) {
             showDriveBackup = false
+        }
+        BackHandler(enabled = showConnectSheet) {
+            showConnectSheet = false
         }
         // One back step out of Settings, or out of any tab but Home, lands on
         // Home rather than exiting — only Home itself hands back to the system,
@@ -3045,6 +3092,7 @@ private fun RaagaApp(
                             onSources = { showSources = true },
                             onListenTogether = { showListenTogether = true },
                             onWearOs = { showWearOs = true },
+                            onConnectDevices = { showConnectSheet = true },
                             onSpotifyCanvasAuth = { showSpotifyCanvasAuth = true },
                             onAppLanguage = { showAppLanguage = true },
                             onArtistSignatures = { editingSignatureApi = true },
@@ -5223,6 +5271,15 @@ private fun RaagaApp(
             editingSource = editingSource,
             onDismissSource = { editingSource = null },
         )
+
+        if (showConnectSheet) {
+            AudioOutputSheet(
+                hazeState = hazeState,
+                accountName = account?.name,
+                onDismiss = { showConnectSheet = false },
+                onOpenPipeline = { showConnectSheet = false },
+            )
+        }
 
         var widgetRecognitionMode by remember { mutableStateOf(false) }
         var widgetRecognitionQuery by remember { mutableStateOf<String?>(null) }

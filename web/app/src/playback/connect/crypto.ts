@@ -163,6 +163,8 @@ export async function sessionKeys(
 export class CryptoChannel {
   private sent = 0n;
   private received = 0n;
+  private sendLock: Promise<unknown> = Promise.resolve();
+  private recvLock: Promise<unknown> = Promise.resolve();
 
   private constructor(
     private readonly sendKey: CryptoKey,
@@ -183,37 +185,47 @@ export class CryptoChannel {
     return buf;
   }
 
-  async seal(plain: Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
-    const counter = ++this.sent;
-    const sealed = new Uint8Array(
-      await crypto.subtle.encrypt(
-        { name: 'AES-GCM', iv: this.iv(counter), tagLength: 128 },
-        this.sendKey,
-        toArrayBuffer(plain),
-      ),
-    );
-    const out = new Uint8Array(new ArrayBuffer(8 + sealed.length));
-    new DataView(out.buffer).setBigUint64(0, counter, false);
-    out.set(sealed, 8);
-    return out;
+  /** Serialized so concurrent callers cannot overtake each other and scramble frame counters. */
+  seal(plain: Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
+    const next = this.sendLock.then(async () => {
+      const counter = ++this.sent;
+      const sealed = new Uint8Array(
+        await crypto.subtle.encrypt(
+          { name: 'AES-GCM', iv: this.iv(counter), tagLength: 128 },
+          this.sendKey,
+          toArrayBuffer(plain),
+        ),
+      );
+      const out = new Uint8Array(new ArrayBuffer(8 + sealed.length));
+      new DataView(out.buffer).setBigUint64(0, counter, false);
+      out.set(sealed, 8);
+      return out;
+    });
+    this.sendLock = next.catch(() => {});
+    return next;
   }
 
-  async open(frame: Uint8Array): Promise<Uint8Array | null> {
-    if (frame.length < 8 + 16) return null;
-    const view = new DataView(frame.buffer, frame.byteOffset, 8);
-    const counter = view.getBigUint64(0, false);
-    if (counter <= this.received) return null;
-    try {
-      const cipher = frame.slice(8);
-      const plain = await crypto.subtle.decrypt(
-        { name: 'AES-GCM', iv: this.iv(counter), tagLength: 128 },
-        this.receiveKey,
-        toArrayBuffer(cipher),
-      );
-      this.received = counter;
-      return new Uint8Array(plain);
-    } catch {
-      return null;
-    }
+  /** Serialized so concurrent decrypts commit `received` strictly in arrival order. */
+  open(frame: Uint8Array): Promise<Uint8Array | null> {
+    const next = this.recvLock.then(async () => {
+      if (frame.length < 8 + 16) return null;
+      const view = new DataView(frame.buffer, frame.byteOffset, 8);
+      const counter = view.getBigUint64(0, false);
+      if (counter <= this.received) return null;
+      try {
+        const cipher = frame.slice(8);
+        const plain = await crypto.subtle.decrypt(
+          { name: 'AES-GCM', iv: this.iv(counter), tagLength: 128 },
+          this.receiveKey,
+          toArrayBuffer(cipher),
+        );
+        this.received = counter;
+        return new Uint8Array(plain);
+      } catch {
+        return null;
+      }
+    });
+    this.recvLock = next.catch(() => {});
+    return next;
   }
 }

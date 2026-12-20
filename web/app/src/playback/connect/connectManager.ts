@@ -1,5 +1,6 @@
 import { create } from 'zustand';
-import { getPlayhead, usePlayer } from '@/state/player';
+import type { Track } from '@/data/music/types';
+import { connectPlayer, getPlayhead, usePlayer } from '@/state/player';
 import {
   agree,
   CryptoChannel,
@@ -26,6 +27,7 @@ import {
   type HelloMessage,
   type OutgoingPairingState,
   type PairedDevice,
+  type QueueMessage,
   type StateMessage,
 } from './types';
 
@@ -44,18 +46,34 @@ const LAST_HOST_KEY = 'raaga:connect:lastHost';
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
+function storageGet(key: string): string | null {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;
+  } catch {
+    return null;
+  }
+}
+
+function storageSet(key: string, value: string): void {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(key, value);
+  } catch {
+    // Ignore storage quota or private browsing errors cleanly.
+  }
+}
+
 function getOrCreateDeviceId(): string {
-  let id = localStorage.getItem(DEVICE_ID_KEY);
+  let id = storageGet(DEVICE_ID_KEY);
   if (!id) {
-    id = randomId();
-    localStorage.setItem(DEVICE_ID_KEY, id);
+    id = typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function' ? randomId() : `web-${Date.now().toString(36)}`;
+    storageSet(DEVICE_ID_KEY, id);
   }
   return id;
 }
 
 function loadPaired(): PairedDevice[] {
   try {
-    const raw = localStorage.getItem(PAIRED_KEY);
+    const raw = storageGet(PAIRED_KEY);
     return raw ? (JSON.parse(raw) as PairedDevice[]) : [];
   } catch {
     return [];
@@ -63,20 +81,76 @@ function loadPaired(): PairedDevice[] {
 }
 
 function savePaired(list: PairedDevice[]) {
-  localStorage.setItem(PAIRED_KEY, JSON.stringify(list));
+  storageSet(PAIRED_KEY, JSON.stringify(list));
 }
 
-function parseAddress(input: string): { host: string; port: number } | null {
+export function parseConnectAddress(input: string): { host: string; port: number } | null {
   const trimmed = input.trim().replace(/^wss?:\/\//i, '').replace(/\/.*$/, '');
   if (!trimmed) return null;
+  if (trimmed.startsWith('[')) {
+    const close = trimmed.indexOf(']');
+    if (close <= 1) return null;
+    const host = trimmed.slice(1, close).trim();
+    const rest = trimmed.slice(close + 1);
+    if (!rest) return { host, port: CONNECT_DEFAULT_PORT };
+    if (!rest.startsWith(':')) return null;
+    const port = Number(rest.slice(1));
+    return host && Number.isInteger(port) && port > 0 && port <= 65535 ? { host, port } : null;
+  }
   const lastColon = trimmed.lastIndexOf(':');
-  if (lastColon > 0 && !trimmed.endsWith(']')) {
-    const host = trimmed.slice(0, lastColon).replace(/^\[|\]$/g, '');
+  if (lastColon > 0 && trimmed.indexOf(':') === lastColon) {
+    const host = trimmed.slice(0, lastColon).trim();
     const port = Number(trimmed.slice(lastColon + 1));
     if (!host || !Number.isInteger(port) || port <= 0 || port > 65535) return null;
     return { host, port };
   }
-  return { host: trimmed.replace(/^\[|\]$/g, ''), port: CONNECT_DEFAULT_PORT };
+  if (trimmed.includes(':')) return { host: trimmed, port: CONNECT_DEFAULT_PORT };
+  return { host: trimmed, port: CONNECT_DEFAULT_PORT };
+}
+
+export function connectTrackToTrack(t: ConnectTrack): Track {
+  return {
+    videoId: t.id,
+    title: t.title,
+    artists: t.artist
+      ? t.artist
+          .split(', ')
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .map((name) => ({ name, id: t.artistId ?? null }))
+      : [],
+    album: t.album ? { name: t.album, id: t.albumId ?? null } : null,
+    durationSec: t.durationMs && t.durationMs > 0 ? t.durationMs / 1000 : null,
+    explicit: Boolean(t.explicit),
+    thumbnail: t.thumbnail ?? null,
+    index: null,
+    plays: null,
+  };
+}
+
+export function trackToConnectTrack(track: Track, fallbackDurationSec?: number): ConnectTrack {
+  const sec = track.durationSec ?? fallbackDurationSec ?? 0;
+  return {
+    id: track.videoId,
+    title: track.title,
+    artist: track.artists?.map((a) => a.name).join(', ') ?? '',
+    album: track.album?.name ?? undefined,
+    albumId: track.album?.id ?? undefined,
+    durationMs: sec > 0 ? Math.round(sec * 1000) : undefined,
+    thumbnail: track.thumbnail ?? undefined,
+    explicit: track.explicit || undefined,
+  };
+}
+
+export function remotePositionSec(status: StateMessage | null, statusAtMs: number): number {
+  if (!status) return 0;
+  if (!status.playing || status.buffering || statusAtMs <= 0) {
+    return Math.max(0, status.positionMs / 1000);
+  }
+  const elapsed = Math.max(0, Date.now() - statusAtMs) * (status.rate || 1);
+  const posMs = status.positionMs + elapsed;
+  const clampedMs = status.durationMs > 0 ? Math.min(posMs, status.durationMs) : posMs;
+  return Math.max(0, clampedMs / 1000);
 }
 
 interface ActiveLink {
@@ -91,6 +165,7 @@ let activeLink: ActiveLink | null = null;
 let publishTimer: ReturnType<typeof setInterval> | null = null;
 let lastSentAt = 0;
 let lastSentStateJson = '';
+let lastSentQueueKey = '';
 let pendingCancel: (() => void) | null = null;
 
 interface ConnectState {
@@ -98,10 +173,13 @@ interface ConnectState {
   deviceName: string;
   lastHost: string;
   isHttpsBlocked: boolean;
+  isInsecureOrigin: boolean;
   pairedDevices: PairedDevice[];
   connectedDeviceId: string | null;
   activeRemoteId: string | null;
   remoteStatus: StateMessage | null;
+  remoteStatusAtMs: number;
+  remoteQueue: QueueMessage | null;
   pairing: OutgoingPairingState;
 
   connectToAddress: (address: string) => Promise<void>;
@@ -109,15 +187,19 @@ interface ConnectState {
   disconnect: () => void;
   cancelPairing: () => void;
   forgetDevice: (id: string) => void;
+  attachRemote: () => void;
   transferToRemote: () => Promise<void>;
+  loadTracksOnRemote: (tracks: Track[], startIndex: number, positionMs?: number) => Promise<void>;
   takeBack: () => void;
   sendControl: (action: ControlMessage['action'], extra?: Partial<Omit<ControlMessage, 't' | 'action'>>) => void;
 }
 
 function startPublishing() {
   stopPublishing();
+  lastSentStateJson = '';
+  lastSentQueueKey = '';
   publishTimer = setInterval(() => {
-    void publishLocalState();
+    void publishLocalState(false);
   }, 250);
 }
 
@@ -128,13 +210,14 @@ function stopPublishing() {
   }
 }
 
-async function publishLocalState() {
+async function publishLocalState(force = false) {
   if (!activeLink) return;
   const { activeRemoteId } = useConnect.getState();
   if (activeRemoteId) return;
   const player = usePlayer.getState();
   const np = player.nowPlaying;
   const playhead = getPlayhead();
+  const effectiveVolume = player.muted ? 0 : player.volume;
   const state: StateMessage = {
     t: 'state',
     active: Boolean(np),
@@ -152,48 +235,84 @@ async function publishLocalState() {
       : undefined,
     positionMs: Math.round((playhead?.sec ?? 0) * 1000),
     durationMs: np ? Math.round(np.durationSec * 1000) : 0,
-    volume: player.volume,
+    volume: effectiveVolume,
     repeat: player.repeat,
     shuffle: player.shuffle,
     rate: 1,
   };
   const key = JSON.stringify({ ...state, positionMs: 0 });
   const now = Date.now();
-  if (key !== lastSentStateJson || now - lastSentAt > 15_000) {
+  if (force || key !== lastSentStateJson || now - lastSentAt > 15_000) {
     lastSentStateJson = key;
     lastSentAt = now;
     await activeLink.send(state);
   }
+
+  if (player.index < 0 || !player.queue.length) {
+    if (lastSentQueueKey !== 'empty') {
+      lastSentQueueKey = 'empty';
+      await activeLink.send({ t: 'queue', tracks: [], index: 0 });
+    }
+    return;
+  }
+
+  const start = Math.max(0, player.index - CONNECT_QUEUE_BEHIND);
+  const end = Math.min(player.queue.length - 1, player.index + CONNECT_QUEUE_AHEAD);
+  const tracks: ConnectTrack[] = [];
+  let mappedIndex = 0;
+  for (let i = start; i <= end; i++) {
+    const entry = player.queue[i];
+    if (!entry || !isPortableTrackId(entry.track.videoId)) continue;
+    if (i === player.index) mappedIndex = tracks.length;
+    tracks.push(trackToConnectTrack(entry.track, i === player.index ? np?.durationSec : undefined));
+  }
+  const qKey = `${tracks.map((t) => t.id).join(',')}@${mappedIndex}`;
+  if (force || qKey !== lastSentQueueKey) {
+    lastSentQueueKey = qKey;
+    await activeLink.send({ t: 'queue', tracks, index: mappedIndex });
+  }
 }
 
-function handleSessionMessage(fromId: string, msg: ConnectMessage) {
+export function handleSessionMessage(fromId: string, msg: ConnectMessage) {
   switch (msg.t) {
     case 'state':
-      useConnect.setState({ remoteStatus: msg });
+      useConnect.setState({ remoteStatus: msg, remoteStatusAtMs: Date.now() });
+      break;
+    case 'queue':
+      useConnect.setState({ remoteQueue: msg });
       break;
     case 'ping':
       void activeLink?.send({ t: 'pong', at: msg.at });
       break;
     case 'load': {
-      const target = msg.tracks[msg.index];
-      if (!target || !isPortableTrackId(target.id)) {
+      const portable: Track[] = [];
+      let mappedIndex = -1;
+      msg.tracks.forEach((t, idx) => {
+        if (!isPortableTrackId(t.id)) return;
+        if (idx === msg.index) mappedIndex = portable.length;
+        portable.push(connectTrackToTrack(t));
+      });
+      if (!portable.length || mappedIndex < 0) {
         void activeLink?.send({ t: 'error', code: 'unplayable' });
         return;
       }
       useConnect.setState({ activeRemoteId: null });
-      usePlayer.getState().playVideo(target.id, {
-        title: target.title,
-        artist: target.artist ?? '',
-        artworkUrl: target.thumbnail ?? null,
-      });
-      if (msg.positionMs > 0) {
-        setTimeout(() => usePlayer.getState().seek(msg.positionMs / 1000), 350);
-      }
+      void connectPlayer
+        .load(
+          portable,
+          mappedIndex,
+          Math.max(0, msg.positionMs) / 1000,
+          msg.playing !== false,
+          msg.repeat,
+          msg.shuffle,
+        )
+        .finally(() => void publishLocalState(true));
       break;
     }
     case 'release':
       if (useConnect.getState().activeRemoteId !== fromId) {
         if (usePlayer.getState().status === 'playing') usePlayer.getState().togglePlay();
+        void publishLocalState(true);
       }
       break;
     case 'control': {
@@ -204,7 +323,7 @@ function handleSessionMessage(fromId: string, msg: ConnectMessage) {
           break;
         case 'pause':
         case 'stop':
-          if (player.status === 'playing') player.togglePlay();
+          if (player.status === 'playing' || player.status === 'buffering') player.togglePlay();
           break;
         case 'seek':
           if (typeof msg.positionMs === 'number') player.seek(msg.positionMs / 1000);
@@ -218,9 +337,38 @@ function handleSessionMessage(fromId: string, msg: ConnectMessage) {
         case 'volume':
           if (typeof msg.volume === 'number') player.setVolume(msg.volume);
           break;
+        case 'repeat':
+          if (msg.repeat) connectPlayer.setRepeat(msg.repeat);
+          break;
+        case 'shuffle':
+          if (typeof msg.shuffle === 'boolean') connectPlayer.setShuffle(msg.shuffle);
+          break;
+        case 'autoplay':
+          if (typeof msg.autoplay === 'boolean') player.setAutoplay(msg.autoplay);
+          break;
+        case 'jump': {
+          const byId = msg.id ? player.queue.findIndex((e) => e.track.videoId === msg.id) : -1;
+          const byIdx =
+            typeof msg.index === 'number'
+              ? Math.max(0, player.index - CONNECT_QUEUE_BEHIND) + msg.index
+              : -1;
+          const targetIdx = byId >= 0 ? byId : byIdx;
+          if (targetIdx >= 0 && targetIdx < player.queue.length) {
+            player.jumpTo(targetIdx);
+          }
+          break;
+        }
       }
+      setTimeout(() => void publishLocalState(true), 80);
       break;
     }
+    case 'error':
+      if (msg.code === 'unpaired') {
+        const cleaned = useConnect.getState().pairedDevices.filter((p) => p.id !== fromId);
+        savePaired(cleaned);
+        useConnect.setState({ pairedDevices: cleaned });
+      }
+      break;
   }
 }
 
@@ -244,6 +392,7 @@ function openSocket(host: string, port: number): Promise<{
     const queue: IncomingFrame[] = [];
     let waiter: ((f: IncomingFrame) => void) | null = null;
     let closed = false;
+    let opened = false;
 
     const push = (f: IncomingFrame) => {
       if (waiter) {
@@ -256,11 +405,14 @@ function openSocket(host: string, port: number): Promise<{
     };
 
     const connectTimer = setTimeout(() => {
-      ws.close();
-      reject(new Error('Connection timed out'));
+      if (!opened) {
+        ws.close();
+        reject(new Error('Connection timed out'));
+      }
     }, 4000);
 
     ws.onopen = () => {
+      opened = true;
       clearTimeout(connectTimer);
       resolve({
         ws,
@@ -301,7 +453,9 @@ function openSocket(host: string, port: number): Promise<{
         closed = true;
         push({ closed: true, reason: 'error' });
       }
-      reject(new Error(`WebSocket connection failed (check IP, port ${CONNECT_DEFAULT_PORT}, or HTTPS mixed-content block)`));
+      if (!opened) {
+        reject(new Error(`WebSocket connection failed (check IP, port ${port}, or HTTPS mixed-content block)`));
+      }
     };
 
     ws.onclose = (e) => {
@@ -315,20 +469,26 @@ function openSocket(host: string, port: number): Promise<{
 
 function attachLink(deviceId: string, ws: WebSocket, channel: CryptoChannel, drain: (cb: (f: IncomingFrame) => void) => void) {
   activeLink?.close();
+  let sendQueue: Promise<boolean> = Promise.resolve(true);
   const link: ActiveLink = {
     deviceId,
     ws,
     channel,
-    send: async (msg) => {
-      if (ws.readyState !== WebSocket.OPEN) return false;
-      try {
-        const plain = textEncoder.encode(JSON.stringify(msg));
-        const sealed = await channel.seal(plain);
-        ws.send(sealed);
-        return true;
-      } catch {
-        return false;
-      }
+    send: (msg) => {
+      const next = sendQueue.then(async () => {
+        if (ws.readyState !== WebSocket.OPEN) return false;
+        try {
+          const plain = textEncoder.encode(JSON.stringify(msg));
+          const sealed = await channel.seal(plain);
+          if (ws.readyState !== WebSocket.OPEN) return false;
+          ws.send(sealed);
+          return true;
+        } catch {
+          return false;
+        }
+      });
+      sendQueue = next.catch(() => false);
+      return next;
     },
     close: () => {
       try {
@@ -340,17 +500,30 @@ function attachLink(deviceId: string, ws: WebSocket, channel: CryptoChannel, dra
   useConnect.setState({ connectedDeviceId: deviceId });
   startPublishing();
   void link.send({ t: 'addonsRequest' });
+  void publishLocalState(true);
 
   drain((item) => {
     if ('closed' in item) {
       if (activeLink === link) {
         activeLink = null;
         stopPublishing();
-        useConnect.setState({ connectedDeviceId: null, activeRemoteId: null, remoteStatus: null });
+        useConnect.setState({
+          connectedDeviceId: null,
+          activeRemoteId: null,
+          remoteStatus: null,
+          remoteStatusAtMs: 0,
+          remoteQueue: null,
+        });
       }
       return;
     }
-    if (!('bytes' in item)) return;
+    if ('text' in item) {
+      try {
+        const msg = JSON.parse(item.text) as ConnectMessage;
+        if (msg.t === 'error') handleSessionMessage(deviceId, msg);
+      } catch {}
+      return;
+    }
     void channel.open(item.bytes).then((plain) => {
       if (!plain) return;
       try {
@@ -361,137 +534,188 @@ function attachLink(deviceId: string, ws: WebSocket, channel: CryptoChannel, dra
   });
 }
 
+const isInsecureOrigin = (): boolean => {
+  if (typeof window === 'undefined') return false;
+  return !window.isSecureContext || typeof crypto === 'undefined' || !crypto.subtle;
+};
+
+async function dialAddress(address: string, allowRepairRetry: boolean): Promise<void> {
+  const { deviceId, deviceName } = useConnect.getState();
+  if (isInsecureOrigin()) {
+    const https = typeof window !== 'undefined' && window.location.protocol === 'https:';
+    useConnect.setState({
+      pairing: {
+        status: 'failed',
+        host: '',
+        port: CONNECT_DEFAULT_PORT,
+        message: https
+          ? 'HTTPS blocks plain ws:// LAN connections to phones.'
+          : 'WebCrypto requires http://localhost (non-localhost HTTP is blocked by browser security).',
+      },
+    });
+    return;
+  }
+
+  const parsed = parseConnectAddress(address);
+  if (!parsed) {
+    useConnect.setState({
+      pairing: { status: 'failed', host: '', port: CONNECT_DEFAULT_PORT, message: 'Enter a valid IP or host:port' },
+    });
+    return;
+  }
+  storageSet(LAST_HOST_KEY, `${parsed.host}:${parsed.port}`);
+  useConnect.setState({
+    lastHost: `${parsed.host}:${parsed.port}`,
+    pairing: { status: 'connecting', host: parsed.host, port: parsed.port },
+  });
+
+  try {
+    const sock = await openSocket(parsed.host, parsed.port);
+    pendingCancel = () => sock.ws.close(1000, 'cancelled');
+
+    const clientNonce = nonce();
+    const hello: HelloMessage = {
+      t: 'hello',
+      v: CONNECT_VERSION,
+      id: deviceId,
+      name: deviceName,
+      platform: 'web',
+      form: 'browser',
+      nonce: toBase64(clientNonce),
+    };
+    sock.ws.send(JSON.stringify(hello));
+
+    const answer = await sock.next(4000);
+    if (!('text' in answer)) throw new Error('Phone closed connection');
+    const back = JSON.parse(answer.text) as ConnectMessage;
+    if (back.t === 'error') throw new Error(back.message || back.code);
+    if (back.t !== 'hello') throw new Error('Unexpected greeting from phone');
+
+    const serverNonce = fromBase64(back.nonce);
+    const existing = useConnect.getState().pairedDevices.find((p) => p.id === back.id);
+    if (existing && back.known) {
+      const keyBytes = fromBase64(existing.key);
+      const [c2s, s2c] = await sessionKeys(keyBytes, clientNonce, serverNonce);
+      const channel = await CryptoChannel.create(c2s, s2c);
+      const readyPlain = textEncoder.encode(JSON.stringify({ t: 'ready', name: deviceName }));
+      sock.ws.send(await channel.seal(readyPlain));
+      const reply = await sock.next(5000);
+      const opened = 'bytes' in reply ? await channel.open(reply.bytes) : null;
+      if (!('bytes' in reply) || !opened) {
+        sock.ws.close();
+        const cleaned = useConnect.getState().pairedDevices.filter((p) => p.id !== back.id);
+        savePaired(cleaned);
+        useConnect.setState({ pairedDevices: cleaned });
+        if (allowRepairRetry) {
+          await dialAddress(address, false);
+          return;
+        }
+        throw new Error('Pairing key no longer recognized — please pair again');
+      }
+      const updated = useConnect.getState().pairedDevices.map((p) =>
+        p.id === back.id ? { ...p, host: parsed.host, port: parsed.port, name: back.name } : p,
+      );
+      savePaired(updated);
+      useConnect.setState({
+        pairedDevices: updated,
+        pairing: { status: 'paired', host: parsed.host, port: parsed.port, name: back.name },
+      });
+      attachLink(back.id, sock.ws, channel, sock.drain);
+      return;
+    }
+
+    // Clear stale local record if phone says known=false
+    if (existing && !back.known) {
+      const cleaned = useConnect.getState().pairedDevices.filter((p) => p.id !== back.id);
+      savePaired(cleaned);
+      useConnect.setState({ pairedDevices: cleaned });
+    }
+
+    // First-time P-256 ECDH pairing
+    const mine = await generateKeyPair();
+    sock.ws.send(JSON.stringify({ t: 'pair', pub: toBase64(mine.pub) }));
+    const offered = await sock.next(5000);
+    if (!('text' in offered)) throw new Error('Expected pair offer from phone');
+    const theirs = JSON.parse(offered.text) as ConnectMessage;
+    if (theirs.t === 'error') throw new Error(theirs.message || theirs.code);
+    if (theirs.t !== 'pair') throw new Error('Invalid pair offer');
+
+    const serverPub = fromBase64(theirs.pub);
+    const shared = await agree(mine.privateKey, serverPub);
+    const script = await transcript(deviceId, back.id, clientNonce, serverNonce, mine.pub, serverPub);
+    const code = await pairingCode(shared, script);
+    useConnect.setState({
+      pairing: { status: 'waiting', host: parsed.host, port: parsed.port, name: back.name, code },
+    });
+
+    const decided = await sock.next(95_000);
+    if (!('bytes' in decided)) {
+      const msg = 'text' in decided ? (JSON.parse(decided.text) as ConnectMessage) : null;
+      if (msg?.t === 'error' && msg.code === 'declined') {
+        useConnect.setState({ pairing: { status: 'declined', host: parsed.host, port: parsed.port, name: back.name } });
+        sock.ws.close();
+        return;
+      }
+      throw new Error('Pairing cancelled or timed out');
+    }
+
+    const keyBytes = await pairingKey(shared, script);
+    const [c2s, s2c] = await sessionKeys(keyBytes, clientNonce, serverNonce);
+    const channel = await CryptoChannel.create(c2s, s2c);
+    const readyOpened = await channel.open(decided.bytes);
+    if (!readyOpened) throw new Error('Failed to verify phone confirmation');
+
+    const nextPaired: PairedDevice[] = [
+      ...useConnect.getState().pairedDevices.filter((p) => p.id !== back.id),
+      {
+        id: back.id,
+        name: back.name,
+        platform: back.platform,
+        form: back.form,
+        key: toBase64(keyBytes),
+        pairedAt: Date.now(),
+        host: parsed.host,
+        port: parsed.port,
+      },
+    ];
+    savePaired(nextPaired);
+    const myReady = textEncoder.encode(JSON.stringify({ t: 'ready', name: deviceName }));
+    sock.ws.send(await channel.seal(myReady));
+    useConnect.setState({
+      pairedDevices: nextPaired,
+      pairing: { status: 'paired', host: parsed.host, port: parsed.port, name: back.name, code },
+    });
+    attachLink(back.id, sock.ws, channel, sock.drain);
+  } catch (err: any) {
+    useConnect.setState({
+      pairing: {
+        status: 'failed',
+        host: parsed.host,
+        port: parsed.port,
+        message: err?.message || 'Connection failed',
+      },
+    });
+  } finally {
+    pendingCancel = null;
+  }
+}
+
 export const useConnect = create<ConnectState>()((set, get) => ({
   deviceId: getOrCreateDeviceId(),
-  deviceName: `Raaga Web (${navigator.platform?.includes('Win') ? 'Windows' : 'Browser'})`,
-  lastHost: localStorage.getItem(LAST_HOST_KEY) || '',
+  deviceName: `Raaga Web (${typeof navigator !== 'undefined' && navigator.platform?.includes('Win') ? 'Windows' : 'Browser'})`,
+  lastHost: storageGet(LAST_HOST_KEY) || '',
   isHttpsBlocked: typeof window !== 'undefined' && window.location.protocol === 'https:',
+  isInsecureOrigin: isInsecureOrigin(),
   pairedDevices: loadPaired(),
   connectedDeviceId: null,
   activeRemoteId: null,
   remoteStatus: null,
+  remoteStatusAtMs: 0,
+  remoteQueue: null,
   pairing: { status: 'idle', host: '', port: CONNECT_DEFAULT_PORT },
 
   connectToAddress: async (address) => {
-    const parsed = parseAddress(address);
-    if (!parsed) {
-      set({ pairing: { status: 'failed', host: '', port: CONNECT_DEFAULT_PORT, message: 'Enter a valid IP or host:port' } });
-      return;
-    }
-    localStorage.setItem(LAST_HOST_KEY, `${parsed.host}:${parsed.port}`);
-    set({ lastHost: `${parsed.host}:${parsed.port}`, pairing: { status: 'connecting', host: parsed.host, port: parsed.port } });
-
-    try {
-      const sock = await openSocket(parsed.host, parsed.port);
-      pendingCancel = () => sock.ws.close(1000, 'cancelled');
-
-      const clientNonce = nonce();
-      const { deviceId, deviceName } = get();
-      const hello: HelloMessage = {
-        t: 'hello',
-        v: CONNECT_VERSION,
-        id: deviceId,
-        name: deviceName,
-        platform: 'web',
-        form: 'browser',
-        nonce: toBase64(clientNonce),
-      };
-      sock.ws.send(JSON.stringify(hello));
-
-      const answer = await sock.next(4000);
-      if (!('text' in answer)) throw new Error('Phone closed connection');
-      const back = JSON.parse(answer.text) as ConnectMessage;
-      if (back.t === 'error') throw new Error(back.message || back.code);
-      if (back.t !== 'hello') throw new Error('Unexpected greeting from phone');
-
-      const serverNonce = fromBase64(back.nonce);
-      const existing = get().pairedDevices.find((p) => p.id === back.id);
-      if (existing && back.known) {
-        const keyBytes = fromBase64(existing.key);
-        const [c2s, s2c] = await sessionKeys(keyBytes, clientNonce, serverNonce);
-        const channel = await CryptoChannel.create(c2s, s2c);
-        const readyPlain = textEncoder.encode(JSON.stringify({ t: 'ready', name: deviceName }));
-        sock.ws.send(await channel.seal(readyPlain));
-        const reply = await sock.next(5000);
-        if (!('bytes' in reply)) throw new Error('Phone rejected pairing key');
-        const opened = await channel.open(reply.bytes);
-        if (!opened) throw new Error('Could not decrypt confirmation');
-        const updated = get().pairedDevices.map((p) =>
-          p.id === back.id ? { ...p, host: parsed.host, port: parsed.port, name: back.name } : p,
-        );
-        savePaired(updated);
-        set({ pairedDevices: updated, pairing: { status: 'paired', host: parsed.host, port: parsed.port, name: back.name } });
-        attachLink(back.id, sock.ws, channel, sock.drain);
-        return;
-      }
-
-      // First-time P-256 ECDH pairing
-      const mine = await generateKeyPair();
-      sock.ws.send(JSON.stringify({ t: 'pair', pub: toBase64(mine.pub) }));
-      const offered = await sock.next(5000);
-      if (!('text' in offered)) throw new Error('Expected pair offer from phone');
-      const theirs = JSON.parse(offered.text) as ConnectMessage;
-      if (theirs.t === 'error') throw new Error(theirs.message || theirs.code);
-      if (theirs.t !== 'pair') throw new Error('Invalid pair offer');
-
-      const serverPub = fromBase64(theirs.pub);
-      const shared = await agree(mine.privateKey, serverPub);
-      const script = await transcript(deviceId, back.id, clientNonce, serverNonce, mine.pub, serverPub);
-      const code = await pairingCode(shared, script);
-      set({
-        pairing: { status: 'waiting', host: parsed.host, port: parsed.port, name: back.name, code },
-      });
-
-      const decided = await sock.next(95_000);
-      if (!('bytes' in decided)) {
-        const msg = 'text' in decided ? (JSON.parse(decided.text) as ConnectMessage) : null;
-        if (msg?.t === 'error' && msg.code === 'declined') {
-          set({ pairing: { status: 'declined', host: parsed.host, port: parsed.port, name: back.name } });
-          sock.ws.close();
-          return;
-        }
-        throw new Error('Pairing cancelled or timed out');
-      }
-
-      const keyBytes = await pairingKey(shared, script);
-      const [c2s, s2c] = await sessionKeys(keyBytes, clientNonce, serverNonce);
-      const channel = await CryptoChannel.create(c2s, s2c);
-      const readyOpened = await channel.open(decided.bytes);
-      if (!readyOpened) throw new Error('Failed to verify phone confirmation');
-
-      const nextPaired: PairedDevice[] = [
-        ...get().pairedDevices.filter((p) => p.id !== back.id),
-        {
-          id: back.id,
-          name: back.name,
-          platform: back.platform,
-          form: back.form,
-          key: toBase64(keyBytes),
-          pairedAt: Date.now(),
-          host: parsed.host,
-          port: parsed.port,
-        },
-      ];
-      savePaired(nextPaired);
-      const myReady = textEncoder.encode(JSON.stringify({ t: 'ready', name: deviceName }));
-      sock.ws.send(await channel.seal(myReady));
-      set({
-        pairedDevices: nextPaired,
-        pairing: { status: 'paired', host: parsed.host, port: parsed.port, name: back.name, code },
-      });
-      attachLink(back.id, sock.ws, channel, sock.drain);
-    } catch (err: any) {
-      set({
-        pairing: {
-          status: 'failed',
-          host: parsed.host,
-          port: parsed.port,
-          message: err?.message || 'Connection failed',
-        },
-      });
-    } finally {
-      pendingCancel = null;
-    }
+    await dialAddress(address, true);
   },
 
   connectToPaired: async (device) => {
@@ -502,7 +726,13 @@ export const useConnect = create<ConnectState>()((set, get) => ({
     activeLink?.close();
     activeLink = null;
     stopPublishing();
-    set({ connectedDeviceId: null, activeRemoteId: null, remoteStatus: null });
+    set({
+      connectedDeviceId: null,
+      activeRemoteId: null,
+      remoteStatus: null,
+      remoteStatusAtMs: 0,
+      remoteQueue: null,
+    });
   },
 
   cancelPairing: () => {
@@ -516,6 +746,38 @@ export const useConnect = create<ConnectState>()((set, get) => ({
     const updated = get().pairedDevices.filter((p) => p.id !== id);
     savePaired(updated);
     set({ pairedDevices: updated });
+  },
+
+  attachRemote: () => {
+    if (!activeLink) return;
+    if (usePlayer.getState().status === 'playing') usePlayer.getState().togglePlay();
+    set({ activeRemoteId: activeLink.deviceId });
+  },
+
+  loadTracksOnRemote: async (tracks, startIndex, positionMs = 0) => {
+    if (!activeLink) return;
+    const portable: ConnectTrack[] = [];
+    let mappedIndex = -1;
+    tracks.forEach((t, i) => {
+      if (!isPortableTrackId(t.videoId)) return;
+      if (i === startIndex) mappedIndex = portable.length;
+      portable.push(trackToConnectTrack(t));
+    });
+    if (!portable.length || mappedIndex < 0) {
+      throw new Error('Selected track is not a portable YouTube track');
+    }
+    const player = usePlayer.getState();
+    await activeLink.send({
+      t: 'load',
+      tracks: portable,
+      index: mappedIndex,
+      positionMs: Math.max(0, positionMs),
+      playing: true,
+      repeat: player.repeat,
+      shuffle: player.shuffle,
+    });
+    if (player.status === 'playing') player.togglePlay();
+    set({ activeRemoteId: activeLink.deviceId });
   },
 
   transferToRemote: async () => {
@@ -534,12 +796,7 @@ export const useConnect = create<ConnectState>()((set, get) => ({
       const entry = player.queue[i];
       if (!entry || !isPortableTrackId(entry.track.videoId)) continue;
       if (i === player.index) mappedIndex = tracks.length;
-      tracks.push({
-        id: entry.track.videoId,
-        title: entry.track.title,
-        artist: entry.track.artists?.map((a) => a.name).join(', ') ?? '',
-        thumbnail: entry.track.thumbnail ?? undefined,
-      });
+      tracks.push(trackToConnectTrack(entry.track, i === player.index ? np.durationSec : undefined));
     }
     if (mappedIndex < 0) {
       throw new Error('Current track is not a portable YouTube track');
@@ -552,29 +809,49 @@ export const useConnect = create<ConnectState>()((set, get) => ({
       positionMs: Math.round((playhead?.sec ?? 0) * 1000),
       playing: player.status === 'playing',
       repeat: player.repeat,
+      shuffle: player.shuffle,
     });
     if (player.status === 'playing') player.togglePlay();
     set({ activeRemoteId: activeLink.deviceId });
   },
 
   takeBack: () => {
-    const { remoteStatus } = get();
+    const { remoteStatus, remoteStatusAtMs, remoteQueue } = get();
+    const positionSec = remotePositionSec(remoteStatus, remoteStatusAtMs);
+    const wantPlay = remoteStatus?.playing ?? true;
+    const repeat = remoteStatus?.repeat;
+    const shuffle = remoteStatus?.shuffle;
+
     void activeLink?.send({ t: 'release', stop: true });
-    if (remoteStatus?.track && isPortableTrackId(remoteStatus.track.id)) {
-      const t = remoteStatus.track;
-      usePlayer.getState().playVideo(t.id, {
-        title: t.title,
-        artist: t.artist ?? '',
-        artworkUrl: t.thumbnail ?? null,
-      });
-      if (remoteStatus.positionMs > 0) {
-        setTimeout(() => usePlayer.getState().seek(remoteStatus.positionMs / 1000), 350);
-      }
+
+    const remoteTracks = remoteQueue?.tracks?.filter((t) => isPortableTrackId(t.id)).map(connectTrackToTrack) ?? [];
+    if (remoteTracks.length > 0) {
+      const trackId = remoteStatus?.track?.id;
+      const byId = trackId ? remoteTracks.findIndex((t) => t.videoId === trackId) : -1;
+      const idx = byId >= 0 ? byId : Math.max(0, Math.min(remoteTracks.length - 1, remoteQueue?.index ?? 0));
+      void connectPlayer.load(remoteTracks, idx, positionSec, wantPlay, repeat, shuffle);
+    } else if (remoteStatus?.track && isPortableTrackId(remoteStatus.track.id)) {
+      void connectPlayer.load([connectTrackToTrack(remoteStatus.track)], 0, positionSec, wantPlay, repeat, shuffle);
     }
-    set({ activeRemoteId: null, remoteStatus: null });
+    set({ activeRemoteId: null, remoteStatus: null, remoteStatusAtMs: 0, remoteQueue: null });
+    setTimeout(() => void publishLocalState(true), 80);
   },
 
   sendControl: (action, extra) => {
+    const { activeRemoteId, connectedDeviceId, remoteStatus } = get();
+    if (!activeRemoteId && connectedDeviceId) {
+      set({ activeRemoteId: connectedDeviceId });
+    }
+    if (remoteStatus) {
+      const next: StateMessage = { ...remoteStatus };
+      if (action === 'play') next.playing = true;
+      else if (action === 'pause' || action === 'stop') next.playing = false;
+      else if (action === 'seek' && typeof extra?.positionMs === 'number') next.positionMs = extra.positionMs;
+      else if (action === 'volume' && typeof extra?.volume === 'number') next.volume = extra.volume;
+      else if (action === 'repeat' && extra?.repeat) next.repeat = extra.repeat;
+      else if (action === 'shuffle' && typeof extra?.shuffle === 'boolean') next.shuffle = extra.shuffle;
+      set({ remoteStatus: next, remoteStatusAtMs: Date.now() });
+    }
     void activeLink?.send({ t: 'control', action, ...extra });
   },
 }));

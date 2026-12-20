@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
+import { remotePositionSec, useConnect } from '@/playback/connect/connectManager';
+import { useActivePlayback } from '@/playback/connect/useActivePlayback';
 import { getAudio, getMixBeat, getPlayhead, usePlayer } from '@/state/player';
 
 export function clock(seconds: number): string {
@@ -75,16 +77,51 @@ export function useScrubber() {
   /** "Mixing", in the times' place while an Automix blend runs (the phone's MixingLabel). */
   const mixLabel = useRef<HTMLSpanElement>(null);
   const pulse = useRef<Pulse>({ cover: 0, depth: 0, phase: 0, locked: false, last: performance.now() });
+  const { isRemote, remoteStatus, remoteStatusAtMs, seek } = useActivePlayback();
   const status = usePlayer((s) => s.status);
   const deck = usePlayer((s) => s.deck);
   const mixing = usePlayer((s) => s.mixing);
-  const seek = usePlayer((s) => s.seek);
   const [dragging, setDragging] = useState<number | null>(null);
 
+  const remoteDurationSec =
+    ((remoteStatus?.durationMs || remoteStatus?.track?.durationMs || 0) / 1000);
+
   useEffect(() => {
-    const audio = getAudio();
     const element = bar.current;
-    if (!audio || !element) return;
+    if (!element) return;
+
+    if (isRemote) {
+      let frame = 0;
+      const drawRemote = () => {
+        const latest = useConnect.getState();
+        const latestStatus = latest.remoteStatus;
+        const duration =
+          (latestStatus?.durationMs || latestStatus?.track?.durationMs || 0) / 1000;
+        const paused = !latestStatus?.playing || Boolean(latestStatus?.buffering);
+        const time =
+          dragging !== null && duration > 0
+            ? dragging * duration
+            : remotePositionSec(latestStatus, latest.remoteStatusAtMs);
+        const base = Math.min(1, Math.max(0, duration > 0 ? time / duration : 0));
+        element.style.setProperty('--progress', String(base));
+        element.style.opacity = '';
+        if (elapsed.current) {
+          elapsed.current.textContent = clock(time);
+          elapsed.current.style.opacity = '';
+        }
+        if (remaining.current) {
+          remaining.current.textContent = duration > 0 ? `-${clock(Math.max(0, duration - time))}` : '-0:00';
+          remaining.current.style.opacity = '';
+        }
+        if (mixLabel.current) mixLabel.current.style.opacity = '0';
+        if (!paused || dragging !== null) frame = requestAnimationFrame(drawRemote);
+      };
+      drawRemote();
+      return () => cancelAnimationFrame(frame);
+    }
+
+    const audio = getAudio();
+    if (!audio) return;
     let frame = 0;
     const draw = () => {
       const duration = audio.duration;
@@ -112,7 +149,7 @@ export function useScrubber() {
       cancelAnimationFrame(frame);
       audio.removeEventListener('seeked', onSeeked);
     };
-  }, [status, deck, dragging, mixing]);
+  }, [isRemote, remoteStatus, remoteStatusAtMs, status, deck, dragging, mixing]);
 
   const fractionAt = (event: React.PointerEvent<HTMLElement>) => {
     const rect = event.currentTarget.getBoundingClientRect();
@@ -121,7 +158,7 @@ export function useScrubber() {
 
   const handlers = {
     onPointerDown: (e: React.PointerEvent<HTMLElement>) => {
-      if (!getAudio()) return;
+      if (isRemote ? remoteDurationSec <= 0 : !getAudio()) return;
       e.currentTarget.setPointerCapture(e.pointerId);
       setDragging(fractionAt(e));
     },
@@ -130,8 +167,12 @@ export function useScrubber() {
     },
     onPointerUp: (e: React.PointerEvent<HTMLElement>) => {
       if (dragging === null) return;
-      const audio = getAudio();
-      if (audio && Number.isFinite(audio.duration)) seek(fractionAt(e) * audio.duration);
+      if (isRemote) {
+        if (remoteDurationSec > 0) seek(fractionAt(e) * remoteDurationSec);
+      } else {
+        const audio = getAudio();
+        if (audio && Number.isFinite(audio.duration)) seek(fractionAt(e) * audio.duration);
+      }
       setDragging(null);
     },
     onPointerCancel: () => setDragging(null),

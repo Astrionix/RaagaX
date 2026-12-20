@@ -21,6 +21,7 @@ export function ConnectPanel() {
   const {
     lastHost,
     isHttpsBlocked,
+    isInsecureOrigin,
     pairedDevices,
     connectedDeviceId,
     activeRemoteId,
@@ -31,6 +32,7 @@ export function ConnectPanel() {
     disconnect,
     cancelPairing,
     forgetDevice,
+    attachRemote,
     transferToRemote,
     takeBack,
     sendControl,
@@ -90,11 +92,19 @@ export function ConnectPanel() {
       </div>
 
       <div className="flex-1 overflow-y-auto p-4 space-y-4">
-        {isHttpsBlocked && (
+        {isInsecureOrigin && (
           <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-amber-300">
             <AlertTriangle size={16} className="mt-0.5 flex-none" />
             <p className="type-caption-1 leading-relaxed">
-              This page is served over HTTPS. Browsers block plain <code>ws://</code> connections to LAN phones as mixed content. Use Raaga Desktop for automatic mDNS/hotspot Connect, or run Web locally over <code>http://localhost</code>.
+              {isHttpsBlocked ? (
+                <>
+                  This page is served over HTTPS. Browsers block plain <code>ws://</code> connections to LAN phones as mixed content. Use Raaga Desktop for automatic mDNS/hotspot Connect, or run Web locally over <code>http://localhost</code>.
+                </>
+              ) : (
+                <>
+                  Browser WebCrypto is unavailable on this insecure address. Open Web on <code>http://localhost</code> or use Raaga Desktop to pair over LAN.
+                </>
+              )}
             </p>
           </div>
         )}
@@ -110,13 +120,13 @@ export function ConnectPanel() {
                 <div className="min-w-0">
                   <div className="type-body-emphasized truncate text-primary">{connectedDevice.name}</div>
                   <div className="type-caption-1 truncate text-emerald-400">
-                    {activeRemoteId && remoteStatus?.track
-                      ? `${remoteStatus.track.title} • ${remoteStatus.track.artist ?? ''}`
+                    {remoteStatus?.active && remoteStatus.track
+                      ? `${remoteStatus.track.title}${remoteStatus.track.artist ? ` • ${remoteStatus.track.artist}` : ''}`
                       : 'Connected over AES-256-GCM'}
                   </div>
                 </div>
               </div>
-              {activeRemoteId && (
+              {(activeRemoteId || remoteStatus?.active) && (
                 <button
                   onClick={() => sendControl(remoteStatus?.playing ? 'pause' : 'play')}
                   className="grid size-9 place-items-center rounded-full bg-white/15 hover:bg-white/25 cursor-pointer flex-none"
@@ -127,7 +137,7 @@ export function ConnectPanel() {
               )}
             </div>
 
-            {activeRemoteId && (
+            {(activeRemoteId || remoteStatus?.active) && (
               <div className="flex items-center gap-2">
                 <button
                   onClick={() => sendControl('previous')}
@@ -157,7 +167,7 @@ export function ConnectPanel() {
               </div>
             )}
 
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               {activeRemoteId ? (
                 <button
                   onClick={takeBack}
@@ -165,6 +175,21 @@ export function ConnectPanel() {
                 >
                   Play here instead
                 </button>
+              ) : remoteStatus?.active ? (
+                <>
+                  <button
+                    onClick={attachRemote}
+                    className="flex-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 py-2 type-subheadline font-semibold text-black cursor-pointer"
+                  >
+                    Control {connectedDevice.name}
+                  </button>
+                  <button
+                    onClick={takeBack}
+                    className="rounded-lg bg-white/12 hover:bg-white/20 px-3 py-2 text-xs font-semibold text-primary cursor-pointer"
+                  >
+                    Play here
+                  </button>
+                </>
               ) : (
                 <button
                   onClick={handleTransfer}

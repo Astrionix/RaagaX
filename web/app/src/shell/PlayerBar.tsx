@@ -15,8 +15,8 @@ import { FavoriteButton } from '@/components/music/FavoriteButton';
 import { TrackMenu } from '@/components/music/TrackMenu';
 import { ConnectIcon } from '@/components/icons/ConnectIcon';
 import { JamIcon } from '@/components/icons/JamIcon';
+import { useActivePlayback } from '@/playback/connect/useActivePlayback';
 import { useConnect } from '@/playback/connect/connectManager';
-import { usePlayer } from '@/state/player';
 import { useUi } from '@/state/ui';
 import { Lcd } from './Lcd';
 import { fadeForVolume, VolumeControl } from './VolumeControl';
@@ -34,18 +34,21 @@ export function PlayerBar() {
   const sidePanel = useUi((s) => s.sidePanel);
   const toggleSidePanel = useUi((s) => s.toggleSidePanel);
   const connectActive = useConnect((s) => Boolean(s.connectedDeviceId));
-  const hasTrack = usePlayer((s) => s.nowPlaying !== null);
-  const videoId = usePlayer((s) => s.nowPlaying?.videoId ?? null);
-  // The queue's entry for what's playing: the track menu needs the full track.
-  const track = usePlayer((s) => {
-    const entry = s.queue[s.index]?.track;
-    return entry && entry.videoId === s.nowPlaying?.videoId ? entry : null;
-  });
-  const playing = usePlayer((s) => s.status === 'playing' || s.status === 'buffering');
-  const hasNext = usePlayer((s) => s.index + 1 < s.queue.length || s.repeat !== 'off' || (s.autoplay && s.index >= 0));
-  const shuffle = usePlayer((s) => s.shuffle);
-  const repeat = usePlayer((s) => s.repeat);
-  const { togglePlay, next, previous, toggleShuffle, cycleRepeat } = usePlayer.getState();
+  const {
+    nowPlaying,
+    track,
+    playing,
+    hasTrack,
+    hasNext,
+    shuffle,
+    repeat,
+    togglePlay,
+    next,
+    previous,
+    toggleShuffle,
+    cycleRepeat,
+  } = useActivePlayback();
+  const videoId = nowPlaying?.videoId ?? null;
   const [volumeOpen, setVolumeOpen] = useState(false);
   const volumeRef = useRef<HTMLDivElement>(null);
 

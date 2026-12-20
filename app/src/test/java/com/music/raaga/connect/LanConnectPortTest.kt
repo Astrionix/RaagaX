@@ -1,6 +1,7 @@
 package com.music.raaga.connect
 
 import com.music.raaga.data.connect.isPortAvailable
+import com.music.raaga.data.connect.selectPreferredLanIpv4
 import com.music.raaga.data.connect.startConnectServer
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -84,5 +85,28 @@ class LanConnectPortTest {
         } finally {
             Thread.setDefaultUncaughtExceptionHandler(previousHandler)
         }
+    }
+
+    @Test
+    fun `selectPreferredLanIpv4 prefers Wi-Fi and hotspot interfaces over cellular or VPN`() {
+        val mixed = listOf(
+            "rmnet_data0" to "10.128.44.12",
+            "tun0" to "10.8.0.2",
+            "wlan0" to "192.168.29.29",
+        )
+        assertEquals("192.168.29.29", selectPreferredLanIpv4(mixed))
+
+        val hotspotVsCellular = listOf(
+            "ccmni1" to "100.64.10.2",
+            "ap0" to "192.168.43.1",
+        )
+        assertEquals("192.168.43.1", selectPreferredLanIpv4(hotspotVsCellular))
+
+        val loopbackAndLinkLocal = listOf(
+            "lo" to "127.0.0.1",
+            "wlan0" to "169.254.12.34",
+            "rndis0" to "192.168.42.129",
+        )
+        assertEquals("192.168.42.129", selectPreferredLanIpv4(loopbackAndLinkLocal))
     }
 }

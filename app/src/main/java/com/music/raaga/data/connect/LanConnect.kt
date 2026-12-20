@@ -69,6 +69,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.net.InetSocketAddress
@@ -116,14 +117,16 @@ object LanConnect {
     fun localAddressHint(): String? {
         val p = _boundPort.value
         if (p <= 0) return null
-        val ip = runCatching {
+        val candidates = runCatching {
             java.net.NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
                 .filter { it.isUp && !it.isLoopback }
-                .flatMap { it.inetAddresses.toList() }
-                .filterIsInstance<java.net.Inet4Address>()
-                .mapNotNull { it.hostAddress }
-                .firstOrNull { !it.startsWith("127.") && !it.startsWith("169.254.") }
-        }.getOrNull() ?: return null
+                .flatMap { iface ->
+                    iface.inetAddresses.toList()
+                        .filterIsInstance<java.net.Inet4Address>()
+                        .mapNotNull { addr -> addr.hostAddress?.let { iface.name.orEmpty() to it } }
+                }
+        }.getOrDefault(emptyList())
+        val ip = selectPreferredLanIpv4(candidates) ?: return null
         return "$ip:$p"
     }
 
@@ -140,6 +143,10 @@ object LanConnect {
     /** Latest [State] reported by [activeRemoteDevice]. */
     private val _remoteStatus = MutableStateFlow<State?>(null)
     val remoteStatus: StateFlow<State?> = _remoteStatus.asStateFlow()
+
+    /** Latest [Queue] reported by [activeRemoteDevice]. */
+    private val _remoteQueue = MutableStateFlow<Queue?>(null)
+    val remoteQueue: StateFlow<Queue?> = _remoteQueue.asStateFlow()
 
     @Volatile
     var remoteStatusAtMs: Long = 0L
@@ -171,6 +178,7 @@ object LanConnect {
     private var lastQueueIds: List<String>? = null
     private var windowStart = 0
     private var publishQueued = false
+    private var shuffleWatch: Job? = null
 
     // ---- Remote speaker (PcSpeaker) state ---------------------------------------
     private var speakerWantsPlay = false
@@ -179,7 +187,6 @@ object LanConnect {
     private var requestedAt = 0L
     private var sentWindowIds: List<String> = emptyList()
     private var localRepeatAt = 0L
-    private var shuffleMismatchSince = 0L
     private var peerQueue: Queue? = null
 
     fun init(context: Context) {
@@ -254,13 +261,18 @@ object LanConnect {
         main.post {
             val peer = _peers.value.firstOrNull { it.id == id } ?: return@post
             if (_speakerPeer.value == id) return@post
-            val c = controllerRef ?: return@post
-            val currentItem = c.currentMediaItem
-            if (currentItem == null) {
-                // Nothing playing locally: attach as remote viewer immediately.
+            val c = controllerRef
+            val currentItem = c?.currentMediaItem
+            val phoneActivelyPlaying = c != null && currentItem != null && (c.isPlaying || c.playWhenReady)
+            val peerActive = peer.state?.active == true
+            if (c == null || currentItem == null || (!phoneActivelyPlaying && peerActive)) {
+                // Attach cleanly as remote viewer when phone is idle or paused behind active remote playback.
+                if (_speakerPeer.value != null) leavePeer(resumeHere = false)
                 _speakerPeer.value = id
                 _activeRemoteDevice.value = peer
                 _remoteStatus.value = peer.state
+                peerQueue = peer.queue
+                _remoteQueue.value = peer.queue
                 remoteStatusAtMs = peer.stateAt
                 _speakerVolume.value = peer.state?.volume
                 speakerWantsPlay = peer.state?.playing == true
@@ -282,6 +294,8 @@ object LanConnect {
             _speakerPeer.value = id
             _activeRemoteDevice.value = peer
             _remoteStatus.value = null
+            peerQueue = peer.queue
+            _remoteQueue.value = peer.queue
             remoteStatusAtMs = SystemClock.elapsedRealtime()
             sendLoadFromController(id, c, position, wasPlaying)
         }
@@ -291,15 +305,49 @@ object LanConnect {
         main.post {
             val peerId = _speakerPeer.value ?: return@post
             val lastState = _remoteStatus.value
+            val lastQueue = peerQueue ?: _remoteQueue.value
             val wasPlaying = speakerWantsPlay
             val position = remotePositionNow()
             sessions[peerId]?.send(Release(stop = true))
             clearSpeakerState()
             controllerRef?.let { c ->
-                val idx = lastState?.track?.id?.let { indexOfMediaId(c, it) }
-                if (idx != null) c.seekTo(idx, position) else c.seekTo(position)
-                if (c.playbackState == Player.STATE_IDLE && c.mediaItemCount > 0) c.prepare()
-                if (resumeHere && wasPlaying) c.play()
+                val targetTrack = lastState?.track
+                val idx = targetTrack?.id?.let { indexOfMediaId(c, it) }
+                if (idx != null) {
+                    c.seekTo(idx, position)
+                    if (c.playbackState == Player.STATE_IDLE && c.mediaItemCount > 0) c.prepare()
+                    if (resumeHere && wasPlaying) c.play()
+                } else {
+                    val queueSongs = lastQueue?.tracks.orEmpty()
+                        .filter { isPortableTrackId(it.id) }
+                        .map { it.toSong() }
+                    if (queueSongs.isNotEmpty()) {
+                        val startIdx = targetTrack?.id?.let { id ->
+                            queueSongs.indexOfFirst { it.videoId == id }
+                        }?.takeIf { it >= 0 } ?: lastQueue?.index?.coerceIn(queueSongs.indices) ?: 0
+                        scope.launch(Dispatchers.Main) {
+                            c.playSongs(
+                                queueSongs,
+                                startIdx,
+                                startPositionMs = position,
+                                playWhenReady = resumeHere && wasPlaying,
+                            )
+                        }
+                    } else if (targetTrack != null && isPortableTrackId(targetTrack.id)) {
+                        scope.launch(Dispatchers.Main) {
+                            c.playSongs(
+                                listOf(targetTrack.toSong()),
+                                0,
+                                startPositionMs = position,
+                                playWhenReady = resumeHere && wasPlaying,
+                            )
+                        }
+                    } else if (c.mediaItemCount > 0) {
+                        c.seekTo(position)
+                        if (c.playbackState == Player.STATE_IDLE) c.prepare()
+                        if (resumeHere && wasPlaying) c.play()
+                    }
+                }
             }
         }
     }
@@ -363,6 +411,16 @@ object LanConnect {
         optimisticState { it.copy(shuffle = on) }
     }
 
+    fun sendAutoplay(on: Boolean) {
+        sendControlToSpeaker(Control("autoplay", autoplay = on))
+    }
+
+    fun sendJump(trackId: String, index: Int) {
+        requestedPositionMs = 0L
+        requestedAt = SystemClock.elapsedRealtime()
+        sendControlToSpeaker(Control("jump", id = trackId, index = index))
+    }
+
     /** Sends an explicit list of songs directly to the active remote PC. */
     fun loadSongsOnRemote(songs: List<Song>, startIndex: Int, positionMs: Long = 0L, playing: Boolean = true) {
         val peerId = _speakerPeer.value ?: return
@@ -418,6 +476,7 @@ object LanConnect {
         _speakerPeer.value = null
         _activeRemoteDevice.value = null
         _remoteStatus.value = null
+        _remoteQueue.value = null
         _speakerVolume.value = null
         speakerWantsPlay = false
         speakerLoading = false
@@ -794,10 +853,22 @@ object LanConnect {
                 form = hello.form,
                 code = ConnectCrypto.pairingCode(shared, transcript),
             )
-            val accepted = withTimeoutOrNull(90_000L) { decision.await() } == true
-            if (!accepted) {
-                ws.sendText(ConnectError("declined"))
-                ws.close(CloseReason(CloseReason.Codes.NORMAL, "declined"))
+            var accepted: Boolean? = null
+            withTimeoutOrNull(90_000L) {
+                while (accepted == null) {
+                    select<Unit> {
+                        decision.onAwait { res -> accepted = res }
+                        ws.incoming.onReceiveCatching { frameResult ->
+                            if (frameResult.isClosed || frameResult.getOrNull() is Frame.Close) {
+                                accepted = false
+                            }
+                        }
+                    }
+                }
+            }
+            if (accepted != true) {
+                runCatching { ws.sendText(ConnectError("declined")) }
+                runCatching { ws.close(CloseReason(CloseReason.Codes.NORMAL, "declined")) }
                 return null
             }
             val key = ConnectCrypto.pairingKey(shared, transcript)
@@ -969,61 +1040,11 @@ object LanConnect {
         }
         if (!speakerLoading) speakerWantsPlay = state.playing
         if (!state.active && !speakerLoading) speakerWantsPlay = false
-
-        val c = controllerRef
-        val settled = now - localRepeatAt > SETTINGS_GRACE_MS
-        if (!speakerLoading && c != null && settled) {
-            val mode = ConnectRepeat.toMode(state.repeat)
-            if (c.repeatMode != mode) c.repeatMode = mode
-        }
-
-        if (!speakerLoading && state.shuffle != QueueShuffle.enabled.value) {
-            if (shuffleMismatchSince == 0L) {
-                shuffleMismatchSince = now
-            } else if (now - shuffleMismatchSince > SETTINGS_GRACE_MS) {
-                shuffleMismatchSince = 0L
-                sendControlToSpeaker(Control("shuffle", shuffle = QueueShuffle.enabled.value))
-            }
-        } else {
-            shuffleMismatchSince = 0L
-        }
-
-        if (c != null && id != null && !speakerLoading && c.currentMediaItem?.mediaId != id) {
-            val idx = indexOfMediaId(c, id)
-            if (idx != null) {
-                c.seekTo(idx, 0L)
-            } else {
-                adoptPeerQueue(c)
-            }
-        }
     }
 
     private fun onSpeakerQueue(queue: Queue) {
         peerQueue = queue
-        val c = controllerRef ?: return
-        if (speakerLoading || queue.tracks.getOrNull(queue.index) == null) return
-        val current = c.currentMediaItemIndex
-        if (current < 0 || c.getMediaItemAt(current).mediaId != queue.tracks[queue.index].id) return
-        val theirs = queue.tracks.drop(queue.index + 1).map { it.id }
-        val ours = (current + 1 until c.mediaItemCount)
-            .map { c.getMediaItemAt(it).mediaId }
-            .filter(::isPortableTrackId)
-        val overlap = minOf(theirs.size, ours.size)
-        if (theirs.take(overlap) == ours.take(overlap) && (theirs.size <= ours.size || ours.size >= ConnectProtocol.QUEUE_AHEAD)) {
-            return
-        }
-        val items = queue.tracks.drop(queue.index + 1).map { it.toSong().toMediaItem() }
-        c.replaceMediaItems(current + 1, c.mediaItemCount, items)
-        val (tracks, idx) = queueWindow(c)
-        sentWindowIds = tracks.map { it.id } + "@$idx"
-    }
-
-    private fun adoptPeerQueue(c: MediaController) {
-        val queue = peerQueue ?: return
-        if (queue.tracks.isEmpty()) return
-        val items = queue.tracks.map { it.toSong().toMediaItem() }
-        c.setMediaItems(items, queue.index.coerceIn(items.indices), 0L)
-        sentWindowIds = queue.tracks.map { it.id } + "@${queue.index}"
+        _remoteQueue.value = queue
     }
 
     private fun receiveLoad(from: String, load: Load) {
@@ -1036,9 +1057,16 @@ object LanConnect {
         val c = controllerRef ?: return
         scope.launch(Dispatchers.Main) {
             c.repeatMode = ConnectRepeat.toMode(load.repeat)
-            c.playSongs(songs, load.index.coerceIn(songs.indices))
-            c.seekTo(c.currentMediaItemIndex, load.positionMs.coerceAtLeast(0L))
-            if (!load.playing) c.pause()
+            load.shuffle.let { wantedShuffle ->
+                if (QueueShuffle.enabled.value != wantedShuffle) c.toggleShuffle()
+            }
+            c.playSongs(
+                songs,
+                load.index.coerceIn(songs.indices),
+                startPositionMs = load.positionMs.coerceAtLeast(0L),
+                playWhenReady = load.playing,
+            )
+            delay(80L)
             publish(force = true)
             if (!peerName.isNullOrBlank()) toast("Now playing here from $peerName")
         }
@@ -1131,6 +1159,13 @@ object LanConnect {
                 }
             }
         }
+        shuffleWatch?.cancel()
+        shuffleWatch = scope.launch(Dispatchers.Main) {
+            var first = true
+            QueueShuffle.enabled.collect {
+                if (first) first = false else publishSoon()
+            }
+        }
     }
 
     private fun stopPublishing() {
@@ -1138,6 +1173,8 @@ object LanConnect {
         publisher = null
         autoplayWatch?.cancel()
         autoplayWatch = null
+        shuffleWatch?.cancel()
+        shuffleWatch = null
     }
 
     private fun publish(force: Boolean, includeQueue: Boolean = true) {
@@ -1355,6 +1392,32 @@ internal suspend fun startConnectServer(
         parentJob.cancel()
     }
     return null
+}
+
+internal fun selectPreferredLanIpv4(candidates: List<Pair<String, String>>): String? {
+    fun priority(entry: Pair<String, String>): Int? {
+        val (ifaceRaw, ip) = entry
+        if (ip.isBlank() || ip.startsWith("127.") || ip.startsWith("169.254.") || ip.startsWith("0.")) return null
+        val iface = ifaceRaw.lowercase()
+        val ifaceScore = when {
+            iface.startsWith("wlan") || iface.startsWith("ap") || iface.startsWith("swlan") -> 0
+            iface.startsWith("rndis") || iface.startsWith("usb") || iface.startsWith("eth") || iface.startsWith("en") -> 1
+            iface.startsWith("tun") || iface.startsWith("ppp") || iface.startsWith("wg") -> 4
+            iface.startsWith("rmnet") || iface.startsWith("ccmni") || iface.startsWith("v4-rmnet") -> 5
+            else -> 2
+        }
+        val ipScore = when {
+            ip.startsWith("192.168.") -> 0
+            ip.startsWith("172.") && ip.substringAfter("172.").substringBefore('.').toIntOrNull()?.let { it in 16..31 } == true -> 1
+            ip.startsWith("10.") -> 2
+            else -> 3
+        }
+        return ifaceScore * 10 + ipScore
+    }
+    return candidates
+        .mapNotNull { candidate -> priority(candidate)?.let { candidate.second to it } }
+        .minByOrNull { it.second }
+        ?.first
 }
 
 internal fun isPortAvailable(port: Int, host: String = "0.0.0.0"): Boolean {

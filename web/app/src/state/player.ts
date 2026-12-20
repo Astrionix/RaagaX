@@ -1227,3 +1227,41 @@ export const partyPlayer = {
     usePlayer.setState({ queue: [...queue.slice(0, index + 1), ...tracks.map((t, i) => asEntry(t, tiers[i] ?? 'user', PARTY_SOURCE))] });
   },
 };
+
+// ---- Raaga Connect's door (playback/connect/connectManager.ts) ----------------------
+
+const CONNECT_SOURCE: QueueSource = { title: 'Raaga Connect', type: 'queue' };
+
+export const connectPlayer = {
+  /** Loads a transferred queue at [index] & [startSec] and obeys [play], without a seek timer race. */
+  load(
+    tracks: Track[],
+    index: number,
+    startSec: number,
+    play: boolean,
+    repeat?: RepeatMode,
+    shuffle?: boolean,
+  ): Promise<void> {
+    if (!tracks.length) return Promise.resolve();
+    canonical = null;
+    const clamped = Math.max(0, Math.min(tracks.length - 1, index));
+    const patch: Partial<PlayerState> = {
+      queue: tracks.map((t) => asEntry(t, 'context', CONNECT_SOURCE)),
+    };
+    if (repeat !== undefined) patch.repeat = repeat;
+    if (shuffle !== undefined) patch.shuffle = shuffle;
+    usePlayer.setState(patch);
+    if (repeat !== undefined || shuffle !== undefined) saveSettings(usePlayer.getState());
+    return startAt(clamped, { startSec: Math.max(0, startSec), autoplay: play });
+  },
+  setRepeat(repeat: RepeatMode): void {
+    usePlayer.setState({ repeat });
+    saveSettings(usePlayer.getState());
+    if (repeat === 'off') void refillAutoplay(true);
+  },
+  setShuffle(enabled: boolean): void {
+    if (usePlayer.getState().shuffle !== enabled) {
+      usePlayer.getState().toggleShuffle();
+    }
+  },
+};

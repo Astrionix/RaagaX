@@ -1,4 +1,6 @@
 import { party, useParty } from '@/party/listenTogether';
+import { useConnect } from '@/playback/connect/connectManager';
+import { useActivePlayback } from '@/playback/connect/useActivePlayback';
 import { Infinity as InfinityIcon, MoreHorizontal, X } from 'lucide-react';
 import { useCallback, useState } from 'react';
 import { Menu, MenuHeader, MenuItem, MenuSeparator } from '@/components/Menu';
@@ -104,6 +106,8 @@ function Row({
 
 /** Apple's Up Next (report §7), over the three-tier queue: what's next, then AutoPlay's section. */
 export function UpNext() {
+  const { isRemote, remoteQueue } = useActivePlayback();
+  const sendControl = useConnect((s) => s.sendControl);
   const queue = usePlayer((s) => s.queue);
   const index = usePlayer((s) => s.index);
   const localAutoplay = usePlayer((s) => s.autoplay);
@@ -118,6 +122,50 @@ export function UpNext() {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const [dragFrom, setDragFrom] = useState<number | null>(null);
   const close = useCallback(() => setAnchor(null), []);
+
+  if (isRemote) {
+    const remoteUpcoming = remoteQueue?.tracks
+      .map((t, idx) => ({ t, idx }))
+      .filter(({ idx }) => idx > (remoteQueue?.index ?? -1)) ?? [];
+    return (
+      <>
+        <div className="flex items-center gap-1.5 px-5 pt-[23px] pb-3">
+          <h3 className="flex-1 type-title-2-emphasized">Up Next</h3>
+        </div>
+        <p className="truncate px-5 pb-2 type-callout text-secondary">Playing on connected phone</p>
+        {remoteUpcoming.length === 0 ? (
+          <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 pb-20 text-center type-callout text-secondary">
+            <p className="type-callout-emphasized">Nothing in Up Next</p>
+            <p>Tap any song in Raaga Web to play it on your phone.</p>
+          </div>
+        ) : (
+          <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-[120px] [scrollbar-width:thin]">
+            <ol className={list}>
+              {remoteUpcoming.map(({ t, idx }) => (
+                <li
+                  key={`${t.id}-${idx}`}
+                  className="grid h-[55px] grid-cols-[40px_minmax(0,1fr)_40px] items-center gap-x-3 rounded-row px-2.5 hover:bg-quinary"
+                >
+                  <Artwork src={t.thumbnail ?? null} displayWidth={40} radius="var(--radius-artwork-small)" />
+                  <button
+                    className="flex min-w-0 flex-col text-start"
+                    onClick={() => sendControl('jump', { id: t.id, index: idx })}
+                    aria-label={`Play ${t.title}`}
+                  >
+                    <span className="truncate type-body text-primary">{t.title}</span>
+                    <span className="truncate type-body text-secondary">{t.artist ?? ''}</span>
+                  </button>
+                  <span className="text-end type-body tabular-nums text-secondary">
+                    {formatDuration(t.durationMs ? t.durationMs / 1000 : null)}
+                  </span>
+                </li>
+              ))}
+            </ol>
+          </div>
+        )}
+      </>
+    );
+  }
 
   const tiers = queue.map((e) => e.tier);
   const autoplayAt = autoplaySectionStart(tiers, index);

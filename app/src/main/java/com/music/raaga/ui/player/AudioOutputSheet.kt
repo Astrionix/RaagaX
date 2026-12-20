@@ -2,6 +2,7 @@ package com.music.raaga.ui.player
 
 import android.content.Context
 import android.media.AudioManager
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -57,6 +58,8 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speaker
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.Usb
@@ -728,10 +731,13 @@ private fun RaagaConnectSection(
     modifier: Modifier = Modifier,
 ) {
     val haptics = rememberHaptics()
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val enabled by connectManager.enabled.collectAsStateWithLifecycle()
     val peers by connectManager.peers.collectAsStateWithLifecycle()
     val paired by connectManager.paired.collectAsStateWithLifecycle()
     val remoteStatus by connectManager.remoteStatus.collectAsStateWithLifecycle()
+    val speakerVolume by connectManager.speakerVolume.collectAsStateWithLifecycle()
     val localDeviceName by connectManager.name.collectAsStateWithLifecycle()
     val boundPort by connectManager.boundPort.collectAsStateWithLifecycle()
     val addressHint by androidx.compose.runtime.produceState<String?>(null, enabled, boundPort) {
@@ -816,24 +822,83 @@ private fun RaagaConnectSection(
                         )
                     }
                     val isPlaying = remoteStatus?.playing ?: true
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.15f))
-                            .clickable {
-                                haptics.play(Haptic.Select)
-                                connectManager.sendToggle()
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = if (isPlaying) "Pause" else "Play",
-                            tint = Color.White,
-                            modifier = Modifier.size(20.dp),
-                        )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.1f))
+                                .clickable {
+                                    haptics.play(Haptic.Select)
+                                    connectManager.sendPrevious()
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SkipPrevious,
+                                contentDescription = "Previous",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.15f))
+                                .clickable {
+                                    haptics.play(Haptic.Select)
+                                    connectManager.sendToggle()
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = if (isPlaying) "Pause" else "Play",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.1f))
+                                .clickable {
+                                    haptics.play(Haptic.Select)
+                                    connectManager.sendNext()
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SkipNext,
+                                contentDescription = "Next",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     }
+                }
+                val remoteVol = (remoteStatus?.volume ?: speakerVolume ?: 1f).coerceIn(0f, 1f)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = if (remoteVol > 0f) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.65f),
+                        modifier = Modifier.size(18.dp),
+                    )
+                    ThinSlider(
+                        value = remoteVol,
+                        onValueChange = { connectManager.sendVolume(it) },
+                        onValueChangeFinished = {},
+                        idleHeight = 5.dp,
+                        activeHeight = 8.dp,
+                        modifier = Modifier.weight(1f),
+                    )
                 }
                 Box(
                     modifier = Modifier
@@ -952,15 +1017,57 @@ private fun RaagaConnectSection(
                             )
                         }
                     }
-                    Text(
-                        text = when {
-                            !enabled -> "Connect to PC is turned off"
-                            addressHint != null -> "Listening at $addressHint"
-                            else -> "Listening on LAN (E2EE WebSocket)"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (enabled) ConnectGreen else Color.White.copy(alpha = 0.5f),
-                    )
+                    val hint = addressHint
+                    if (!enabled || hint == null) {
+                        Text(
+                            text = if (!enabled) "Connect to PC is turned off" else "Listening on LAN (E2EE WebSocket)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (enabled) ConnectGreen else Color.White.copy(alpha = 0.5f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    } else {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = hint,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = ConnectGreen,
+                                modifier = Modifier.weight(1f, fill = false),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(ConnectGreen.copy(alpha = 0.18f))
+                                    .clickable {
+                                        haptics.play(Haptic.Select)
+                                        clipboard.setText(AnnotatedString(hint))
+                                        Toast.makeText(context, "Copied $hint", Toast.LENGTH_SHORT).show()
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ContentCopy,
+                                    contentDescription = "Copy address",
+                                    tint = ConnectGreen,
+                                    modifier = Modifier.size(11.dp),
+                                )
+                                Text(
+                                    text = "Copy",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = ConnectGreen,
+                                )
+                            }
+                        }
+                    }
                 }
                 androidx.compose.material3.Switch(
                     checked = enabled,
@@ -1043,7 +1150,7 @@ private fun RaagaConnectSection(
                                 text = when {
                                     isActive -> "Playing here (remote active)"
                                     peer != null -> peer.state?.track?.takeIf { peer.state.active }
-                                        ?.let { "Playing ${it.title} • Tap to transfer" }
+                                        ?.let { "Playing ${it.title} • Tap to control" }
                                         ?: "Connected on LAN • Tap to play here"
                                     else -> "Not on this network"
                                 },

@@ -1,0 +1,169 @@
+// @vitest-environment happy-dom
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Track } from '@/data/music/types';
+
+const loadMock = vi.fn();
+const setRepeatMock = vi.fn();
+const setShuffleMock = vi.fn();
+const playerActionsMock = {
+  status: 'paused',
+  nowPlaying: null as any,
+  queue: [] as Array<{ track: Track }>,
+  index: 0,
+  repeat: 'off' as const,
+  shuffle: false,
+  autoplay: true,
+  volume: 1,
+  muted: false,
+  togglePlay: vi.fn(),
+  seek: vi.fn(),
+  next: vi.fn(),
+  previous: vi.fn(),
+  setVolume: vi.fn(),
+  setAutoplay: vi.fn(),
+  jumpTo: vi.fn(),
+  toggleShuffle: vi.fn(),
+};
+
+vi.mock('@/state/player', () => ({
+  getPlayhead: () => ({ sec: 0, paused: true }),
+  connectPlayer: {
+    load: (...args: unknown[]) => loadMock(...args),
+    setRepeat: (...args: unknown[]) => setRepeatMock(...args),
+    setShuffle: (...args: unknown[]) => setShuffleMock(...args),
+  },
+  usePlayer: {
+    getState: () => playerActionsMock,
+  },
+}));
+
+const {
+  connectTrackToTrack,
+  handleSessionMessage,
+  parseConnectAddress,
+  remotePositionSec,
+  trackToConnectTrack,
+  useConnect,
+} = await import('./connectManager');
+
+describe('connectManager protocol & address handling', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    loadMock.mockResolvedValue(undefined);
+    useConnect.setState({
+      connectedDeviceId: 'phone-1',
+      activeRemoteId: 'phone-1',
+      remoteStatus: null,
+      remoteStatusAtMs: 0,
+      remoteQueue: null,
+      pairedDevices: [
+        {
+          id: 'phone-1',
+          name: 'Galaxy',
+          platform: 'android',
+          form: 'phone',
+          key: 'AAAA',
+          pairedAt: 1,
+          host: '192.168.29.29',
+          port: 47232,
+        },
+      ],
+    });
+  });
+
+  it('parses LAN IPv4, IPv6, explicit port, and bare hosts', () => {
+    expect(parseConnectAddress('192.168.29.29')).toEqual({ host: '192.168.29.29', port: 47232 });
+    expect(parseConnectAddress('ws://192.168.29.29:47232/connect')).toEqual({ host: '192.168.29.29', port: 47232 });
+    expect(parseConnectAddress('[fe80::1]:50000')).toEqual({ host: 'fe80::1', port: 50000 });
+    expect(parseConnectAddress('invalid:99999')).toBeNull();
+    expect(parseConnectAddress('')).toBeNull();
+  });
+
+  it('loads full portable queue with exact position, play flag, repeat, and shuffle', () => {
+    handleSessionMessage('phone-1', {
+      t: 'load',
+      tracks: [
+        { id: 'local:/bad.mp3', title: 'Local Skip', artist: 'X' },
+        { id: 'dQw4w9WgXcQ', title: 'Track One', artist: 'Artist A', durationMs: 210_000 },
+        { id: 'M7lc1UVf-VE', title: 'Track Two', artist: 'Artist B', durationMs: 180_000 },
+      ],
+      index: 2,
+      positionMs: 45_500,
+      playing: false,
+      repeat: 'all',
+      shuffle: true,
+    });
+
+    expect(useConnect.getState().activeRemoteId).toBeNull();
+    expect(loadMock).toHaveBeenCalledTimes(1);
+    const [tracks, mappedIndex, startSec, playing, repeat, shuffle] = loadMock.mock.calls[0]!;
+    expect(tracks).toHaveLength(2);
+    expect(tracks[0].videoId).toBe('dQw4w9WgXcQ');
+    expect(tracks[1].videoId).toBe('M7lc1UVf-VE');
+    expect(mappedIndex).toBe(1);
+    expect(startSec).toBe(45.5);
+    expect(playing).toBe(false);
+    expect(repeat).toBe('all');
+    expect(shuffle).toBe(true);
+  });
+
+  it('dispatches repeat, shuffle, autoplay, and queue jump controls cleanly', () => {
+    playerActionsMock.queue = [
+      { track: connectTrackToTrack({ id: 'dQw4w9WgXcQ', title: 'A', artist: 'AA' }) },
+      { track: connectTrackToTrack({ id: 'M7lc1UVf-VE', title: 'B', artist: 'BB' }) },
+    ];
+    playerActionsMock.index = 0;
+
+    handleSessionMessage('phone-1', { t: 'control', action: 'repeat', repeat: 'one' });
+    handleSessionMessage('phone-1', { t: 'control', action: 'shuffle', shuffle: true });
+    handleSessionMessage('phone-1', { t: 'control', action: 'autoplay', autoplay: false });
+    handleSessionMessage('phone-1', { t: 'control', action: 'jump', id: 'M7lc1UVf-VE', index: 1 });
+
+    expect(setRepeatMock).toHaveBeenCalledWith('one');
+    expect(setShuffleMock).toHaveBeenCalledWith(true);
+    expect(playerActionsMock.setAutoplay).toHaveBeenCalledWith(false);
+    expect(playerActionsMock.jumpTo).toHaveBeenCalledWith(1);
+  });
+
+  it('clears stale pairing entry on unpaired error and round-trips ConnectTrack metadata', () => {
+    handleSessionMessage('phone-1', { t: 'error', code: 'unpaired' });
+    expect(useConnect.getState().pairedDevices).toEqual([]);
+
+    const original: Track = {
+      videoId: 'dQw4w9WgXcQ',
+      title: 'Never Gonna Give You Up',
+      artists: [{ name: 'Rick Astley', id: null }],
+      album: { name: 'Whenever You Need Somebody', id: null },
+      durationSec: 213,
+      explicit: true,
+      thumbnail: 'https://img.example/rick.jpg',
+      index: null,
+      plays: null,
+    };
+    const roundTripped = connectTrackToTrack(trackToConnectTrack(original));
+    expect(roundTripped.videoId).toBe(original.videoId);
+    expect(roundTripped.album?.name).toBe('Whenever You Need Somebody');
+    expect(roundTripped.durationSec).toBe(213);
+    expect(roundTripped.explicit).toBe(true);
+  });
+
+  it('clamps extrapolated remote position to track duration', () => {
+    const now = Date.now();
+    expect(
+      remotePositionSec(
+        {
+          t: 'state',
+          active: true,
+          playing: true,
+          positionMs: 95_000,
+          durationMs: 100_000,
+          volume: 1,
+          repeat: 'off',
+          shuffle: false,
+          rate: 1,
+        },
+        now - 20_000,
+      ),
+    ).toBe(100);
+  });
+});

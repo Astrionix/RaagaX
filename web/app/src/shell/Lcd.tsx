@@ -9,7 +9,7 @@ import { PrefetchLink } from '@/components/PrefetchLink';
 import { artistCredits, creditSegments } from '@/lib/artistCredits';
 import { sizedArtwork } from '@/lib/artwork';
 import type { Track } from '@/data/music/types';
-import { usePlayer } from '@/state/player';
+import { useActivePlayback } from '@/playback/connect/useActivePlayback';
 import { useUi } from '@/state/ui';
 import { useHasVideo } from '@/state/video';
 import { albumPageFor, artistPageFor } from './nowPlayingLinks';
@@ -94,16 +94,10 @@ const titleClass = 'min-w-0 max-w-full self-start truncate type-body-emphasized'
 
 /** The now-playing tile inside the pill (report §1, "LCD"). */
 export function Lcd() {
-  const nowPlaying = usePlayer((s) => s.nowPlaying);
-  const status = usePlayer((s) => s.status);
-  const error = usePlayer((s) => s.error);
+  const { nowPlaying, status, error, track, isRemote } = useActivePlayback();
   const openFullScreen = useUi((s) => s.setFullScreen);
-  // The queue's row for what's playing: it carries the album and each artist's channel.
-  const track = usePlayer((s) => {
-    const entry = s.queue[s.index]?.track;
-    return entry && entry.videoId === s.nowPlaying?.videoId ? entry : null;
-  });
-  const video = useHasVideo(nowPlaying?.videoId);
+  const localVideo = useHasVideo(nowPlaying?.videoId);
+  const video = !isRemote && localVideo;
 
   if (!nowPlaying) {
     return (

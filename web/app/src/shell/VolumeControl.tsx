@@ -1,5 +1,5 @@
 import { VolumeIcon } from '@/components/icons/Transport';
-import { usePlayer } from '@/state/player';
+import { useActivePlayback } from '@/playback/connect/useActivePlayback';
 
 /**
  * Apple's volume control: clicking the speaker opens the level slider, and
@@ -34,10 +34,7 @@ interface VolumeControlProps {
 }
 
 export function VolumeControl({ open, onOpen, onToggle, className, iconSize = 20 }: VolumeControlProps) {
-  const volume = usePlayer((s) => s.volume);
-  const muted = usePlayer((s) => s.muted);
-  const setVolume = usePlayer((s) => s.setVolume);
-  const toggleMute = usePlayer((s) => s.toggleMute);
+  const { volume, muted, setVolume, toggleMute } = useActivePlayback();
   const level = muted ? 0 : volume;
 
   const handleClick = (e: React.MouseEvent) => {

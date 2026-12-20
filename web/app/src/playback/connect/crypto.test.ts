@@ -75,6 +75,26 @@ describe('Raaga Connect WebCrypto parity', () => {
     expect(await server.open(bad)).toBeNull();
   });
 
+  it('serializes concurrent seal and open calls without scrambling counters', async () => {
+    const a = await generateKeyPair();
+    const b = await generateKeyPair();
+    const sA = await agree(a.privateKey, b.pub);
+    const cNonce = nonce();
+    const sNonce = nonce();
+    const script = await transcript('web-burst', 'phone-burst', cNonce, sNonce, a.pub, b.pub);
+    const key = await pairingKey(sA, script);
+    const [c2s, s2c] = await sessionKeys(key, cNonce, sNonce);
+
+    const client = await CryptoChannel.create(c2s, s2c);
+    const server = await CryptoChannel.create(s2c, c2s);
+
+    const payloads = Array.from({ length: 20 }, (_, i) => `msg-${i}-${'x'.repeat((i % 5) * 10)}`);
+    const frames = await Promise.all(payloads.map((text) => client.seal(new TextEncoder().encode(text))));
+    const opened = await Promise.all(frames.map((frame) => server.open(frame)));
+
+    expect(opened.map((buf) => (buf ? new TextDecoder().decode(buf) : null))).toEqual(payloads);
+  });
+
   it('validates portable YouTube IDs', () => {
     expect(isPortableTrackId('dQw4w9WgXcQ')).toBe(true);
     expect(isPortableTrackId('local:/song.flac')).toBe(false);

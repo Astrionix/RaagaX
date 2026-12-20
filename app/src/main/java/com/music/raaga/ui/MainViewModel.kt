@@ -22,7 +22,7 @@ import com.music.raaga.data.spotify.SpotifyImporter
 import com.music.raaga.data.spotify.SpotifyLibrary
 import com.music.raaga.data.spotify.SpotifyPlaylist
 import com.music.raaga.data.spotify.asPendingSong
-import com.music.raaga.data.spotify.matchSpotifyRows
+import com.music.raaga.data.spotify.matchSpotifyRowsStreaming
 import com.music.raaga.data.spotify.spotifyTrackUri
 import com.music.raaga.data.visibleOrder
 import com.music.raaga.data.model.SPOTIFY_MISSING_PREFIX
@@ -70,8 +70,10 @@ import com.music.raaga.data.settings.AutoDownloadPlaylist
 import com.music.raaga.data.settings.SearchHistory
 import com.music.raaga.download.Downloads
 import android.util.LruCache
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -664,6 +666,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val previous = likeStatusOf(videoId)
         if (previous == status) return
         LikeState.set(videoId, status)
+        com.music.raaga.data.connect.LanConnect.announceLike(videoId, status)
         // Mirrored to Spotify's Liked Songs: a like adds it, clearing a like removes it.
         if (status == LikeStatus.LIKE || (status == LikeStatus.INDIFFERENT && previous == LikeStatus.LIKE)) {
             viewModelScope.launch {
@@ -3294,43 +3297,109 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     if (it.browseId == browseId) it.copy(thumbnailUrl = cover) else it
                 }
             }
-            val tracks = runCatching {
-                SpotifyLibrary.tracks(playlistId) { soFar ->
-                    setSongs(UiState.Success(soFar.map { SpotifyImporter.resolveRow(it) }))
+            val pages = Channel<List<SpotifyTrack>>(Channel.UNLIMITED)
+            val tracksFlow = MutableStateFlow<List<SpotifyTrack>>(emptyList())
+            val fetchDone = MutableStateFlow(false)
+            var seededCount = 0
+            val seededRows = MutableStateFlow<List<Song>>(emptyList())
+            var fetchError: Throwable? = null
+
+            val fetchJob = launch(Dispatchers.IO) {
+                try {
+                    SpotifyLibrary.tracks(playlistId) { soFar ->
+                        pages.trySend(soFar)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    fetchError = t
+                } finally {
+                    pages.close()
                 }
-            }.getOrElse {
-                setSongs(UiState.Error(it.message ?: text(R.string.failed)))
-                return@launch
             }
-            if (tracks.isEmpty()) {
-                setSongs(UiState.Success(emptyList()))
-                return@launch
+
+            val seedJob = launch {
+                try {
+                    for (soFar in pages) {
+                        if (!open()) break
+                        if (soFar.size > seededCount) {
+                            val added = soFar.subList(seededCount, soFar.size).map { SpotifyImporter.resolveRow(it) }
+                            seededCount = soFar.size
+                            seededRows.value = seededRows.value + added
+                            _detailStack.update { stack ->
+                                stack.map { page ->
+                                    if (page.browseId != browseId) page
+                                    else {
+                                        val existing = (page.songs as? UiState.Success<List<Song>>)?.data.orEmpty()
+                                        page.copy(songs = UiState.Success(existing + added))
+                                    }
+                                }
+                            }
+                            tracksFlow.value = soFar
+                        }
+                    }
+                } finally {
+                    fetchDone.value = true
+                }
             }
-            val rows = tracks.map { SpotifyImporter.resolveRow(it) }
-            setSongs(UiState.Success(rows))
-            if (rows.none { it.isMatchPending }) return@launch
-            var orderKey: Pair<SongSort, String?>? = null
-            var order = emptyList<Int>()
-            matchSpotifyRows(
-                tracks,
-                SPOTIFY_MATCH_PARALLELISM,
-                order = {
-                    val key = (AppSettings.detailSongSorts.value[browseId] ?: SongSort.DEFAULT) to DetailFilter.queries.value[browseId]
-                    if (key != orderKey) { orderKey = key; order = rows.visibleOrder(key.first, key.second) }
-                    order
+
+            var lastKey: List<Any?>? = null
+            var cachedOrder = emptyList<Int>()
+            matchSpotifyRowsStreaming(
+                tracksFlow = tracksFlow,
+                fetchDone = fetchDone,
+                parallelism = SPOTIFY_MATCH_PARALLELISM,
+                order = { snapshot ->
+                    val sort = AppSettings.detailSongSorts.value[browseId] ?: SongSort.DEFAULT
+                    val query = DetailFilter.queries.value[browseId]
+                    val anchor = DetailFilter.scrollPositions.value[browseId] ?: 0
+                    val key = listOf<Any?>(sort, query, anchor, snapshot.size)
+                    if (key != lastKey) {
+                        lastKey = key
+                        val rowsForSnapshot = seededRows.value.let {
+                            when {
+                                it.size == snapshot.size -> it
+                                it.size > snapshot.size -> it.subList(0, snapshot.size)
+                                else -> snapshot.map { t -> SpotifyImporter.resolveRow(t) }
+                            }
+                        }
+                        cachedOrder = rowsForSnapshot.visibleOrder(sort, query, browseId, anchor)
+                    }
+                    cachedOrder
                 },
                 active = ::open,
-                alreadyMatched = { !rows[it].isMatchPending },
-            ) { track, found ->
+                isAlreadyMatched = { _, track -> !SpotifyImporter.resolveRow(track).isMatchPending },
+            ) { rowIndex, track, found ->
                 val stableId = track.id ?: "${track.title}:${track.artist}"
-                _detailStack.value = _detailStack.value.map { page ->
-                    val list = (page.songs as? UiState.Success<List<Song>>)?.data
-                    val at = list?.indexOfFirst { it.videoId == SPOTIFY_PENDING_PREFIX + stableId } ?: -1
-                    if (page.browseId == browseId && at >= 0) {
-                        page.copy(songs = UiState.Success(list!!.toMutableList().also { it[at] = found }))
-                    } else page
+                _detailStack.update { stack ->
+                    stack.map { page ->
+                        if (page.browseId != browseId) return@map page
+                        val list = (page.songs as? UiState.Success<List<Song>>)?.data ?: return@map page
+                        val at = if (rowIndex in list.indices && list[rowIndex].videoId == SPOTIFY_PENDING_PREFIX + stableId) {
+                            rowIndex
+                        } else {
+                            list.indexOfFirst { it.videoId == SPOTIFY_PENDING_PREFIX + stableId }
+                        }
+                        if (at >= 0) page.copy(songs = UiState.Success(list.toMutableList().also { it[at] = found })) else page
+                    }
                 }
                 open()
+            }
+
+            if (!open()) {
+                fetchJob.cancel()
+                seedJob.cancel()
+                return@launch
+            }
+            fetchJob.join()
+            seedJob.join()
+            if (tracksFlow.value.isEmpty() && open()) {
+                val err = fetchError
+                if (err != null) {
+                    setSongs(UiState.Error(err.message ?: text(R.string.failed)))
+                } else {
+                    setSongs(UiState.Success(emptyList()))
+                }
             }
         }
     }

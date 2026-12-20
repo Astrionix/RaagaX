@@ -1,4 +1,5 @@
 import type { ArtistRef, MusicItem, Track } from '@/data/music/types';
+import { useConnect } from '@/playback/connect/connectManager';
 import type { QueueSource } from '@/playback/queue/timeline';
 import { usePlayer } from '@/state/player';
 
@@ -21,6 +22,11 @@ export function toTrack(item: Track | MusicItem, fallbackArtwork?: string | null
 /** One song on its own (Search, Home, a shelf): the queue is that song, then AutoPlay. */
 export function playTrack(item: Track | MusicItem, fallbackArtwork?: string | null, source?: QueueSource) {
   const track = toTrack(item, fallbackArtwork);
+  const connect = useConnect.getState();
+  if (connect.connectedDeviceId && connect.activeRemoteId) {
+    void connect.loadTracksOnRemote([track], 0);
+    return;
+  }
   usePlayer.getState().playTrack(track, source ?? { title: track.title, type: 'other' });
 }
 
@@ -41,13 +47,32 @@ function prepared(tracks: Track[], { fallbackArtwork, fallbackArtists }: ListCon
 
 /** An album, playlist or list of songs, from [startIndex]: the list becomes the queue's context. */
 export function playList(tracks: Track[], startIndex: number, context: ListContext) {
-  usePlayer.getState().playTracks(prepared(tracks, context), startIndex, context.source);
+  const list = prepared(tracks, context);
+  const connect = useConnect.getState();
+  if (connect.connectedDeviceId && connect.activeRemoteId) {
+    void connect.loadTracksOnRemote(list, startIndex);
+    return;
+  }
+  usePlayer.getState().playTracks(list, startIndex, context.source);
 }
 
 /** The header's Shuffle: shuffle on, and the list from a random track. */
 export function shuffleList(tracks: Track[], context: ListContext) {
   if (!tracks.length) return;
+  const list = prepared(tracks, context);
+  const startIndex = Math.floor(Math.random() * list.length);
+  const connect = useConnect.getState();
+  if (connect.connectedDeviceId && connect.activeRemoteId) {
+    const picked = list[startIndex]!;
+    const rest = list.filter((_, i) => i !== startIndex);
+    for (let i = rest.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [rest[i], rest[j]] = [rest[j]!, rest[i]!];
+    }
+    void connect.loadTracksOnRemote([picked, ...rest], 0);
+    return;
+  }
   const player = usePlayer.getState();
   if (!player.shuffle) player.toggleShuffle();
-  player.playTracks(prepared(tracks, context), Math.floor(Math.random() * tracks.length), context.source);
+  player.playTracks(list, startIndex, context.source);
 }

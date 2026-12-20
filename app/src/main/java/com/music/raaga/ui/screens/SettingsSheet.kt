@@ -284,6 +284,7 @@ fun SettingsScreen(
     onSpotifyCanvasAuth: () -> Unit,
     onAppLanguage: () -> Unit,
     onWearOs: () -> Unit = {},
+    onConnectDevices: () -> Unit = {},
     onArtistSignatures: () -> Unit = {},
     checkingForUpdate: Boolean = false,
     updateAvailable: AppUpdateChecker.UpdateInfo? = null,
@@ -2616,6 +2617,30 @@ fun SettingsScreen(
                         )
                     },
                     onClick = { AppSettings.setStrictTrackMatching(!strictTrackMatching) },
+                )
+            }
+            row("Connect to PC", "connect", "pc", "web", "ip", "port", "lan", "devices") {
+                val connectEnabled by com.music.raaga.data.connect.LanConnect.enabled.collectAsStateWithLifecycle()
+                val boundPort by com.music.raaga.data.connect.LanConnect.boundPort.collectAsStateWithLifecycle()
+                val peers by com.music.raaga.data.connect.LanConnect.peers.collectAsStateWithLifecycle()
+                val activeRemote by com.music.raaga.data.connect.LanConnect.activeRemoteDevice.collectAsStateWithLifecycle()
+                val addressHint by androidx.compose.runtime.produceState<String?>(null, connectEnabled, boundPort) {
+                    value = if (!connectEnabled || boundPort <= 0) null
+                    else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        com.music.raaga.data.connect.LanConnect.localAddressHint()
+                    }
+                }
+                SettingsRow(
+                    icon = Icons.Rounded.Headphones,
+                    title = "Connect to PC & Web (LAN)",
+                    subtitle = when {
+                        activeRemote != null -> "Connected to ${activeRemote!!.name}"
+                        peers.isNotEmpty() -> "${peers.size} device connected • ${addressHint ?: "LAN"}"
+                        addressHint != null -> "Listening at $addressHint • Tap for Web/PC Connect"
+                        connectEnabled -> "Listening on LAN • Tap to view or pair devices"
+                        else -> "Turned off • Tap to enable Connect"
+                    },
+                    onClick = onConnectDevices,
                 )
             }
             val connectDiscoveryTitle = stringResource(R.string.raaga_connect_auto_discovery)
