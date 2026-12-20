@@ -9174,9 +9174,14 @@ private fun DesktopCollectionPage(
     val sortedSongs = remember(collection.songs, order) { order.map { collection.songs[it] } }
     // The in-playlist search query matching the web app UX.
     var listQuery by remember(collection.browseId) { mutableStateOf("") }
-    // Published for the Spotify matcher, which resolves only what the filter shows (see DetailFilter).
+    // Published for the Spotify matcher, which resolves visible/nearby rows first (see DetailFilter).
+    val listState = remember(collection.browseId) { LazyListState() }
     LaunchedEffect(collection.browseId, listQuery) { DetailFilter.set(collection.browseId, listQuery) }
-    DisposableEffect(collection.browseId) { onDispose { DetailFilter.set(collection.browseId, "") } }
+    LaunchedEffect(collection.browseId, listState) {
+        snapshotFlow { (listState.firstVisibleItemIndex - 2).coerceAtLeast(0) }
+            .collect { DetailFilter.setScrollPosition(collection.browseId, it) }
+    }
+    DisposableEffect(collection.browseId) { onDispose { DetailFilter.clear(collection.browseId) } }
     val shownSongs = remember(sortedSongs, listQuery) {
         val needle = listQuery.trim()
         sortedSongs.withIndex().filter { (_, song) ->
@@ -9213,6 +9218,7 @@ private fun DesktopCollectionPage(
     }.joinToString(" • ").uppercase()
     DesktopPageScaffold(contentPadding) {
         LazyColumn(
+            state = listState,
             contentPadding = pagePadding(
                 start = DesktopPageGutter,
                 top = DesktopPageGutter,

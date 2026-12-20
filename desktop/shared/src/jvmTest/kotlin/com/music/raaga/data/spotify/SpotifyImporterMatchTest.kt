@@ -2,6 +2,11 @@ package com.music.raaga.data.spotify
 
 import com.music.raaga.data.model.SearchFilter
 import com.music.raaga.data.model.Song
+import com.music.raaga.data.settings.SongSort
+import com.music.raaga.data.visibleOrder
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -215,5 +220,57 @@ class SpotifyImporterMatchTest {
             }
         }
         assertEquals("ANrTbPl6-Ew", nenu?.videoId)
+    }
+
+    @Test
+    fun visibleOrderPrioritizesScrollAnchorWhileKeepingAllRows() {
+        val rows = (0 until 40).map { i -> song("id$i", "Track $i", "Artist $i") }
+        assertEquals((0 until 40).toList(), rows.visibleOrder(SongSort.DEFAULT, query = null, anchorIndex = 0))
+
+        val scrolled = rows.visibleOrder(SongSort.DEFAULT, query = null, anchorIndex = 28)
+        assertEquals(40, scrolled.size)
+        assertEquals((0 until 40).toSet(), scrolled.toSet())
+        assertEquals(28, scrolled.first())
+        assertTrue(scrolled.indexOf(32) < scrolled.indexOf(0))
+        assertTrue(scrolled.indexOf(25) < scrolled.indexOf(10))
+    }
+
+    @Test
+    fun streamingMatcherResolvesPage1BeforeLaterPagesComplete() = runBlocking {
+        val page1 = (0..2).map { i ->
+            SpotifyTrack(id = "d$i", title = "Song $i", artist = "Artist $i", durationMs = 180_000, album = null, imageUrl = null)
+        }
+        val page2 = (3..4).map { i ->
+            SpotifyTrack(id = "d$i", title = "Song $i", artist = "Artist $i", durationMs = 180_000, album = null, imageUrl = null)
+        }
+        val tracksFlow = MutableStateFlow(page1)
+        val fetchDone = MutableStateFlow(false)
+        val matched = mutableSetOf<Int>()
+        val page1Done = CompletableDeferred<Unit>()
+
+        val job = launch {
+            matchSpotifyRowsStreaming(
+                tracksFlow = tracksFlow,
+                fetchDone = fetchDone,
+                parallelism = 2,
+                order = { snapshot -> snapshot.indices.toList() },
+                resolveTrack = { track -> song("yt-${track.id}", track.title, track.artist) },
+            ) { index, _, _ ->
+                synchronized(matched) {
+                    matched += index
+                    if (page1.indices.all { it in matched }) page1Done.complete(Unit)
+                }
+                true
+            }
+        }
+
+        page1Done.await()
+        assertEquals(setOf(0, 1, 2), synchronized(matched) { matched.toSet() })
+
+        tracksFlow.value = page1 + page2
+        fetchDone.value = true
+        job.join()
+
+        assertEquals(setOf(0, 1, 2, 3, 4), matched.toSet())
     }
 }

@@ -3,7 +3,16 @@ import { useSyncExternalStore } from 'react';
 import type { SpotifyTrack } from '@raaga/shared/bridge';
 import type { Track } from '@/data/music/types';
 import { useSpotifyAuth, useSpotifySignedIn } from '@/extension/useSpotifyAuth';
-import { fetchSpotifyPlaylistInfo, fetchSpotifyPlaylists, fetchSpotifyTracks, matchToYouTube, pendingTrack } from './api';
+import {
+  fetchSpotifyPlaylistInfo,
+  fetchSpotifyPlaylists,
+  fetchSpotifyTracks,
+  getCachedSpotifyMatch,
+  matchToYouTube,
+  normalizeLanguage,
+  pendingTrack,
+} from './api';
+import { useSpotifySettings } from './canvas';
 
 export function useSpotifyPlaylists() {
   const signedIn = useSpotifySignedIn();
@@ -53,7 +62,10 @@ class PlaylistJob {
   private fetching = false;
   private readonly inFlight = new Set<number>();
 
-  constructor(private readonly playlistId: string) {}
+  constructor(
+    private readonly playlistId: string,
+    private readonly language: string | null = null,
+  ) {}
 
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
@@ -78,8 +90,10 @@ class PlaylistJob {
       this.fetching = true;
       fetchSpotifyTracks(this.playlistId, (soFar, total) => {
         this.source = soFar;
-        // Rows already matched keep their match; new ones join as pending.
-        const rows = soFar.map((t, i) => this.state.rows[i] ?? pendingTrack(t));
+        // Rows already matched keep their match; persisted cache entries resolve immediately.
+        const rows = soFar.map(
+          (t, i) => this.state.rows[i] ?? getCachedSpotifyMatch(t, this.language) ?? pendingTrack(t),
+        );
         this.emit({ rows, total });
         this.pump();
       })
@@ -98,7 +112,7 @@ class PlaylistJob {
       if (index < 0) return;
       this.inFlight.add(index);
       const track = this.source[index]!;
-      void matchToYouTube(track)
+      void matchToYouTube(track, this.language)
         .catch(() => null)
         .then((found) => {
           const rows = [...this.state.rows];
@@ -118,11 +132,13 @@ const jobs = new Map<string, PlaylistJob>();
 /** Per account and playlist: another account's rows are never shown. */
 export function useSpotifyRows(playlistId: string): SpotifyRows & { retry: () => void } {
   const auth = useSpotifyAuth();
+  const language = useSpotifySettings((s) => s.language);
+  const cleanLang = normalizeLanguage(language) ?? '';
   const account = auth.state === 'ready' && auth.auth.signedIn ? (auth.auth.user?.name ?? '?') : null;
-  const key = `${account}|${playlistId}`;
+  const key = `${account}|${cleanLang}|${playlistId}`;
   let job = jobs.get(key);
   if (!job) {
-    job = new PlaylistJob(playlistId);
+    job = new PlaylistJob(playlistId, cleanLang || null);
     jobs.set(key, job);
   }
   const current = job;

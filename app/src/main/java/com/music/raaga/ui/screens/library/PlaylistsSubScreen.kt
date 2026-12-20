@@ -112,10 +112,12 @@ fun PlaylistsSubScreen(
     val activeFolder = activeFolderId
     val displayedPlaylists = remember(playlists, searchQuery, currentSort, activeFolder, folderMap) {
         var list = playlists.filter {
-            it.browseId != YtMusicRepository.LIKED_MUSIC &&
-                !it.title.equals("Liked Music", ignoreCase = true) &&
-                !it.title.equals("Favorite Songs", ignoreCase = true) &&
-                !it.title.equals("Favorite Music", ignoreCase = true)
+            it.browseId?.startsWith(SPOTIFY_PAGE_PREFIX) == true || (
+                it.browseId != YtMusicRepository.LIKED_MUSIC &&
+                    !it.title.equals("Liked Music", ignoreCase = true) &&
+                    !it.title.equals("Favorite Songs", ignoreCase = true) &&
+                    !it.title.equals("Favorite Music", ignoreCase = true)
+                )
         }
 
         // Apply folder filter if inside a folder

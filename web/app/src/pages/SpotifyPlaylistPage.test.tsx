@@ -92,5 +92,6 @@ describe('SpotifyPlaylistPage re-render', () => {
     });
 
     expect(container.innerHTML).toContain('Liked Songs');
+    expect(container.innerHTML).toContain('No Preference');
   });
 });

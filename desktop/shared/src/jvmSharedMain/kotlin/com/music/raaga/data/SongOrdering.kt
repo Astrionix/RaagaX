@@ -45,11 +45,54 @@ object DetailFilter {
     private val _queries = MutableStateFlow<Map<String, String>>(emptyMap())
     val queries: StateFlow<Map<String, String>> = _queries.asStateFlow()
 
+    private val _scrollPositions = MutableStateFlow<Map<String, Int>>(emptyMap())
+    val scrollPositions: StateFlow<Map<String, Int>> = _scrollPositions.asStateFlow()
+
     fun set(browseId: String, query: String) = _queries.update {
         if (query.isBlank()) it - browseId else it + (browseId to query.trim())
     }
+
+    fun setScrollPosition(browseId: String, index: Int) = _scrollPositions.update {
+        if (index <= 0) it - browseId else it + (browseId to index)
+    }
+
+    fun clear(browseId: String) {
+        _queries.update { it - browseId }
+        _scrollPositions.update { it - browseId }
+    }
 }
 
-/** [detailOrder] narrowed to the rows [query] matches — the indices a page shows, top first. */
-fun List<Song>.visibleOrder(sort: SongSort, query: String?): List<Int> =
-    detailOrder(sort).let { order -> if (query.isNullOrBlank()) order else order.filter { this[it].matchesSearch(query) } }
+private const val MATCH_AHEAD_WINDOW = 24
+private const val MATCH_BEHIND_WINDOW = 4
+
+/**
+ * Reorders [order] so rows at and just ahead of [anchorIndex] come first, followed by
+ * a small buffer above the viewport, then the rest of the list.
+ */
+internal fun prioritizeAroundAnchor(
+    order: List<Int>,
+    anchorIndex: Int,
+    aheadWindow: Int = MATCH_AHEAD_WINDOW,
+    behindWindow: Int = MATCH_BEHIND_WINDOW,
+): List<Int> {
+    if (anchorIndex <= 0 || order.size <= 1) return order
+    val clamped = anchorIndex.coerceIn(0, order.lastIndex)
+    val aheadEnd = minOf(order.size, clamped + aheadWindow)
+    val nearStart = maxOf(0, clamped - behindWindow)
+    return ArrayList<Int>(order.size).apply {
+        for (i in clamped until aheadEnd) add(order[i])
+        for (i in nearStart until clamped) add(order[i])
+        for (i in aheadEnd until order.size) add(order[i])
+        for (i in 0 until nearStart) add(order[i])
+    }
+}
+
+/**
+ * [detailOrder] narrowed to the rows [query] matches, optionally prioritized around [anchorIndex]
+ * so rows currently on or near screen resolve before far-off tracks.
+ */
+fun List<Song>.visibleOrder(sort: SongSort, query: String?, anchorIndex: Int = 0): List<Int> =
+    detailOrder(sort).let { order ->
+        val filtered = if (query.isNullOrBlank()) order else order.filter { this[it].matchesSearch(query) }
+        prioritizeAroundAnchor(filtered, anchorIndex)
+    }

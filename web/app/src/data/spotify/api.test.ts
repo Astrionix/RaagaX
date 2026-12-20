@@ -10,7 +10,7 @@ vi.mock('@/data/music/api', () => ({
   searchVideos: (q: string) => searchVideosMock(q),
 }));
 
-const { matchToYouTube } = await import('./api');
+const { clearSpotifyMatchCache, getCachedSpotifyMatch, matchToYouTube } = await import('./api');
 
 function track(videoId: string, title: string, artist: string, durationSec: number, album?: string): Track {
   return {
@@ -140,5 +140,68 @@ describe('matchToYouTube', () => {
       imageUrl: null,
     });
     expect(vaaluVideo?.videoId).toBe('SkTzT9HgpBg');
+  });
+
+  it('disambiguates multi-language releases with preferred language and rejects conflicting tags', async () => {
+    clearSpotifyMatchCache();
+    searchSongsMock.mockImplementation(async () => [
+      track('hin12345678', 'Srivalli (Hindi)', 'Devi Sri Prasad', 220, 'Pushpa'),
+      track('tel12345678', 'Srivalli (Telugu)', 'Devi Sri Prasad', 220, 'Pushpa'),
+    ]);
+    const sp: SpotifyTrack = {
+      id: 'sp-lang-test',
+      title: 'Srivalli',
+      artist: 'Devi Sri Prasad',
+      durationMs: 220_000,
+      album: 'Pushpa',
+      imageUrl: null,
+    };
+
+    const teluguHit = await matchToYouTube(sp, 'Telugu');
+    expect(teluguHit?.videoId).toBe('tel12345678');
+    expect(searchSongsMock.mock.calls[0]?.[0]).toContain('Telugu');
+
+    // Separate cache partition per language so changing preference doesn't reuse Telugu hit for Hindi.
+    const hindiHit = await matchToYouTube(sp, 'Hindi');
+    expect(hindiHit?.videoId).toBe('hin12345678');
+  });
+
+  it('persists matched tracks in localStorage across reload without re-searching', async () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+    });
+
+    try {
+      clearSpotifyMatchCache();
+      searchSongsMock.mockResolvedValue([track('persist12345', 'Kesariya', 'Arijit Singh', 268, 'Brahmastra')]);
+      const sp: SpotifyTrack = {
+        id: 'sp-persist-1',
+        title: 'Kesariya',
+        artist: 'Arijit Singh',
+        durationMs: 268_000,
+        album: 'Brahmastra',
+        imageUrl: 'https://img.example/k.jpg',
+      };
+
+      const first = await matchToYouTube(sp, 'Hindi');
+      expect(first?.videoId).toBe('persist12345');
+      expect(store.has('raaga:spotify:matches:v1')).toBe(true);
+
+      // Simulate a fresh page reload with empty in-memory maps but preserved localStorage.
+      vi.resetModules();
+      searchSongsMock.mockReset();
+      searchVideosMock.mockReset();
+      const reloaded = await import('./api');
+      expect(reloaded.getCachedSpotifyMatch(sp, 'Hindi')?.videoId).toBe('persist12345');
+      const second = await reloaded.matchToYouTube(sp, 'Hindi');
+      expect(second?.videoId).toBe('persist12345');
+      expect(searchSongsMock).not.toHaveBeenCalled();
+      expect(searchVideosMock).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

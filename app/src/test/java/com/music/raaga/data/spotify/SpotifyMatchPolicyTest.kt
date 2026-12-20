@@ -1,10 +1,22 @@
 package com.music.raaga.data.spotify
 
+import com.music.raaga.data.DetailFilter
+import com.music.raaga.data.YtMusicRepository
+import com.music.raaga.data.model.BrowseType
+import com.music.raaga.data.model.DetailPage
 import com.music.raaga.data.model.SearchFilter
 import com.music.raaga.data.model.Song
+import com.music.raaga.data.model.UiState
+import com.music.raaga.data.settings.SongSort
 import com.music.raaga.data.sources.TrackMatcher
+import com.music.raaga.data.visibleOrder
+import com.music.raaga.ui.screens.isFavoriteMusicPage
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -427,5 +439,111 @@ class SpotifyMatchPolicyTest {
             }
         }
         assertEquals("ANrTbPl6-Ew", nenu?.videoId)
+    }
+
+    @Test
+    fun `visibleOrder prioritizes scrolled viewport rows without losing items`() {
+        val songs = (0 until 40).map { i -> song("id$i", "Song $i", "Artist $i") }
+        val topDown = songs.visibleOrder(SongSort.DEFAULT, query = null, anchorIndex = 0)
+        assertEquals((0 until 40).toList(), topDown)
+
+        val scrolled = songs.visibleOrder(SongSort.DEFAULT, query = null, anchorIndex = 30)
+        assertEquals(40, scrolled.size)
+        assertEquals((0 until 40).toSet(), scrolled.toSet())
+        assertEquals(30, scrolled.first())
+        assertTrue(scrolled.indexOf(35) < scrolled.indexOf(0))
+        assertTrue(scrolled.indexOf(27) < scrolled.indexOf(5))
+
+        val pageId = "spotify:playlist:scroll-test"
+        DetailFilter.set(pageId, "Song")
+        DetailFilter.setScrollPosition(pageId, 18)
+        assertEquals("Song", DetailFilter.queries.value[pageId])
+        assertEquals(18, DetailFilter.scrollPositions.value[pageId])
+        DetailFilter.clear(pageId)
+        assertNull(DetailFilter.queries.value[pageId])
+        assertNull(DetailFilter.scrollPositions.value[pageId])
+    }
+
+    @Test
+    fun `matchSpotifyRowsStreaming resolves page 1 before remaining pages complete`() = runBlocking {
+        val page1 = (0..2).map { i ->
+            SpotifyTrack(id = "t$i", title = "Track $i", artist = "Artist $i", durationMs = 180_000L, album = null, imageUrl = null)
+        }
+        val page2 = (3..4).map { i ->
+            SpotifyTrack(id = "t$i", title = "Track $i", artist = "Artist $i", durationMs = 180_000L, album = null, imageUrl = null)
+        }
+        val tracksFlow = MutableStateFlow(page1)
+        val fetchDone = MutableStateFlow(false)
+        val matchedIndices = mutableSetOf<Int>()
+        val page1Done = CompletableDeferred<Unit>()
+
+        val job = launch {
+            matchSpotifyRowsStreaming(
+                tracksFlow = tracksFlow,
+                fetchDone = fetchDone,
+                parallelism = 2,
+                order = { snapshot -> snapshot.indices.toList() },
+                resolveTrack = { track -> song("yt-${track.id}", track.title, track.artist) },
+            ) { index, _, _ ->
+                synchronized(matchedIndices) {
+                    matchedIndices += index
+                    if (page1.indices.all { it in matchedIndices }) page1Done.complete(Unit)
+                }
+                true
+            }
+        }
+
+        page1Done.await()
+        assertFalse(fetchDone.value)
+        assertEquals(setOf(0, 1, 2), synchronized(matchedIndices) { matchedIndices.toSet() })
+
+        tracksFlow.value = page1 + page2
+        fetchDone.value = true
+        job.join()
+
+        assertEquals(setOf(0, 1, 2, 3, 4), matchedIndices.toSet())
+    }
+
+    @Test
+    fun `isFavoriteMusicPage does not hijack Spotify Favorite Songs playlists`() {
+        val spotifyFavorite = DetailPage(
+            browseId = "spotify:playlist:12345",
+            title = "Favorite Songs",
+            subtitle = "Hyperion",
+            thumbnailUrl = "https://img.example/cover.jpg",
+            songs = UiState.Loading,
+            type = BrowseType.PLAYLIST,
+        )
+        assertFalse(spotifyFavorite.isFavoriteMusicPage())
+
+        val spotifyLiked = DetailPage(
+            browseId = "spotify:playlist:liked",
+            title = "Liked Songs",
+            subtitle = "You",
+            thumbnailUrl = "https://img.example/liked.jpg",
+            songs = UiState.Loading,
+            type = BrowseType.PLAYLIST,
+        )
+        assertFalse(spotifyLiked.isFavoriteMusicPage())
+
+        val ytLiked = DetailPage(
+            browseId = YtMusicRepository.LIKED_MUSIC,
+            title = "Favorite Songs",
+            subtitle = "Auto playlist",
+            thumbnailUrl = null,
+            songs = UiState.Loading,
+            type = BrowseType.PLAYLIST,
+        )
+        assertTrue(ytLiked.isFavoriteMusicPage())
+
+        val vllm = DetailPage(
+            browseId = "VLLM",
+            title = "Liked Music",
+            subtitle = "",
+            thumbnailUrl = null,
+            songs = UiState.Loading,
+            type = BrowseType.PLAYLIST,
+        )
+        assertTrue(vllm.isFavoriteMusicPage())
     }
 }

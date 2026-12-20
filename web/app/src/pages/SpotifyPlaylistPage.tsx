@@ -4,11 +4,14 @@ import { useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
 import { DetailHeader, detailButton, type SortOption } from '@/components/music/DetailHeader';
 import { playList, shuffleList } from '@/components/music/play';
+import { Select } from '@/components/Select';
 import { EmptyState, LoadError, NeedsExtension } from '@/components/music/States';
 import { TrackList } from '@/components/music/TrackList';
 import { createPlaylist } from '@/data/music/api';
 import { useSignedIn } from '@/data/music/queries';
 import type { HeaderInfo } from '@/data/music/types';
+import { SPOTIFY_LANGUAGES } from '@/data/spotify/api';
+import { useSpotifySettings } from '@/data/spotify/canvas';
 import { useSpotifyPlaylistInfo, useSpotifyRows } from '@/data/spotify/queries';
 import { useExtension } from '@/extension/useExtension';
 import { useSpotifySignedIn } from '@/extension/useSpotifyAuth';
@@ -16,6 +19,11 @@ import { useArtworkColor } from '@/lib/artworkColor';
 import { usePageTint } from '@/lib/usePageTint';
 import { PlaylistSkeleton } from '@/skeletons/PageSkeletons';
 import { detailFooter } from './pageStyles';
+
+const LANGUAGE_OPTIONS = [
+  { value: '', label: 'No Preference' },
+  ...SPOTIFY_LANGUAGES.map((lang) => ({ value: lang, label: lang })),
+];
 
 /**
  * A Spotify playlist as an ordinary playlist page (MainViewModel.openSpotifyPage):
@@ -33,6 +41,8 @@ export default function SpotifyPlaylistPage() {
   usePageTint(artworkColor);
   const [sort, setSort] = useState<SortOption>('default');
   const [searchQuery, setSearchQuery] = useState('');
+  const language = useSpotifySettings((s) => s.language);
+  const setLanguage = useSpotifySettings((s) => s.setLanguage);
 
   const sortedRows = useMemo(() => {
     if (sort === 'default') return rows.rows;
@@ -105,8 +115,8 @@ export default function SpotifyPlaylistPage() {
         extra={<ImportButton title={info.data.name} videoIds={playable.map((t) => t.videoId)} ready={rows.matching === 0} />}
       />
       {sortedRows.length > 0 && (
-        <div className="mx-(--body-gutter) mt-4 mb-2 flex items-center justify-between gap-3">
-          <div className="relative flex max-w-sm flex-1 items-center">
+        <div className="mx-(--body-gutter) mt-4 mb-2 flex flex-wrap items-center justify-between gap-3">
+          <div className="relative flex min-w-[200px] max-w-sm flex-1 items-center">
             <Search size={15} strokeWidth={2.2} className="pointer-events-none absolute left-3 text-secondary" />
             <input
               type="search"
@@ -125,11 +135,22 @@ export default function SpotifyPlaylistPage() {
               </button>
             )}
           </div>
-          {searchQuery && (
-            <span className="type-caption text-secondary">
-              {filteredRows.length} of {sortedRows.length}
-            </span>
-          )}
+          <div className="flex items-center gap-3">
+            {searchQuery && (
+              <span className="type-caption text-secondary">
+                {filteredRows.length} of {sortedRows.length}
+              </span>
+            )}
+            <label className="flex items-center gap-2 type-caption text-secondary">
+              <span>Language</span>
+              <Select
+                label="Match language"
+                value={language}
+                options={LANGUAGE_OPTIONS}
+                onChange={setLanguage}
+              />
+            </label>
+          </div>
         </div>
       )}
       {searchQuery && filteredRows.length === 0 ? (

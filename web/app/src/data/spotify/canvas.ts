@@ -6,9 +6,22 @@ import { useSpotifySignedIn } from '@/extension/useSpotifyAuth';
 import { usePlayer } from '@/state/player';
 import { fetchCanvas } from './api';
 
-/** Spotify settings kept by this page: whether to show Canvas at all. */
-export const useSpotifySettings = create<{ canvas: boolean; setCanvas: (on: boolean) => void }>()(
-  persist((set) => ({ canvas: true, setCanvas: (canvas) => set({ canvas }) }), { name: 'raaga:spotify', version: 1 }),
+/** Spotify settings kept by this browser: whether to show Canvas and language matching preference. */
+export const useSpotifySettings = create<{
+  canvas: boolean;
+  setCanvas: (on: boolean) => void;
+  language: string;
+  setLanguage: (language: string) => void;
+}>()(
+  persist(
+    (set) => ({
+      canvas: true,
+      setCanvas: (canvas) => set({ canvas }),
+      language: '',
+      setLanguage: (language) => set({ language }),
+    }),
+    { name: 'raaga:spotify', version: 1 },
+  ),
 );
 
 const reducedMotion = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null;

@@ -68,8 +68,10 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Pause
 import com.music.raaga.data.settings.PlaylistCustomOrderStore
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.runtime.snapshotFlow
 import com.music.raaga.data.DetailFilter
 import com.music.raaga.data.YtMusicRepository
+import com.music.raaga.data.spotify.SPOTIFY_PAGE_PREFIX
 import com.music.raaga.ui.screens.library.RaagaAccentRed
 import com.music.raaga.data.sources.TrackMatcher
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -275,6 +277,21 @@ private val HEADER_DROP = 44.dp
  * one smear of the same glass. It is the same thing [TopFadeBlur] does to the
  * head of the screen, pointed at the middle of this one.
  */
+/**
+ * Identifies YouTube Music's Liked / Favorite Music collection so it renders
+ * the pinned star artwork and localized title, without hijacking Spotify
+ * playlists that happen to be named "Favorite Songs".
+ */
+internal fun DetailPage.isFavoriteMusicPage(): Boolean =
+    !browseId.startsWith(SPOTIFY_PAGE_PREFIX) && (
+        browseId == YtMusicRepository.LIKED_MUSIC ||
+            browseId == "VLLM" ||
+            browseId == "LM" ||
+            title.equals("Favorite Music", ignoreCase = true) ||
+            title.equals("Liked Music", ignoreCase = true) ||
+            title.equals("Favorite Songs", ignoreCase = true)
+        )
+
 @Composable
 fun DetailScreen(
     page: DetailPage,
@@ -387,7 +404,11 @@ fun DetailScreen(
     // page that appears to have lost most of its tracks.
     var query by rememberSaveable(page.browseId) { mutableStateOf("") }
     LaunchedEffect(page.browseId, query) { DetailFilter.set(page.browseId, query) }
-    DisposableEffect(page.browseId) { onDispose { DetailFilter.set(page.browseId, "") } }
+    LaunchedEffect(page.browseId, listState) {
+        snapshotFlow { (listState.firstVisibleItemIndex - 2).coerceAtLeast(0) }
+            .collect { DetailFilter.setScrollPosition(page.browseId, it) }
+    }
+    DisposableEffect(page.browseId) { onDispose { DetailFilter.clear(page.browseId) } }
     // Whether the field still owes the keyboard an appearance. Held here rather
     // than in the field, which is a row in a lazy list: scrolled out of sight it
     // is disposed, and a field that asks for focus every time it is composed
@@ -804,12 +825,7 @@ private fun ReleaseHeader(
             .padding(top = if (fullBleed) 0.dp else topBarContentPadding(), bottom = 18.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        val isFavoriteMusic = page.browseId == YtMusicRepository.LIKED_MUSIC ||
-            page.browseId == "VLLM" ||
-            page.browseId == "LM" ||
-            page.title.equals("Favorite Music", ignoreCase = true) ||
-            page.title.equals("Liked Music", ignoreCase = true) ||
-            page.title.equals("Favorite Songs", ignoreCase = true)
+        val isFavoriteMusic = page.isFavoriteMusicPage()
 
         if (fullBleed) {
             Spacer(Modifier.fillMaxWidth().height(artHeight * 0.72f))
@@ -1224,12 +1240,7 @@ private fun ArtistHeader(
                     )
                 }
             } else {
-                val isFavoriteMusic = page.browseId == YtMusicRepository.LIKED_MUSIC ||
-                    page.browseId == "VLLM" ||
-                    page.browseId == "LM" ||
-                    page.title.equals("Favorite Music", ignoreCase = true) ||
-                    page.title.equals("Liked Music", ignoreCase = true) ||
-                    page.title.equals("Favorite Songs", ignoreCase = true)
+                val isFavoriteMusic = page.isFavoriteMusicPage()
                 val displayTitle = if (isFavoriteMusic) stringResource(R.string.favorite_music) else page.title
                 Text(
                     text = displayTitle,
@@ -1317,12 +1328,7 @@ private fun PageBackground(
         if (fullBleed) {
             val displayUrl = effectiveThumbnailUrl ?: page.thumbnailUrl
 
-            val isFavoriteMusic = page.browseId == YtMusicRepository.LIKED_MUSIC ||
-                page.browseId == "VLLM" ||
-                page.browseId == "LM" ||
-                page.title.equals("Favorite Music", ignoreCase = true) ||
-                page.title.equals("Liked Music", ignoreCase = true) ||
-                page.title.equals("Favorite Songs", ignoreCase = true)
+            val isFavoriteMusic = page.isFavoriteMusicPage()
 
             Box(
                 Modifier

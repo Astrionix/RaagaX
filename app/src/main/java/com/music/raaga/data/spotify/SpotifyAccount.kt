@@ -134,6 +134,87 @@ suspend fun matchSpotifyRows(
 }
 
 /**
+ * Streaming counterpart of [matchSpotifyRows]: resolves Spotify tracks incrementally as [tracksFlow]
+ * grows page-by-page without waiting for remaining playlist pages to finish downloading. [order] is
+ * re-evaluated with the latest snapshot so sort, search filter, and scroll changes take effect live.
+ */
+suspend fun matchSpotifyRowsStreaming(
+    tracksFlow: StateFlow<List<SpotifyTrack>>,
+    fetchDone: StateFlow<Boolean>,
+    parallelism: Int,
+    order: (List<SpotifyTrack>) -> List<Int>,
+    active: () -> Boolean = { true },
+    isAlreadyMatched: (Int, SpotifyTrack) -> Boolean = { _, _ -> false },
+    resolveTrack: suspend (SpotifyTrack) -> Song? = { SpotifyImporter.matchTrack(it) },
+    onMatch: (Int, SpotifyTrack, Song) -> Boolean,
+) = coroutineScope {
+    val lock = Mutex()
+    val claimed = HashSet<Int>()
+    var checkedUpTo = 0
+    var currentSnapshotSize = -1
+    var currentOrder: List<Int> = emptyList()
+    var cursor = 0
+
+    suspend fun next(): IndexedValue<SpotifyTrack>? {
+        while (true) {
+            var shouldWait = false
+            val picked: IndexedValue<SpotifyTrack>? = lock.withLock {
+                val snapshot = tracksFlow.value
+                while (checkedUpTo < snapshot.size) {
+                    if (isAlreadyMatched(checkedUpTo, snapshot[checkedUpTo])) {
+                        claimed.add(checkedUpTo)
+                    }
+                    checkedUpTo++
+                }
+                if (fetchDone.value && claimed.size >= snapshot.size) {
+                    return@withLock null
+                }
+                if (snapshot.isEmpty()) {
+                    shouldWait = true
+                    return@withLock null
+                }
+                val nextOrder = order(snapshot)
+                if (nextOrder !== currentOrder || snapshot.size != currentSnapshotSize) {
+                    currentSnapshotSize = snapshot.size
+                    currentOrder = nextOrder
+                    cursor = 0
+                }
+                while (cursor < currentOrder.size && claimed.contains(currentOrder[cursor])) {
+                    cursor++
+                }
+                val chosen = currentOrder.getOrNull(cursor)
+                if (chosen == null) {
+                    shouldWait = true
+                    return@withLock null
+                }
+                claimed.add(chosen)
+                IndexedValue(chosen, snapshot[chosen])
+            }
+            if (picked != null) return picked
+            if (!shouldWait || !active()) return null
+            delay(150)
+        }
+    }
+
+    repeat(parallelism) {
+        launch {
+            while (true) {
+                val entry = next() ?: break
+                val track = entry.value
+                val match = runCatching { resolveTrack(track) }.getOrNull()
+                val stableId = track.id ?: "${track.title}:${track.artist}"
+                val row = match?.copy(
+                    thumbnailUrl = match.thumbnailUrl ?: track.imageUrl,
+                    setVideoId = track.id?.let(::spotifyTrackUri),
+                    localDateAddedSeconds = track.addedAtSeconds,
+                ) ?: track.asPendingSong().copy(videoId = SPOTIFY_MISSING_PREFIX + stableId)
+                if (!onMatch(entry.index, track, row)) break
+            }
+        }
+    }
+}
+
+/**
  * The Spotify account as the rest of the app sees it: who is signed in, their playlists (cached for Library and
  * the Add to playlist picker), and the edits Raaga offers — add, remove, rename, delete, create, cover, likes.
  */
