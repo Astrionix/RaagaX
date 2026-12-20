@@ -94,7 +94,7 @@ class DesktopConnectTest {
         // SRV
         writeDnsName(out, instance)
         val srvData = ByteArrayOutputStream().apply {
-            write(ByteBuffer.allocate(6).putShort(0).putShort(0).putShort(47231.toShort()).array())
+            write(ByteBuffer.allocate(6).putShort(0).putShort(0).putShort(47232.toShort()).array())
             writeDnsName(this, host)
         }.toByteArray()
         out.write(ByteBuffer.allocate(10).putShort(33).putShort(1).putInt(120).putShort(srvData.size.toShort()).array())
@@ -118,7 +118,7 @@ class DesktopConnectTest {
         assertEquals("phone123", entry.id)
         assertEquals("Pixel9", entry.name)
         assertEquals("192.168.43.1", entry.host)
-        assertEquals(47231, entry.port)
+        assertEquals(47232, entry.port)
     }
 
     @Test

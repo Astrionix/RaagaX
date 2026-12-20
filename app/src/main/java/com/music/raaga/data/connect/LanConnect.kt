@@ -33,9 +33,13 @@ import com.music.raaga.playback.toSong
 import com.music.raaga.playback.toggleAutoplay
 import com.music.raaga.playback.toggleShuffle
 import com.music.raaga.wear.WearBridge
+import io.ktor.server.application.Application
 import io.ktor.server.application.install
+import io.ktor.server.application.serverConfig
 import io.ktor.server.cio.CIO
 import io.ktor.server.engine.EmbeddedServer
+import io.ktor.server.engine.applicationEnvironment
+import io.ktor.server.engine.connector
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.routing.routing
 import io.ktor.server.websocket.DefaultWebSocketServerSession
@@ -50,11 +54,14 @@ import io.ktor.websocket.readBytes
 import io.ktor.websocket.readText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CompletableJob
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -64,6 +71,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.net.InetSocketAddress
+import java.net.ServerSocket
 import java.net.URI
 import java.security.interfaces.ECPublicKey
 import java.util.concurrent.ConcurrentHashMap
@@ -73,7 +82,7 @@ import kotlin.time.Duration.Companion.seconds
 /**
  * Raaga Connect on Android (LAN-only encrypted WebSocket, BitChord Connect architecture).
  *
- * The phone listens on [ConnectProtocol.DEFAULT_PORT] (`47231`, falling back to ephemeral)
+ * The phone listens on [ConnectProtocol.DEFAULT_PORT] (`47232`, falling back to ephemeral)
  * at [ConnectProtocol.PATH] (`/connect`) and advertises `_raaga._tcp` over NSD/mDNS.
  * Desktop and Web clients dial in so desktop firewalls never block inbound traffic on
  * hotspots or USB tethering.
@@ -123,7 +132,13 @@ object LanConnect {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val main = Handler(Looper.getMainLooper())
 
+    private val startLock = Any()
+    private var starting = false
+    private var startGeneration = 0L
+    @Volatile
     private var server: EmbeddedServer<*, *>? = null
+    private var serverParentJob: CompletableJob? = null
+    @Volatile
     private var port = 0
     private var nsdListener: NsdManager.RegistrationListener? = null
     private val sessions = ConcurrentHashMap<String, Session>()
@@ -497,49 +512,126 @@ object LanConnect {
     // ---- Embedded Ktor CIO WebSocket Server -------------------------------------
 
     private fun start() {
-        if (server != null || !::app.isInitialized) return
+        if (!::app.isInitialized) return
+        val generation = synchronized(startLock) {
+            if (server != null || starting) return
+            starting = true
+            ++startGeneration
+        }
         _enabled.value = true
         scope.launch {
-            val started = listOf(ConnectProtocol.DEFAULT_PORT, 0).firstNotNullOfOrNull { candidate ->
-                runCatching {
-                    embeddedServer(CIO, port = candidate, host = "0.0.0.0") {
-                        install(WebSockets) {
-                            pingPeriod = 10.seconds
-                            timeout = 25.seconds
-                            maxFrameSize = 2L * 1024 * 1024
+            var startedPair: Pair<EmbeddedServer<*, *>, CompletableJob>? = null
+            try {
+                startedPair = startConnectServer(
+                    candidates = listOf(ConnectProtocol.DEFAULT_PORT, 0),
+                    onError = { msg, _ -> Log.w(TAG, msg) },
+                ) {
+                    install(WebSockets) {
+                        pingPeriod = 10.seconds
+                        timeout = 25.seconds
+                        maxFrameSize = 2L * 1024 * 1024
+                    }
+                    routing {
+                        webSocket(ConnectProtocol.PATH) {
+                            runCatching { handleConnection(this) }
+                                .onFailure { err ->
+                                    if (err is CancellationException) throw err
+                                    Log.d(TAG, "Connect session ended: ${err.message}")
+                                }
                         }
-                        routing {
-                            webSocket(ConnectProtocol.PATH) {
-                                runCatching { handleConnection(this) }
-                                    .onFailure { err ->
-                                        if (err is CancellationException) throw err
-                                        Log.d(TAG, "Connect session ended: ${err.message}")
-                                    }
-                            }
+                    }
+                }
+                if (startedPair == null) {
+                    synchronized(startLock) {
+                        if (startGeneration == generation) {
+                            starting = false
+                            _enabled.value = false
                         }
-                    }.also { it.start(wait = false) }
-                }.onFailure { err ->
-                    Log.w(TAG, "Connect port $candidate unavailable: ${err.message}")
-                }.getOrNull()
+                    }
+                    return@launch
+                }
+                val (started, parentJob) = startedPair
+                val boundPort = runCatching {
+                    started.engine.resolvedConnectors().firstOrNull()?.port
+                }.getOrNull() ?: 0
+                if (boundPort == 0) {
+                    Log.w(TAG, "Raaga Connect started without a resolved port")
+                    runCatching { started.stop(500, 1500) }
+                    parentJob.cancel()
+                    synchronized(startLock) {
+                        if (startGeneration == generation) {
+                            starting = false
+                            _enabled.value = false
+                        }
+                    }
+                    return@launch
+                }
+                val stoppedMeanwhile = synchronized(startLock) {
+                    if (startGeneration != generation) {
+                        true
+                    } else {
+                        server = started
+                        serverParentJob = parentJob
+                        port = boundPort
+                        starting = false
+                        false
+                    }
+                }
+                if (stoppedMeanwhile) {
+                    runCatching { started.stop(500, 1500) }
+                    parentJob.cancel()
+                    return@launch
+                }
+                Log.i(TAG, "Raaga Connect listening on port $boundPort")
+                withContext(Dispatchers.Main) {
+                    if (_enabled.value && server === started) registerNsd()
+                }
+            } catch (err: CancellationException) {
+                startedPair?.let { (srv, parentJob) ->
+                    runCatching { srv.stop(500, 1500) }
+                    parentJob.cancel()
+                }
+                synchronized(startLock) {
+                    if (startGeneration == generation) {
+                        starting = false
+                        _enabled.value = false
+                    }
+                }
+                throw err
+            } catch (err: Throwable) {
+                startedPair?.let { (srv, parentJob) ->
+                    runCatching { srv.stop(500, 1500) }
+                    parentJob.cancel()
+                }
+                Log.w(TAG, "Raaga Connect failed to start: ${err.message}")
+                synchronized(startLock) {
+                    if (startGeneration == generation) {
+                        starting = false
+                        _enabled.value = false
+                    }
+                }
             }
-            if (started == null) {
-                _enabled.value = false
-                return@launch
-            }
-            server = started
-            port = started.engine.resolvedConnectors().firstOrNull()?.port ?: ConnectProtocol.DEFAULT_PORT
-            Log.i(TAG, "Raaga Connect listening on port $port")
-            withContext(Dispatchers.Main) { registerNsd() }
         }
     }
 
     private fun stop() {
-        _enabled.value = false
+        val toStop = synchronized(startLock) {
+            startGeneration++
+            starting = false
+            _enabled.value = false
+            val old = server
+            val oldJob = serverParentJob
+            server = null
+            serverParentJob = null
+            port = 0
+            old to oldJob
+        }
         unregisterNsd()
         sessions.values.forEach { it.close("off") }
-        val s = server
-        server = null
-        scope.launch { s?.stop(500, 1500) }
+        scope.launch {
+            runCatching { toStop.first?.stop(500, 1500) }
+            toStop.second?.cancel()
+        }
         main.post { leavePeer(resumeHere = false) }
     }
 
@@ -1188,3 +1280,69 @@ internal fun ConnectTrack.toSong(): Song = Song(
     isVideo = video,
     isExplicit = explicit,
 )
+
+internal suspend fun startConnectServer(
+    candidates: List<Int>,
+    host: String = "0.0.0.0",
+    probe: Boolean = true,
+    onError: (String, Throwable?) -> Unit = { _, _ -> },
+    module: Application.() -> Unit,
+): Pair<EmbeddedServer<*, *>, CompletableJob>? {
+    val ordered = if (!probe) {
+        candidates
+    } else {
+        buildList {
+            candidates.forEach { candidate ->
+                if (candidate == 0 || isPortAvailable(candidate, host)) {
+                    add(candidate)
+                } else {
+                    onError("Connect port $candidate is already in use; trying fallback", null)
+                }
+            }
+        }
+    }
+    for (candidate in ordered) {
+        val parentJob = SupervisorJob()
+        val errorHandler = CoroutineExceptionHandler { _, err ->
+            onError("Connect server error on port $candidate: ${err.message}", err)
+        }
+        var instance: EmbeddedServer<*, *>? = null
+        val result = runCatching {
+            val cfg = serverConfig(applicationEnvironment()) {
+                parentCoroutineContext = parentJob + Dispatchers.IO + errorHandler
+                module(module)
+            }
+            embeddedServer(CIO, cfg) {
+                connector {
+                    this.host = host
+                    this.port = candidate
+                }
+            }.also {
+                instance = it
+                it.startSuspend(wait = false)
+            }
+        }
+        val started = result.getOrNull()
+        if (started != null) return started to parentJob
+        val err = result.exceptionOrNull()
+        if (err is CancellationException && !currentCoroutineContext().isActive) {
+            runCatching { instance?.stop(0, 0) }
+            parentJob.cancel()
+            throw err
+        }
+        onError("Connect port $candidate unavailable: ${err?.message}", err)
+        runCatching { instance?.stop(0, 0) }
+        parentJob.cancel()
+    }
+    return null
+}
+
+internal fun isPortAvailable(port: Int, host: String = "0.0.0.0"): Boolean {
+    if (port == 0) return true
+    return runCatching {
+        ServerSocket().use { socket ->
+            socket.reuseAddress = true
+            socket.bind(InetSocketAddress(host, port))
+        }
+    }.isSuccess
+}

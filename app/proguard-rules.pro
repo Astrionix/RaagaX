@@ -55,6 +55,7 @@
 -dontwarn javax.el.**
 -dontwarn javax.script.**
 -dontwarn jdk.dynalink.**
+-dontwarn com.sun.nio.file.SensitivityWatchEventModifier
 -dontwarn org.ietf.jgss.**
 
 # ---- Release Logging Stripper ------------------------------------------------

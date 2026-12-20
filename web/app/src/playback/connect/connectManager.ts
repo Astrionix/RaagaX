@@ -33,7 +33,7 @@ import {
  * Raaga Connect on Web (LAN-only encrypted WebSocket client — zero cloud relay).
  *
  * Browsers cannot run mDNS, read routing tables, or listen on a TCP port, so the user
- * enters the phone's LAN `host:port` (default port 47231). Pairing uses the exact same
+ * enters the phone's LAN `host:port` (default port 47232). Pairing uses the exact same
  * ephemeral P-256 ECDH + 6-digit visual SAS + AES-256-GCM binary framing as Android and Desktop.
  */
 
@@ -301,7 +301,7 @@ function openSocket(host: string, port: number): Promise<{
         closed = true;
         push({ closed: true, reason: 'error' });
       }
-      reject(new Error('WebSocket connection failed (check IP, port 47231, or HTTPS mixed-content block)'));
+      reject(new Error(`WebSocket connection failed (check IP, port ${CONNECT_DEFAULT_PORT}, or HTTPS mixed-content block)`));
     };
 
     ws.onclose = (e) => {

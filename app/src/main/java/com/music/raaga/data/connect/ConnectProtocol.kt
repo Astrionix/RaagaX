@@ -25,7 +25,7 @@ import kotlinx.serialization.json.Json
 object ConnectProtocol {
     const val VERSION = 1
     const val SERVICE_TYPE = "_raaga._tcp"
-    const val DEFAULT_PORT = 47231
+    const val DEFAULT_PORT = 47232
     const val PATH = "/connect"
 
     /** Queue window sent ahead of the playing track. */

@@ -1,5 +1,5 @@
 export const CONNECT_VERSION = 1;
-export const CONNECT_DEFAULT_PORT = 47231;
+export const CONNECT_DEFAULT_PORT = 47232;
 export const CONNECT_PATH = '/connect';
 export const CONNECT_QUEUE_AHEAD = 150;
 export const CONNECT_QUEUE_BEHIND = 20;
