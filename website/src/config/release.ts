@@ -81,7 +81,7 @@ export const RAAGAX_CONFIG: ReleaseConfig = {
   targetAndroid: "Android 15+ (Vanilla Ice Cream, API 36)",
   ndkVersion: "27.2.12479018",
   cmakeVersion: "3.22.1",
-  fileSize: "~94.3 MB",
+  fileSize: "~95.9 MB",
   releaseDate: "December 2026",
   buildType: "Release Signed (R8 Minified, NDK 27)",
   // Mobile APK configurations
