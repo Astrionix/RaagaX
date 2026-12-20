@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version tag (without leading v, e.g. 1.9.7)'
+        description: 'Version tag (without leading v, e.g. 2.1.5)'
         required: true
-        default: '1.9.7'
+        default: '2.1.5'
   push:
     tags:
       - 'v*'
@@ -15,7 +15,26 @@ permissions:
   contents: write
 
 jobs:
+  prepare-release:
+    name: Prepare GitHub Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ensure release exists
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          v="${{ inputs.version }}"
+          [ -n "$v" ] || v="${GITHUB_REF_NAME#v}"
+          if ! gh release view "v$v" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release create "v$v" \
+              --repo "${{ github.repository }}" \
+              --target "${{ github.sha }}" \
+              --title "Raaga v$v (Desktop)" \
+              --notes "Raaga Desktop v$v installers for Windows, macOS, and Linux."
+          fi
+
   linux:
+    needs: prepare-release
     name: Linux · AppImage, deb, rpm
     runs-on: ubuntu-22.04
     defaults:
@@ -80,6 +99,7 @@ jobs:
           gh release upload "v$v" dist/* --clobber --repo "${{ github.repository }}"
 
   macos:
+    needs: prepare-release
     name: macOS · DMG (${{ matrix.arch }})
     strategy:
       fail-fast: false
@@ -139,6 +159,7 @@ jobs:
           gh release upload "v$v" dist/* --clobber --repo "${{ github.repository }}"
 
   windows:
+    needs: prepare-release
     name: Windows · Installer (.exe)
     runs-on: windows-latest
     defaults:

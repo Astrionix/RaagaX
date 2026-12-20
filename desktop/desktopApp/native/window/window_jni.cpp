@@ -23,7 +23,6 @@
 #include <cstring>
 #include <cwchar>
 #include <cwctype>
-#include <mutex>
 #include <string>
 #include <vector>
 
@@ -380,7 +379,38 @@ bool send_system_command(UINT command) {
 // moves the stream to wherever the request now resolves — keeping the
 // played-frame count, so the position Kotlin derives from it does not jump.
 
-std::mutex g_audio_mutex;
+// Avoid std::mutex: MSVC 17.10+ constexpr std::mutex ABI crashes on older
+// msvcp140.dll bundled in third-party JBR/JRE distributions.
+class SrwLockGuard {
+public:
+  explicit SrwLockGuard(SRWLOCK &lock) : lock_(&lock), locked_(false) {
+    this->lock();
+  }
+  ~SrwLockGuard() { unlock(); }
+
+  SrwLockGuard(const SrwLockGuard &) = delete;
+  SrwLockGuard &operator=(const SrwLockGuard &) = delete;
+
+  void lock() {
+    if (!locked_) {
+      AcquireSRWLockExclusive(lock_);
+      locked_ = true;
+    }
+  }
+
+  void unlock() {
+    if (locked_) {
+      ReleaseSRWLockExclusive(lock_);
+      locked_ = false;
+    }
+  }
+
+private:
+  SRWLOCK *lock_;
+  bool locked_;
+};
+
+SRWLOCK g_audio_mutex = SRWLOCK_INIT;
 IAudioClient *g_audio_client = nullptr;
 IAudioRenderClient *g_audio_render = nullptr;
 UINT32 g_audio_buffer_frames = 0;
@@ -771,7 +801,7 @@ void reroute_locked() {
 
 int open_audio(const std::wstring &wanted, int sample_rate, int channels,
                int bytes_per_sample, bool floating) {
-  std::lock_guard<std::mutex> guard(g_audio_mutex);
+  SrwLockGuard guard(g_audio_mutex);
   release_audio_locked();
   g_audio_error.clear();
 
@@ -807,7 +837,7 @@ int open_audio(const std::wstring &wanted, int sample_rate, int channels,
 int write_audio(const float *samples, int sample_count, float gain) {
   if (samples == nullptr || sample_count <= 0)
     return 0;
-  std::unique_lock<std::mutex> guard(g_audio_mutex);
+  SrwLockGuard guard(g_audio_mutex);
   ComScope com;
   if (!com.ready() || g_audio_channels == 0)
     return 0;
@@ -899,7 +929,7 @@ int write_audio(const float *samples, int sample_count, float gain) {
 jobjectArray list_devices(JNIEnv *env) {
   std::vector<std::wstring> values;
   {
-    std::lock_guard<std::mutex> guard(g_audio_mutex);
+    SrwLockGuard guard(g_audio_mutex);
     ComScope com;
     IMMDeviceEnumerator *enumerator =
         com.ready() ? enumerator_locked() : nullptr;
@@ -1056,14 +1086,14 @@ Java_com_music_raaga_desktop_DesktopWindowsAudio_nativeWrite(
 JNIEXPORT jlong JNICALL
 Java_com_music_raaga_desktop_DesktopWindowsAudio_nativeFramesPlayed(JNIEnv *,
                                                                     jclass) {
-  std::lock_guard<std::mutex> guard(g_audio_mutex);
+  SrwLockGuard guard(g_audio_mutex);
   ComScope com;
   return static_cast<jlong>(played_frames_locked());
 }
 
 JNIEXPORT void JNICALL
 Java_com_music_raaga_desktop_DesktopWindowsAudio_nativePause(JNIEnv *, jclass) {
-  std::lock_guard<std::mutex> guard(g_audio_mutex);
+  SrwLockGuard guard(g_audio_mutex);
   ComScope com;
   if (!g_audio_started)
     return;
@@ -1075,7 +1105,7 @@ Java_com_music_raaga_desktop_DesktopWindowsAudio_nativePause(JNIEnv *, jclass) {
 JNIEXPORT void JNICALL
 Java_com_music_raaga_desktop_DesktopWindowsAudio_nativeResume(JNIEnv *,
                                                               jclass) {
-  std::lock_guard<std::mutex> guard(g_audio_mutex);
+  SrwLockGuard guard(g_audio_mutex);
   if (g_audio_started && !g_audio_reroute)
     return;
   ComScope com;
@@ -1092,7 +1122,7 @@ Java_com_music_raaga_desktop_DesktopWindowsAudio_nativeResume(JNIEnv *,
 
 JNIEXPORT void JNICALL
 Java_com_music_raaga_desktop_DesktopWindowsAudio_nativeFlush(JNIEnv *, jclass) {
-  std::lock_guard<std::mutex> guard(g_audio_mutex);
+  SrwLockGuard guard(g_audio_mutex);
   ComScope com;
   if (g_audio_client == nullptr)
     return;
@@ -1107,7 +1137,7 @@ JNIEXPORT void JNICALL
 Java_com_music_raaga_desktop_DesktopWindowsAudio_nativeDrain(JNIEnv *, jclass) {
   while (true) {
     {
-      std::lock_guard<std::mutex> guard(g_audio_mutex);
+      SrwLockGuard guard(g_audio_mutex);
       ComScope com;
       if (g_audio_client == nullptr)
         return;
@@ -1121,7 +1151,7 @@ Java_com_music_raaga_desktop_DesktopWindowsAudio_nativeDrain(JNIEnv *, jclass) {
 
 JNIEXPORT void JNICALL
 Java_com_music_raaga_desktop_DesktopWindowsAudio_nativeClose(JNIEnv *, jclass) {
-  std::lock_guard<std::mutex> guard(g_audio_mutex);
+  SrwLockGuard guard(g_audio_mutex);
   ComScope com;
   release_audio_locked();
 }
@@ -1129,7 +1159,7 @@ Java_com_music_raaga_desktop_DesktopWindowsAudio_nativeClose(JNIEnv *, jclass) {
 JNIEXPORT jstring JNICALL
 Java_com_music_raaga_desktop_DesktopWindowsAudio_nativeDeviceName(JNIEnv *env,
                                                                   jclass) {
-  std::lock_guard<std::mutex> guard(g_audio_mutex);
+  SrwLockGuard guard(g_audio_mutex);
   return env->NewString(
       reinterpret_cast<const jchar *>(g_audio_device_name.c_str()),
       static_cast<jsize>(g_audio_device_name.size()));
@@ -1138,7 +1168,7 @@ Java_com_music_raaga_desktop_DesktopWindowsAudio_nativeDeviceName(JNIEnv *env,
 JNIEXPORT jstring JNICALL
 Java_com_music_raaga_desktop_DesktopWindowsAudio_nativeLastError(JNIEnv *env,
                                                                  jclass) {
-  std::lock_guard<std::mutex> guard(g_audio_mutex);
+  SrwLockGuard guard(g_audio_mutex);
   return env->NewString(reinterpret_cast<const jchar *>(g_audio_error.c_str()),
                         static_cast<jsize>(g_audio_error.size()));
 }

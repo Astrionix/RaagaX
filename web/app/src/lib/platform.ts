@@ -45,12 +45,13 @@ export interface DetectedDesktop {
  * and returns the appropriate installer URL and filename.
  */
 export function detectDesktopOs(): DetectedDesktop {
+  const ver = config.desktopDownloads.version.replace(/^v/, '');
   if (typeof window === 'undefined' || typeof navigator === 'undefined') {
     return {
       os: 'windows',
       name: 'Windows',
       url: config.desktopDownloads.windowsSetup,
-      fileName: 'Raaga-2.0.0-windows-setup.exe',
+      fileName: `Raaga-${ver}-windows-setup.exe`,
     };
   }
 
@@ -63,7 +64,7 @@ export function detectDesktopOs(): DetectedDesktop {
       os: 'mac',
       name: 'macOS',
       url: config.desktopDownloads.macArm64,
-      fileName: 'Raaga-2.0.0-macos-arm64.dmg',
+      fileName: `Raaga-${ver}-macos-arm64.dmg`,
     };
   }
 
@@ -73,7 +74,7 @@ export function detectDesktopOs(): DetectedDesktop {
       os: 'linux',
       name: 'Linux',
       url: config.desktopDownloads.linuxAppImage,
-      fileName: 'Raaga-2.0.0-linux-x86_64.AppImage',
+      fileName: `Raaga-${ver}-linux-x86_64.AppImage`,
     };
   }
 
@@ -82,7 +83,7 @@ export function detectDesktopOs(): DetectedDesktop {
     os: 'windows',
     name: 'Windows',
     url: config.desktopDownloads.windowsSetup,
-    fileName: 'Raaga-2.0.0-windows-setup.exe',
+    fileName: `Raaga-${ver}-windows-setup.exe`,
   };
 }
 

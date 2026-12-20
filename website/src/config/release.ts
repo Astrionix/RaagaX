@@ -111,22 +111,22 @@ export const RAAGAX_CONFIG: ReleaseConfig = {
   },
   // Dedicated Desktop Applications Configuration (Windows, macOS, Linux)
   desktop: {
-    version: "v2.1.3",
-    releaseNotesUrl: "https://github.com/Astrionix/RaagaX/releases/tag/v2.1.3",
+    version: "v2.1.5",
+    releaseNotesUrl: "https://github.com/Astrionix/RaagaX/releases/tag/v2.1.5",
     windows: {
-      setupExe: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.3/Raaga-2.1.3-windows-setup.exe",
-      portableZip: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.3/Raaga-2.1.3-windows-setup.exe",
+      setupExe: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.5/Raaga-2.1.5-windows-setup.exe",
+      portableZip: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.5/Raaga-2.1.5-windows-setup.exe",
       size: "~303 MB",
     },
     macOS: {
-      arm64Dmg: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.3/Raaga-2.1.3-macos-x64.dmg",
-      x64Dmg: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.3/Raaga-2.1.3-macos-x64.dmg",
+      arm64Dmg: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.5/Raaga-2.1.5-macos-arm64.dmg",
+      x64Dmg: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.5/Raaga-2.1.5-macos-x64.dmg",
       size: "~321 MB",
     },
     linux: {
-      appImage: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.3/Raaga-2.1.3-linux-x86_64.AppImage",
-      deb: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.3/Raaga-2.1.3-linux-amd64.deb",
-      rpm: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.3/Raaga-2.1.3-linux-amd64.deb",
+      appImage: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.5/Raaga-2.1.5-linux-x86_64.AppImage",
+      deb: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.5/Raaga-2.1.5-linux-amd64.deb",
+      rpm: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.5/Raaga-2.1.5-linux-amd64.deb",
       size: "~291 MB",
     },
   },

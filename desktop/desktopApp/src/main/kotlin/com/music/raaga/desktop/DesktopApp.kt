@@ -568,7 +568,7 @@ fun RaagaDesktopApp() {
     var availableUpdate by remember { mutableStateOf<DesktopUpdateChecker.UpdateInfo?>(null) }
     var manualCheckMessage by remember { mutableStateOf<String?>(null) }
     val updateDownloadState by DesktopUpdateChecker.downloadState.collectAsState()
-    // LaunchedEffect(Unit) { availableUpdate = DesktopUpdateChecker.check() }
+    LaunchedEffect(Unit) { availableUpdate = DesktopUpdateChecker.check() }
     availableUpdate?.let { update ->
         AlertDialog(
             onDismissRequest = {
@@ -8832,7 +8832,7 @@ private fun DesktopSettingsFooter(
 ) {
     val version = remember {
         System.getProperty("raaga.version")
-            ?: "2.1.1"
+            ?: "2.1.5"
     }
     val linkStyles = TextLinkStyles(
         style = SpanStyle(color = DesktopAccent, textDecoration = TextDecoration.Underline),
