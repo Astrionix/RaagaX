@@ -58,8 +58,11 @@ internal object OfflineHls {
                 val local = "segment-${index.toString().padStart(5, '0')}.m4s"
                 Http.client.newCall(request(target)).execute().use { response ->
                     if (!response.isSuccessful) error("HLS fragment failed (HTTP ${response.code})")
-                    response.body?.byteStream()?.use { input -> File(root, local).outputStream().use(input::copyTo) }
-                        ?: error("Empty HLS fragment")
+                    val segFile = File(root, local)
+                    val copied = response.body?.byteStream()?.use { input ->
+                        segFile.outputStream().use(input::copyTo)
+                    } ?: error("Empty HLS fragment")
+                    if (copied <= 0L || segFile.length() <= 0L) error("Incomplete HLS fragment")
                 }
                 localNames[remote] = local
                 onProgress((index + 1).toLong(), references.distinct().size.toLong())
@@ -73,10 +76,12 @@ internal object OfflineHls {
                     match.groupValues[1] + (localNames[match.groupValues[2]] ?: match.groupValues[2]) + match.groupValues[3]
                 }
                 .lineSequence().joinToString("\n") { line -> localNames[line.trim()] ?: line }
-            File(root, "playlist.m3u8").writeText(localPlaylist)
+            val manifestFile = File(root, "playlist.m3u8")
+            manifestFile.writeText(localPlaylist)
+            if (!DownloadStore.verifyHlsPackage(manifestFile)) error("Offline HLS package incomplete")
             lyrics?.let { File(root, "lyrics.lrc").writeText(it.enhanced ?: it.plain.orEmpty()) }
             artwork?.let { File(root, "cover.${if (it.mime.contains("png")) "png" else "jpg"}").writeBytes(it.bytes) }
-            Uri.fromFile(File(root, "playlist.m3u8"))
+            Uri.fromFile(manifestFile)
         } catch (e: Throwable) {
             root.deleteRecursively()
             throw e

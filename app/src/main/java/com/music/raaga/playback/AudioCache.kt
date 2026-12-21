@@ -6,7 +6,9 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.SystemClock
+import com.music.raaga.data.NetworkMonitor
 import com.music.raaga.data.TrackLog
+import com.music.raaga.data.hasValidatedInternet
 import com.music.raaga.playback.smart.AutomixAnalysisSource
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
@@ -479,12 +481,23 @@ object AudioCache {
         return if (kind == com.music.raaga.data.sources.SourceKind.JIOSAAVN) Origin.JIOSAAVN else Origin.OTHER
     }
 
-    /** Whether the device currently lacks internet connectivity. */
+    /** Whether the device currently lacks validated internet connectivity. */
     fun isOffline(): Boolean {
+        if (NetworkMonitor.isCurrentlyOffline()) return true
         if (!::appContext.isInitialized) return false
         val connectivity = appContext.getSystemService(ConnectivityManager::class.java) ?: return false
-        val capabilities = runCatching { connectivity.getNetworkCapabilities(connectivity.activeNetwork) }.getOrNull()
-        return capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) != true
+        val active = runCatching { connectivity.activeNetwork }.getOrNull() ?: return true
+        val capabilities = runCatching { connectivity.getNetworkCapabilities(active) }.getOrNull() ?: return true
+        val hasInternet = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        val isValidated = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        val isSuspended = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P &&
+            !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED)
+        return !hasValidatedInternet(
+            hasActiveNetwork = true,
+            hasInternetCapability = hasInternet,
+            isValidated = isValidated,
+            isSuspended = isSuspended,
+        )
     }
 
     /**
@@ -661,6 +674,11 @@ object AudioCache {
         // read-ahead for those is a separate job, and their servers are
         // typically a good deal closer than googlevideo anyway.
         //
+        if (isOffline()) {
+            pendingQueue = emptyList()
+            job?.cancel()
+            return
+        }
         val videoIds = mediaIds.filter { SourceRegistry.parseTrackKey(it) == null }
             // A track already on disk needs no reading ahead, and read-ahead
             // speaks only to googlevideo: warming one would spend mobile data
@@ -668,6 +686,7 @@ object AudioCache {
             // then cache it under a key playback is never going to ask for —
             // it plays the download instead. See [Song.toMediaItem].
             .filter { it !in Downloads.saved.value }
+            .filter { !it.startsWith("content://") && !it.startsWith("file://") }
         // With substitution possible, only the *bytes* half drops out. Read-
         // ahead builds its own spec below from an id alone and carries none of
         // the title and artist a substitution is matched on — so it resolves

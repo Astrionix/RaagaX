@@ -1,6 +1,8 @@
 package com.music.raaga.data.innertube
 
+import com.music.raaga.data.NetworkMonitor
 import com.music.raaga.data.TrackLog
+import com.music.raaga.data.hasValidatedInternet
 import com.music.raaga.data.settings.AppSettings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -110,18 +112,16 @@ object PlaybackTracker {
      * queue moves on. A no-op while the same track is already being tracked, so
      * a pause/resume does not register a second play.
      */
-    fun onPlaying(videoId: String) {
+    fun onPlaying(videoId: String, isLocalFile: Boolean = false) {
+        if (isLocalFile) return
         if (!VIDEO_ID.matches(videoId)) return
         if (Innertube.cookie == null) return
         // A downloaded track plays perfectly well with the radio off — the
         // whole point of downloading it — so this is the one place that has
         // to ask before trying rather than let a request find out the hard
-        // way. [meteredConnection] is null exactly when there is no active
-        // network, which is the one case worth skipping outright rather than
-        // spending three retries on: nothing here is urgent enough to wait
-        // for connectivity to return, and the play was still counted by
-        // whichever surface reads local listening history.
-        if (AppSettings.meteredConnection.value == null) return
+        // way. Skip both unvalidated/offline states and local file plays so
+        // downloaded playback generates zero network traffic.
+        if (NetworkMonitor.isCurrentlyOffline() || AppSettings.meteredConnection.value == null) return
         if (session?.videoId == videoId || opening == videoId) return
         opening = videoId
         scope.launch(TrackLog.about(videoId)) {

@@ -13,6 +13,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -48,11 +49,13 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.raaga.data.LibrarySongAggregator
 import com.music.raaga.data.LocalMediaRepository
+import com.music.raaga.data.NetworkMonitor
 import com.music.raaga.data.aifilter.AiSongs
 import com.music.raaga.data.settings.AppSettings
 import com.music.raaga.ui.player.ExplicitBadge
 import com.music.raaga.data.podcast.PodcastEpisodeStore
 import com.music.raaga.download.Downloads
+import com.music.raaga.playback.isLocallyPlayable
 import com.music.raaga.ui.haptics.Haptic
 import com.music.raaga.ui.haptics.rememberHaptics
 import kotlin.math.abs
@@ -772,8 +775,12 @@ private fun SongRowContent(
         targetValue = if (isCurrent || selected) activeTint.copy(alpha = 0.14f) else Color.Transparent,
         label = "song row background",
     )
+    val isOffline by NetworkMonitor.isOffline.collectAsStateWithLifecycle()
+    val savedDownloads by Downloads.saved.collectAsStateWithLifecycle()
+    val downloaded = song.isLocallyPlayable(savedDownloads)
+    val offlineUnavailable = isOffline && !downloaded
     val matching = song.isMatchPending
-    val unavailable = song.isMatchMissing
+    val unavailable = song.isMatchMissing || offlineUnavailable
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -855,7 +862,7 @@ private fun SongRowContent(
             }
         }
         if (downloadedTint != null) {
-            DownloadedBadge(song.videoId, downloadedTint)
+            DownloadedBadge(song.videoId, downloadedTint, isDownloaded = downloaded)
         }
         if (selected) {
             Spacer(Modifier.width(8.dp))
@@ -915,7 +922,7 @@ private fun SongRowContent(
             }
         }
         // Same sheet the long-press opens, for anyone who doesn't think to hold.
-        if (onMore != null && !matching && !unavailable) {
+        if (onMore != null && !matching && !song.isMatchMissing) {
             Box(
                 modifier = Modifier
                     .size(36.dp)
@@ -948,9 +955,15 @@ private fun SongRowContent(
  * for it and the record is pruned.
  */
 @Composable
-fun DownloadedBadge(videoId: String, tint: Color, modifier: Modifier = Modifier) {
+fun DownloadedBadge(
+    videoId: String,
+    tint: Color,
+    modifier: Modifier = Modifier,
+    isDownloaded: Boolean? = null,
+) {
     val saved by Downloads.saved.collectAsStateWithLifecycle()
-    if (videoId !in saved) return
+    val shown = isDownloaded ?: (videoId in saved)
+    if (!shown) return
     Spacer(Modifier.width(8.dp))
     Icon(
         Icons.Rounded.DownloadDone,
@@ -958,6 +971,36 @@ fun DownloadedBadge(videoId: String, tint: Color, modifier: Modifier = Modifier)
         tint = tint,
         modifier = modifier.size(16.dp),
     )
+}
+
+/** Small indicator shown when the device has no validated internet connection. */
+@Composable
+fun OfflineStatusBadge(
+    modifier: Modifier = Modifier,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.82f),
+    contentColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+) {
+    Row(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(containerColor)
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.CloudOff,
+            contentDescription = null,
+            tint = contentColor,
+            modifier = Modifier.size(12.dp),
+        )
+        Spacer(Modifier.width(4.dp))
+        Text(
+            text = stringResource(R.string.offline_badge),
+            style = MaterialTheme.typography.labelSmall,
+            color = contentColor,
+            maxLines = 1,
+        )
+    }
 }
 
 /**

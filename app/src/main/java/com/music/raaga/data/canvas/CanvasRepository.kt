@@ -92,6 +92,7 @@ object CanvasRepository {
         val key = cacheKey("song|${song.videoId}", spotifyFirst, spotifyEnabled)
 
         return resolve(key, album != null) {
+            if (com.music.raaga.data.NetworkMonitor.isCurrentlyOffline()) return@resolve null
             val sources = mutableListOf<suspend () -> CanvasArtwork?>()
             if (spotifyEnabled && spotifyFirst) {
                 sources.add { SpotifyCanvas.search(title, artist, album) }

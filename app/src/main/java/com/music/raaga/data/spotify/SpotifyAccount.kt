@@ -2,6 +2,8 @@ package com.music.raaga.data.spotify
 
 import com.music.raaga.data.Http
 import com.music.raaga.data.LikeState
+import com.music.raaga.data.NetworkMonitor
+import com.music.raaga.data.PlaylistCache
 import com.music.raaga.data.SPOTIFY_SECTIONS
 import com.music.raaga.data.YtMusicRepository
 import com.music.raaga.data.model.LikeStatus
@@ -243,8 +245,24 @@ object SpotifyAccount {
     suspend fun refresh(connected: Boolean) {
         if (!connected) return clear()
         _connected.value = true
+        val cached = PlaylistCache.getSpotifyStateBlocking()
+        if (_profile.value == null) {
+            cached?.toProfile()?.let { _profile.value = it }
+        }
+        if (_playlists.value.isEmpty() && cached != null && cached.playlists.isNotEmpty()) {
+            _playlists.value = cached.playlists.map { it.toModel() }
+        }
+        if (NetworkMonitor.isCurrentlyOffline()) return
         runCatching { me() }.onSuccess { _profile.value = it }
-        runCatching { SpotifyLibrary.playlists() }.onSuccess { _playlists.value = it }
+        runCatching { SpotifyLibrary.playlists() }.onSuccess { list ->
+            if (list.isNotEmpty() || _playlists.value.isEmpty()) {
+                _playlists.value = list
+            }
+            PlaylistCache.saveSpotifyState(_profile.value, list)
+        }
+        if (_profile.value != null && _playlists.value.isNotEmpty()) {
+            PlaylistCache.saveSpotifyState(_profile.value, _playlists.value)
+        }
     }
 
     fun clear() {
@@ -256,6 +274,7 @@ object SpotifyAccount {
         _profile.value = null
         _playlists.value = emptyList()
         _likedOnSpotify.value = emptySet()
+        PlaylistCache.clearSpotifyState()
     }
 
     /** Whether the account may edit [playlist]: its own playlists and Liked Songs. */
@@ -311,6 +330,7 @@ object SpotifyAccount {
     suspend fun rename(playlistId: String, name: String) = withContext(Dispatchers.IO) {
         playlistChange(playlistId, nameOp(name))
         _playlists.value = _playlists.value.map { if (it.id == playlistId) it.copy(name = name) else it }
+        PlaylistCache.saveSpotifyState(_profile.value, _playlists.value, allowEmptyPlaylists = true)
     }
 
     suspend fun delete(playlistId: String) = withContext(Dispatchers.IO) {
@@ -341,6 +361,8 @@ object SpotifyAccount {
             put("wantSyncResult", false)
         })
         _playlists.value = _playlists.value.filterNot { it.id == playlistId }
+        PlaylistCache.saveSpotifyState(_profile.value, _playlists.value, allowEmptyPlaylists = true)
+        PlaylistCache.removePlaylistDetail(null, SPOTIFY_PAGE_PREFIX + playlistId)
     }
 
     suspend fun create(
@@ -374,6 +396,7 @@ object SpotifyAccount {
             ownerId = me.id,
         )
         _playlists.value = _playlists.value.let { it.take(1) + playlist + it.drop(1) }
+        PlaylistCache.saveSpotifyState(_profile.value, _playlists.value, allowEmptyPlaylists = true)
         if (songs.isNotEmpty()) add(playlist.id, songs)
         coverJpeg?.let { setCover(playlist.id, it) }
         playlist

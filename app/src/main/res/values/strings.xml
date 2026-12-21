@@ -749,6 +749,9 @@
     <string name="song_added_to_queue">Song added to queue</string>
     <string name="song_added_to_playlist">Added to playlist</string>
     <string name="song_already_in_playlist">Already in playlist</string>
+    <string name="offline_badge" translatable="false">Offline</string>
+    <string name="not_available_offline" translatable="false">Not available offline</string>
+    <string name="offline_playlist_no_downloads" translatable="false">No downloaded songs available offline</string>
     <string name="party_queue_full">Queue is full (maximum %d songs in party)</string>
     <plurals name="log_copied_line_count">
         <item quantity="one">Log copied · %1$d line</item>

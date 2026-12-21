@@ -20,7 +20,9 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -51,6 +53,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,6 +74,7 @@ import com.music.raaga.R
 import com.music.raaga.data.YtMusicRepository
 import com.music.raaga.data.model.ShelfItem
 import com.music.raaga.data.settings.AppSettings
+import com.music.raaga.data.settings.LibraryViewType
 import com.music.raaga.ui.screens.shelfCardKeys
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -83,16 +87,18 @@ fun PlaylistsSubScreen(
     bottomPadding: androidx.compose.ui.unit.Dp = 0.dp,
     modifier: Modifier = Modifier,
 ) {
-    var searchQuery by remember { mutableStateOf("") }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
     var currentSort by remember { mutableStateOf(PlaylistSortOption.TYPE) }
-    var viewMode by remember { mutableStateOf(LibraryViewMode.GRID) }
     var showSortSheet by remember { mutableStateOf(false) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var newFolderName by remember { mutableStateOf("") }
-    var activeFolderId by remember { mutableStateOf<String?>(null) }
+    var activeFolderId by rememberSaveable { mutableStateOf<String?>(null) }
 
+    val viewType by AppSettings.playlistsViewType.collectAsStateWithLifecycle()
     val pinnedPlaylists by AppSettings.pinnedPlaylists.collectAsStateWithLifecycle()
     val folderEntries by AppSettings.playlistFolderEntries.collectAsStateWithLifecycle()
+    val gridState = rememberLazyGridState()
+    val listState = rememberLazyListState()
 
     // Parse folder entries into a map of folderName to list of playlistIds
     val folderMap = remember(folderEntries) {
@@ -187,13 +193,20 @@ fun PlaylistsSubScreen(
             Spacer(Modifier.width(4.dp))
             IconButton(
                 onClick = {
-                    viewMode = if (viewMode == LibraryViewMode.GRID) LibraryViewMode.LIST else LibraryViewMode.GRID
+                    val next = if (viewType == LibraryViewType.GRID) {
+                        LibraryViewType.LIST
+                    } else {
+                        LibraryViewType.GRID
+                    }
+                    AppSettings.setPlaylistsViewType(next)
                 },
                 modifier = Modifier.size(40.dp),
             ) {
                 Icon(
-                    imageVector = if (viewMode == LibraryViewMode.GRID) Icons.AutoMirrored.Rounded.ViewList else Icons.Rounded.GridView,
-                    contentDescription = stringResource(R.string.view_mode),
+                    imageVector = if (viewType == LibraryViewType.GRID) Icons.AutoMirrored.Rounded.ViewList else Icons.Rounded.GridView,
+                    contentDescription = stringResource(
+                        if (viewType == LibraryViewType.GRID) R.string.switch_to_list_view else R.string.switch_to_grid_view,
+                    ),
                     tint = Color.White,
                     modifier = Modifier.size(22.dp),
                 )
@@ -224,9 +237,10 @@ fun PlaylistsSubScreen(
 
         // Content Area: Grid View vs List View
         val playlistKeys = remember(displayedPlaylists) { shelfCardKeys(displayedPlaylists) }
-        if (viewMode == LibraryViewMode.GRID) {
+        if (viewType == LibraryViewType.GRID) {
             LazyVerticalGrid(
                 columns = GridCells.Fixed(2),
+                state = gridState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -234,7 +248,7 @@ fun PlaylistsSubScreen(
             ) {
                 // Play and Shuffle Pills
                 if (displayedPlaylists.isNotEmpty()) {
-                    item(span = { GridItemSpan(2) }) {
+                    item(key = "pills_grid", span = { GridItemSpan(2) }) {
                         PillActionRow(
                             onPlay = { displayedPlaylists.firstOrNull()?.let(onPlaylistClick) },
                             onShuffle = { displayedPlaylists.firstOrNull()?.let(onPlaylistClick) },
@@ -244,7 +258,7 @@ fun PlaylistsSubScreen(
 
                 // Favorite Music Card (top item when at root)
                 if (activeFolderId == null && searchQuery.isBlank()) {
-                    item {
+                    item(key = "favorite_music_grid") {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -297,7 +311,7 @@ fun PlaylistsSubScreen(
                 // Playlist Folders in Grid
                 if (activeFolderId == null && searchQuery.isBlank()) {
                     folderMap.keys.forEach { folderName ->
-                        item {
+                        item(key = "folder_${folderName}_grid") {
                             val count = folderMap[folderName]?.size ?: 0
                             Column(
                                 modifier = Modifier
@@ -471,13 +485,14 @@ fun PlaylistsSubScreen(
                     }
                 }
 
-                item(span = { GridItemSpan(2) }) {
+                item(key = "bottom_spacer_grid", span = { GridItemSpan(2) }) {
                     Spacer(Modifier.height(maxOf(bottomPadding, 100.dp)))
                 }
             }
         } else {
             // List View
             LazyColumn(
+                state = listState,
                 modifier = Modifier.fillMaxSize(),
             ) {
                 // Play and Shuffle Pills
@@ -747,7 +762,7 @@ fun PlaylistsSubScreen(
                     }
                 }
 
-                item {
+                item(key = "bottom_spacer_list") {
                     Spacer(Modifier.height(maxOf(bottomPadding, 100.dp)))
                 }
             }

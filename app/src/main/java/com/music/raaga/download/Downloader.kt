@@ -11,6 +11,10 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
+import java.io.EOFException
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 import java.io.OutputStream
 import kotlin.coroutines.coroutineContext
 import android.os.SystemClock
@@ -75,6 +79,53 @@ object Downloader {
      *   full size. Never called with a total of zero.
      * @return how many bytes were written.
      */
+    internal class DownloadHttpException(val code: Int, message: String) : IOException(message)
+
+    /** Resumable wrapper over [fetch]: appends into [partFile] from the last committed offset. */
+    internal suspend fun fetchToFile(
+        videoId: String,
+        stream: StreamResolver.Stream,
+        maxKbps: Int,
+        requireM4a: Boolean,
+        partFile: File,
+        metaFile: File,
+        onProgress: (written: Long, total: Long) -> Unit,
+    ): Long = withContext(Dispatchers.IO) {
+        val total = contentLength(stream.url) ?: error("Track unavailable: no length to fetch")
+        val key = "yt:$videoId:$maxKbps:$requireM4a"
+        val existingMeta = DownloadStore.readPartMeta(metaFile)
+        val canResume = existingMeta != null &&
+            existingMeta.key == key &&
+            existingMeta.totalBytes == total &&
+            partFile.isFile
+        val existingLen = if (canResume) partFile.length() else 0L
+        if (canResume && existingLen == total) {
+            onProgress(total, total)
+            return@withContext total
+        }
+        val startOffset = if (canResume && existingLen in 1 until total) {
+            existingLen
+        } else {
+            partFile.parentFile?.mkdirs()
+            partFile.delete()
+            DownloadStore.writePartMeta(metaFile, key, total)
+            0L
+        }
+        FileOutputStream(partFile, startOffset > 0L).use { sink ->
+            if (startOffset > 0L) onProgress(startOffset, total)
+            fetchFromOffset(
+                videoId = videoId,
+                stream = stream,
+                maxKbps = maxKbps,
+                requireM4a = requireM4a,
+                initialTotal = total,
+                initialPosition = startOffset,
+                sink = sink,
+                onProgress = onProgress,
+            )
+        }
+    }
+
     suspend fun fetch(
         videoId: String,
         stream: StreamResolver.Stream,
@@ -83,10 +134,32 @@ object Downloader {
         sink: OutputStream,
         onProgress: (written: Long, total: Long) -> Unit,
     ): Long = withContext(Dispatchers.IO) {
-        var url = stream.url
-        val total = contentLength(url) ?: error("Track unavailable: no length to fetch")
+        val total = contentLength(stream.url) ?: error("Track unavailable: no length to fetch")
+        fetchFromOffset(
+            videoId = videoId,
+            stream = stream,
+            maxKbps = maxKbps,
+            requireM4a = requireM4a,
+            initialTotal = total,
+            initialPosition = 0L,
+            sink = sink,
+            onProgress = onProgress,
+        )
+    }
 
-        var position = 0L
+    private suspend fun fetchFromOffset(
+        videoId: String,
+        stream: StreamResolver.Stream,
+        maxKbps: Int,
+        requireM4a: Boolean,
+        initialTotal: Long,
+        initialPosition: Long,
+        sink: OutputStream,
+        onProgress: (written: Long, total: Long) -> Unit,
+    ): Long = withContext(Dispatchers.IO) {
+        var url = stream.url
+        val total = initialTotal
+        var position = initialPosition
         var reresolved = false
         val buffer = ByteArray(BUFFER_BYTES)
         // Throttle tracking: wall-clock timestamp and fraction of the last emission.
@@ -113,7 +186,12 @@ object Downloader {
             if (response.code in REFUSAL_CODES) {
                 response.close()
                 StreamResolver.onPlaybackRefused(url, response.code)
-                if (reresolved) error("Download refused after ${position}B (HTTP ${response.code})")
+                if (reresolved) {
+                    throw DownloadHttpException(
+                        response.code,
+                        "Download refused after ${position}B (HTTP ${response.code})",
+                    )
+                }
                 reresolved = true
                 Log.w(TAG, "re-resolving $videoId after HTTP ${response.code} at $position")
                 url = StreamResolver.resolveForDownload(videoId, maxKbps, requireM4a).url
@@ -127,8 +205,10 @@ object Downloader {
             }
 
             response.use {
-                if (it.code !in 200..299) error("Download failed (HTTP ${it.code})")
-                val body = it.body ?: error("Download failed: empty response")
+                if (it.code !in 200..299) {
+                    throw DownloadHttpException(it.code, "Download failed (HTTP ${it.code})")
+                }
+                val body = it.body ?: throw EOFException("Download failed: empty response")
                 val source = body.byteStream()
                 var readForChunk = 0L
                 while (readForChunk < length) {
@@ -153,10 +233,11 @@ object Downloader {
                         lastProgressFraction = fraction
                     }
                 }
+                sink.flush()
                 // A range that stops short is not fatal on its own — the next
                 // pass simply asks for what is left — but one that yields
                 // nothing at all would loop here forever.
-                if (readForChunk == 0L) error("Download stalled at ${position}B")
+                if (readForChunk == 0L) throw EOFException("Download stalled at ${position}B")
             }
         }
 
@@ -192,6 +273,97 @@ object Downloader {
      *   indeterminate rather than dividing by zero.
      * @return how many bytes were written.
      */
+    /** Resumable wrapper over [fetchDirect]: uses HTTP `Range` when server honours `206`. */
+    internal suspend fun fetchDirectToFile(
+        url: String,
+        headers: Map<String, String>,
+        partFile: File,
+        metaFile: File,
+        resumeKey: String,
+        onProgress: (written: Long, total: Long) -> Unit,
+    ): Long = withContext(Dispatchers.IO) {
+        val existingMeta = DownloadStore.readPartMeta(metaFile)
+        val hasReusablePart = existingMeta != null && existingMeta.key == resumeKey && partFile.isFile
+        val resumeOffset = if (hasReusablePart) partFile.length().coerceAtLeast(0L) else 0L
+        if (hasReusablePart && existingMeta != null && existingMeta.totalBytes > 0L && resumeOffset == existingMeta.totalBytes) {
+            onProgress(resumeOffset, resumeOffset)
+            return@withContext resumeOffset
+        }
+        val request = Request.Builder().url(url)
+            .apply {
+                headers.forEach { (name, value) -> header(name, value) }
+                if (resumeOffset > 0L) header("Range", "bytes=$resumeOffset-")
+            }
+            .build()
+
+        Http.client.newCall(request).execute().use { response ->
+            if (response.code == 416) {
+                val rangeTotal = parseContentRangeTotal(response.header("Content-Range"))
+                if (rangeTotal != null && rangeTotal == resumeOffset && resumeOffset > 0L) {
+                    onProgress(resumeOffset, rangeTotal)
+                    return@withContext resumeOffset
+                }
+                partFile.delete()
+                metaFile.delete()
+                return@withContext fetchDirectToFile(url, headers, partFile, metaFile, resumeKey, onProgress)
+            }
+            if (response.code !in 200..299) {
+                throw DownloadHttpException(response.code, "Download failed (HTTP ${response.code})")
+            }
+            val body = response.body ?: throw EOFException("Download failed: empty response")
+            val isPartial = resumeOffset > 0L && response.code == 206
+            val contentRangeHeader = response.header("Content-Range")
+            val rangeStart = parseContentRangeStart(contentRangeHeader)
+            val append = isPartial && rangeStart == resumeOffset
+            val total = if (append) {
+                parseContentRangeTotal(contentRangeHeader)
+                    ?: response.header("Content-Length")?.toLongOrNull()?.takeIf { it > 0 }?.let { resumeOffset + it }
+                    ?: existingMeta?.totalBytes?.takeIf { it > 0 }
+            } else {
+                partFile.parentFile?.mkdirs()
+                response.header("Content-Length")?.toLongOrNull()?.takeIf { it > 0 }
+            }
+            DownloadStore.writePartMeta(metaFile, resumeKey, total ?: -1L)
+            FileOutputStream(partFile, append).use { sink ->
+                var written = if (append) resumeOffset else 0L
+                if (append && total != null) onProgress(written, total)
+                val source = body.byteStream()
+                val buffer = ByteArray(BUFFER_BYTES)
+                var lastProgressMs = 0L
+                var lastProgressFraction = 0f
+
+                while (true) {
+                    coroutineContext.ensureActive()
+                    val read = source.read(buffer)
+                    if (read == -1) break
+                    sink.write(buffer, 0, read)
+                    written += read
+                    if (total != null) {
+                        val now = SystemClock.elapsedRealtime()
+                        val fraction = written.toFloat() / total
+                        if (now - lastProgressMs >= PROGRESS_THROTTLE_MS ||
+                            fraction - lastProgressFraction >= PROGRESS_THROTTLE_FRACTION ||
+                            written >= total
+                        ) {
+                            onProgress(written, total)
+                            lastProgressMs = now
+                            lastProgressFraction = fraction
+                        }
+                    }
+                }
+                sink.flush()
+
+                if (total != null && written < total) {
+                    throw EOFException("Download stopped at ${written}B of $total — try again")
+                }
+                if (written == 0L) throw EOFException("Download failed: nothing was sent")
+                DownloadStore.writePartMeta(metaFile, resumeKey, written)
+                Log.d(TAG, "fetched ${written}B directly${if (append) " (resumed from ${resumeOffset}B)" else ""}")
+                written
+            }
+        }
+    }
+
     suspend fun fetchDirect(
         url: String,
         headers: Map<String, String>,
@@ -203,8 +375,10 @@ object Downloader {
             .build()
 
         Http.client.newCall(request).execute().use { response ->
-            if (response.code !in 200..299) error("Download failed (HTTP ${response.code})")
-            val body = response.body ?: error("Download failed: empty response")
+            if (response.code !in 200..299) {
+                throw DownloadHttpException(response.code, "Download failed (HTTP ${response.code})")
+            }
+            val body = response.body ?: throw EOFException("Download failed: empty response")
             val total = response.header("Content-Length")?.toLongOrNull()?.takeIf { it > 0 }
             val source = body.byteStream()
             val buffer = ByteArray(BUFFER_BYTES)
@@ -238,12 +412,22 @@ object Downloader {
             // committing would publish a file that looks whole and stops
             // halfway through the song.
             if (total != null && written < total) {
-                error("Download stopped at ${written}B of $total — try again")
+                throw EOFException("Download stopped at ${written}B of $total — try again")
             }
-            if (written == 0L) error("Download failed: nothing was sent")
+            if (written == 0L) throw EOFException("Download failed: nothing was sent")
             Log.d(TAG, "fetched ${written}B directly")
             written
         }
+    }
+
+    private fun parseContentRangeStart(header: String?): Long? {
+        if (header.isNullOrBlank()) return null
+        return Regex("""bytes\s+(\d+)-""").find(header)?.groupValues?.get(1)?.toLongOrNull()
+    }
+
+    private fun parseContentRangeTotal(header: String?): Long? {
+        if (header.isNullOrBlank()) return null
+        return header.substringAfter('/', "").trim().toLongOrNull()?.takeIf { it > 0L }
     }
 
     /**
@@ -268,20 +452,12 @@ object Downloader {
                 if (response.code !in 200..299) return@use false
                 val type = response.header("Content-Type").orEmpty().lowercase()
                 if ("mpegurl" in type || "vnd.apple.mpegurl" in type) return@use false
-                val head = response.body?.byteStream()?.readNBytes(32) ?: return@use false
-                if (head.startsWith("#EXTM3U".toByteArray())) return@use false
-                when (format.codec?.lowercase()) {
-                    "flac", "x-flac" -> head.startsWith("fLaC".toByteArray())
-                    "m4a", "mp4", "alac" -> head.size >= 8 &&
-                        head.copyOfRange(4, 8).contentEquals("ftyp".toByteArray())
-                    else -> head.isNotEmpty()
-                }
+                val head = response.body?.byteStream()?.let { DownloadStore.readAtMost(it, 32) }
+                    ?: return@use false
+                DownloadStore.hasValidAudioHeader(head, format.codec)
             }
         }.onFailure { Log.w(TAG, "could not probe source file: ${it.message}") }.getOrDefault(false)
     }
-
-    private fun ByteArray.startsWith(prefix: ByteArray): Boolean =
-        size >= prefix.size && prefix.indices.all { this[it] == prefix[it] }
 
     private fun open(url: String, position: Long, length: Long) = Http.client
         .newCall(

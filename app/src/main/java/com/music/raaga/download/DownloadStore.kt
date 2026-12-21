@@ -16,6 +16,7 @@ import androidx.annotation.RequiresApi
 import com.music.raaga.data.model.Song
 import com.music.raaga.data.model.durationMillis
 import java.io.File
+import java.io.InputStream
 import java.io.OutputStream
 import java.util.Locale
 
@@ -341,6 +342,138 @@ object DownloadStore {
         if (uri.scheme == "file") return uri.path?.let { File(it).exists() } == true
         context.contentResolver.openFileDescriptor(uri, "r")?.use { true } == true
     }.getOrDefault(false)
+
+    private const val MIN_AUDIO_BYTES = 8L
+
+    /**
+     * Checks file size, magic bytes / container header, and (for HLS/DASH) referenced segment completeness.
+     */
+    fun isIntact(context: Context, uri: Uri, extensionHint: String? = null): Boolean = runCatching {
+        if (uri.scheme == "file") {
+            val file = uri.path?.let(::File) ?: return@runCatching false
+            return@runCatching verifyFileIntegrity(file, extensionHint)
+        }
+        val statSize = context.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize }
+        if (statSize != null && statSize == 0L) return@runCatching false
+        val head = context.contentResolver.openInputStream(uri)?.use { readAtMost(it, 32) }
+            ?: return@runCatching false
+        hasValidAudioHeader(head, extensionHint)
+    }.getOrDefault(false)
+
+    internal fun verifyFileIntegrity(file: File, extensionHint: String? = null): Boolean {
+        if (!file.isFile || file.length() <= 0L) return false
+        val ext = (extensionHint ?: file.extension).trim().lowercase(Locale.ROOT).takeIf { it.isNotEmpty() }
+        if (ext == "m3u8") return verifyHlsPackage(file)
+        if (file.length() < MIN_AUDIO_BYTES) return false
+        val head = runCatching { file.inputStream().use { readAtMost(it, 32) } }.getOrNull() ?: return false
+        return hasValidAudioHeader(head, ext)
+    }
+
+    internal fun verifyHlsPackage(manifestFile: File): Boolean = runCatching {
+        if (!manifestFile.isFile || manifestFile.length() <= 0L) return@runCatching false
+        val parent = manifestFile.parentFile ?: return@runCatching false
+        val text = manifestFile.readText()
+        if (!text.startsWith("#EXTM3U")) return@runCatching false
+        val refs = mutableListOf<String>()
+        Regex("""#EXT-X-MAP:.*URI=\"([^\"]+)\"""").findAll(text).forEach { match ->
+            match.groupValues[1].trim().takeIf { it.isNotEmpty() }?.let(refs::add)
+        }
+        text.lineSequence().map(String::trim).filter { it.isNotEmpty() && !it.startsWith('#') }
+            .forEach(refs::add)
+        if (refs.isEmpty()) return@runCatching false
+        val parentCanonical = parent.canonicalFile
+        refs.distinct().all { rel ->
+            val seg = File(parent, rel).canonicalFile
+            seg.path.startsWith(parentCanonical.path + File.separator) &&
+                seg.isFile &&
+                seg.length() > 0L
+        }
+    }.getOrDefault(false)
+
+    internal fun hasValidAudioHeader(head: ByteArray, extensionHint: String? = null): Boolean {
+        val ext = extensionHint?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
+        if (ext == "m3u8") return head.startsWithAscii("#EXTM3U")
+        if (head.size < MIN_AUDIO_BYTES) return false
+        if (head.all { it == 0.toByte() }) return false
+        val textPrefix = head.decodeToString(0, minOf(head.size, 32)).trimStart().lowercase(Locale.ROOT)
+        if (textPrefix.startsWith("<!doc") ||
+            textPrefix.startsWith("<html") ||
+            textPrefix.startsWith("<?xml") ||
+            textPrefix.startsWith("<mpd") ||
+            textPrefix.startsWith("<error") ||
+            textPrefix.startsWith("{\"error")
+        ) {
+            return false
+        }
+        val isFlac = head.startsWithAscii("fLaC")
+        val isMp4 = head.size >= 8 && head.sliceBytesEqual(4, "ftyp")
+        val isEbml = head[0] == 0x1A.toByte() && head[1] == 0x45.toByte() &&
+            head[2] == 0xDF.toByte() && head[3] == 0xA3.toByte()
+        val isOgg = head.startsWithAscii("OggS")
+        val isId3 = head.startsWithAscii("ID3")
+        val isMpegSync = head[0] == 0xFF.toByte() && (head[1].toInt() and 0xE0) == 0xE0
+        val isRiffWave = head.startsWithAscii("RIFF") && (head.size < 12 || head.sliceBytesEqual(8, "WAVE"))
+        val isM3u8 = head.startsWithAscii("#EXTM3U")
+        return when (ext) {
+            "flac", "x-flac" -> isFlac || isId3
+            "m4a", "mp4", "alac", "m4b", "aac" -> isMp4 || isId3 || isMpegSync
+            "webm", "mkv", "weba" -> isEbml
+            "ogg", "oga", "opus" -> isOgg || isEbml
+            "mp3" -> isId3 || isMpegSync
+            "wav", "wave", "x-wav" -> isRiffWave
+            else -> isFlac || isMp4 || isEbml || isOgg || isId3 || isMpegSync || isRiffWave || isM3u8
+        }
+    }
+
+    internal fun readAtMost(input: InputStream, maxBytes: Int): ByteArray {
+        val buf = ByteArray(maxBytes)
+        var offset = 0
+        while (offset < maxBytes) {
+            val read = input.read(buf, offset, maxBytes - offset)
+            if (read <= 0) break
+            offset += read
+        }
+        return if (offset == maxBytes) buf else buf.copyOf(offset)
+    }
+
+    private fun ByteArray.startsWithAscii(ascii: String): Boolean = sliceBytesEqual(0, ascii)
+
+    private fun ByteArray.sliceBytesEqual(offset: Int, ascii: String): Boolean {
+        if (offset < 0 || size < offset + ascii.length) return false
+        for (i in ascii.indices) {
+            if (this[offset + i] != ascii[i].code.toByte()) return false
+        }
+        return true
+    }
+
+    internal data class PartMeta(val key: String, val totalBytes: Long)
+
+    internal fun partRoot(context: Context): File =
+        File(context.filesDir, "download_parts").apply { if (!exists()) mkdirs() }
+
+    internal fun partFileFor(context: Context, videoId: String): File =
+        File(partRoot(context), "${offlinePackageDirName(videoId)}.part")
+
+    internal fun partMetaFor(context: Context, videoId: String): File =
+        File(partRoot(context), "${offlinePackageDirName(videoId)}.meta")
+
+    internal fun readPartMeta(metaFile: File): PartMeta? = runCatching {
+        if (!metaFile.isFile) return@runCatching null
+        val lines = metaFile.readLines()
+        val key = lines.getOrNull(0)?.takeIf { it.isNotBlank() } ?: return@runCatching null
+        val total = lines.getOrNull(1)?.toLongOrNull() ?: -1L
+        PartMeta(key, total)
+    }.getOrNull()
+
+    internal fun writePartMeta(metaFile: File, key: String, totalBytes: Long) {
+        metaFile.parentFile?.mkdirs()
+        metaFile.writeText("$key\n$totalBytes")
+    }
+
+    internal fun deletePart(context: Context, videoId: String) {
+        partFileFor(context, videoId).delete()
+        partMetaFor(context, videoId).delete()
+    }
 
     fun delete(context: Context, uri: Uri): Boolean = runCatching {
         when {

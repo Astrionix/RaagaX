@@ -537,6 +537,10 @@ object LanConnect {
 
     private suspend fun answerLyrics(from: String, request: LyricsRequest) {
         if (!isPortableTrackId(request.id)) return
+        if (com.music.raaga.data.NetworkMonitor.isCurrentlyOffline()) {
+            sessions[from]?.send(LyricsAnswer(request.id, found = false))
+            return
+        }
         val result = runCatching {
             LyricsRepository.lyrics(
                 videoId = request.id,

@@ -9,12 +9,15 @@ import android.net.Uri
 import com.music.raaga.data.DebugLog as Log
 import androidx.core.content.ContextCompat
 import androidx.work.BackoffPolicy
+import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.OutOfQuotaPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import com.music.raaga.data.NetworkMonitor
 import com.music.raaga.data.innertube.StreamResolver
 import com.music.raaga.data.model.Song
 import com.music.raaga.data.settings.AppSettings
@@ -44,6 +47,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
+import java.io.IOException
 import java.io.OutputStream
 import java.io.File
 import java.util.Locale
@@ -163,7 +167,10 @@ object Downloads {
     private val running = LinkedHashMap<String, Job?>()
 
     private val pendingJobs = LinkedHashMap<String, PendingDownload>()
+    private val retryCounts = HashMap<String, Int>()
     private val initLock = Any()
+
+    private const val MAX_INLINE_RETRIES = 2
 
     /**
      * Where the decision to accept a download is made.
@@ -182,8 +189,12 @@ object Downloads {
         get() = enqueueScope.coroutineContext[ContinuationInterceptor] as CoroutineDispatcher
 
     fun init(context: Context) {
-        if (restoreState(context)) {
-            scheduleRecovery(context.applicationContext)
+        val app = context.applicationContext
+        if (restoreState(app)) {
+            scheduleRecovery(app)
+        }
+        enqueueScope.launch {
+            verifyIntegrity(app)
         }
     }
 
@@ -266,9 +277,26 @@ object Downloads {
         }
     }
 
-    private fun scheduleRecovery(context: Context) {
+    private fun scheduleRecovery(context: Context, requireNetwork: Boolean = false) {
         runCatching {
             val work = WorkManager.getInstance(context)
+            val requestBuilder = OneTimeWorkRequestBuilder<DownloadRecoveryWorker>()
+                // Recovery starts a foreground service. Expedited work is
+                // allowed to do that on Android 12+; ordinary background
+                // work is not. If the expedited quota is exhausted, the
+                // OS falls back rather than dropping the job.
+                .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                .setBackoffCriteria(BackoffPolicy.LINEAR, 10, TimeUnit.SECONDS)
+            if (requireNetwork) {
+                val netType = if (AppSettings.wifiOnlyDownloads.value) {
+                    NetworkType.UNMETERED
+                } else {
+                    NetworkType.CONNECTED
+                }
+                requestBuilder.setConstraints(
+                    Constraints.Builder().setRequiredNetworkType(netType).build(),
+                )
+            }
             work.enqueueUniqueWork(
                 RECOVERY_WORK,
                 // REPLACE resets a stale backoff left by a previous process.
@@ -276,14 +304,7 @@ object Downloads {
                 // the work delayed after the app is visible and able to start
                 // the download service again.
                 ExistingWorkPolicy.REPLACE,
-                OneTimeWorkRequestBuilder<DownloadRecoveryWorker>()
-                    // Recovery starts a foreground service. Expedited work is
-                    // allowed to do that on Android 12+; ordinary background
-                    // work is not. If the expedited quota is exhausted, the
-                    // OS falls back rather than dropping the job.
-                    .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
-                    .setBackoffCriteria(BackoffPolicy.LINEAR, 10, TimeUnit.SECONDS)
-                    .build(),
+                requestBuilder.build(),
             )
             work.enqueueUniquePeriodicWork(
                 RECOVERY_PERIODIC_WORK,
@@ -291,6 +312,44 @@ object Downloads {
                 PeriodicWorkRequestBuilder<DownloadRecoveryWorker>(15, TimeUnit.MINUTES).build(),
             )
         }.onFailure { Log.w(TAG, "could not schedule download recovery: ${it.message}") }
+    }
+
+    /** Moves persisted interrupted jobs back into [pending] before service drain. */
+    internal fun prepareRecoveryDrain(context: Context) {
+        val app = context.applicationContext
+        restoreIfNeeded(app)
+        if (!AppSettings.downloadsAllowedNow) return
+        val reQueued = synchronized(lock) {
+            if (pendingJobs.isEmpty()) return@synchronized emptyList()
+            retryCounts.clear()
+            val added = mutableListOf<PendingDownload>()
+            pendingJobs.values.forEach { job ->
+                if (job.videoId !in pending && job.videoId !in running) {
+                    pending[job.videoId] = job.toSong()
+                    added += job
+                }
+            }
+            added
+        }
+        reQueued.forEach { job ->
+            _active.update { it + (job.videoId to DownloadState.Queued) }
+            DownloadSession.queued(job.toSong(), job.from)
+        }
+    }
+
+    /** Re-arms pending/interrupted download recovery when connectivity returns. */
+    internal fun onConnectivityRestored(context: Context) {
+        val app = context.applicationContext
+        prepareRecoveryDrain(app)
+        if (hasPersistedJobs() && AppSettings.downloadsAllowedNow) {
+            serviceStartRequestedAtMs = SystemClock.elapsedRealtime()
+            scheduleRecovery(app, requireNetwork = false)
+            runCatching {
+                ContextCompat.startForegroundService(app, Intent(app, DownloadService::class.java))
+            }.onFailure {
+                serviceStartRequestedAtMs = 0L
+            }
+        }
     }
 
     // ---- Asking -------------------------------------------------------------
@@ -327,7 +386,7 @@ object Downloads {
         val id = song.videoId
         // A track already on disk is never re-queued: re-tapping Download is a
         // no-op, not a second file with a second format or a second row.
-        if (alreadyDownloaded(_saved.value, id) { DownloadStore.exists(app, it.toUri()) }) return
+        if (alreadyDownloaded(_saved.value, id) { DownloadStore.isIntact(app, it.toUri()) }) return
         if (!bypassWifiOnly && !AppSettings.downloadsAllowedNow) {
             // Distinct from the duplicate-tap no-op below: nothing is in flight
             // here to leave alone, and a refusal nobody is told about reads as a
@@ -390,6 +449,7 @@ object Downloads {
             running.remove(videoId)
         }
         job?.cancel()
+        appContext?.let { DownloadStore.deletePart(it, videoId) }
         clear(videoId)
         // A download the user called off is not something they need reminding to
         // check on, so it leaves the manager rather than sitting in it as a
@@ -408,14 +468,14 @@ object Downloads {
     suspend fun savedUri(context: Context, videoId: String): Uri? = withContext(Dispatchers.IO) {
         val recorded = _saved.value[videoId] ?: return@withContext null
         val uri = recorded.toUri()
-        if (DownloadStore.exists(context, uri)) return@withContext uri
-        Log.d(TAG, "$videoId was downloaded but the file is gone; forgetting it")
-        forget(videoId)
+        if (DownloadStore.isIntact(context, uri)) return@withContext uri
+        Log.d(TAG, "$videoId was missing or corrupt ($uri); forgetting it")
+        forgetCorrupt(context, videoId, uri)
         null
     }
 
     /**
-     * True when [uriString] names a `file://` path that is not there.
+     * True when [uriString] names a `file://` path that is not there or is 0 bytes.
      *
      * Deliberately answers only for `file://`, and deliberately cheaply: this is
      * called from [Song.toMediaItem], which runs on the main thread once per
@@ -431,8 +491,11 @@ object Downloads {
      */
     fun isMissingLocalFile(uriString: String): Boolean {
         if (!uriString.startsWith("file://")) return false
-        val path = runCatching { uriString.toUri().path }.getOrNull() ?: return false
-        return !File(path).exists()
+        val path = runCatching { uriString.toUri()?.path }.getOrNull()
+            ?: runCatching { java.net.URI(uriString).path }.getOrNull()
+            ?: uriString.removePrefix("file://").substringBefore('?')
+        val file = File(path)
+        return !file.isFile || file.length() <= 0L
     }
 
     /**
@@ -492,6 +555,36 @@ object Downloads {
         if (videoId !in _saved.value) return
         Log.d(TAG, "$videoId could not be opened; forgetting the download")
         forget(videoId)
+    }
+
+    /** Clears a corrupt/truncated download record and removes its private stub/part files. */
+    internal fun forgetCorrupt(context: Context, videoId: String, uri: Uri? = null) {
+        val targetUri = uri ?: _saved.value[videoId]?.let(Uri::parse)
+        if (targetUri != null && targetUri.scheme == "file") {
+            val path = targetUri.path
+            if (path != null && File(path).absolutePath.startsWith(context.filesDir.absolutePath)) {
+                DownloadStore.delete(context, targetUri)
+            }
+        }
+        DownloadStore.deletePart(context, videoId)
+        forget(videoId)
+    }
+
+    /** Verifies every saved download entry on disk and prunes missing or corrupt files. */
+    internal fun verifyIntegrity(context: Context) {
+        val snapshot = _saved.value.toMap()
+        if (snapshot.isEmpty()) return
+        val broken = mutableListOf<Pair<String, Uri?>>()
+        for ((videoId, uriStr) in snapshot) {
+            val uri = runCatching { uriStr.toUri() }.getOrNull()
+            if (uri == null || !DownloadStore.isIntact(context, uri)) {
+                broken += videoId to uri
+            }
+        }
+        if (broken.isNotEmpty()) {
+            Log.w(TAG, "Integrity verification cleared ${broken.size} missing/corrupt download(s)")
+            broken.forEach { (videoId, uri) -> forgetCorrupt(context, videoId, uri) }
+        }
     }
 
     // ---- Releases -----------------------------------------------------------
@@ -1092,11 +1185,18 @@ object Downloads {
             DownloadSession.retitle(id, plan.track)
             transfer(context, song, plan)
         } catch (e: CancellationException) {
-            clear(id)
+            _active.update { active ->
+                if (id in pendingJobs) active + (id to DownloadState.Queued) else active - id
+            }
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "download failed for $id: ${e.message}", e)
-            fail(id, e.friendly())
+            if (isRetryableDownloadFailure(e)) {
+                suspendForRetry(context, song, e)
+            } else {
+                Log.w(TAG, "download failed for $id: ${e.message}", e)
+                DownloadStore.deletePart(context.applicationContext, id)
+                fail(id, e.friendly())
+            }
         }
     }
 
@@ -1268,6 +1368,10 @@ object Downloads {
                             artwork = artwork?.await(),
                         )
                     }
+                    if (!DownloadStore.isIntact(context, savedUri, "m3u8")) {
+                        DownloadStore.delete(context, savedUri)
+                        error("Downloaded offline package was incomplete")
+                    }
                     remember(song, track, savedUri, route.downloadFormat)
                     DownloadSession.done(id)
                     clear(id)
@@ -1275,35 +1379,46 @@ object Downloads {
                     return@coroutineScope
                 }
 
+                // Stage into a durable per-track .part file so network drops
+                // or restarts resume from the last flushed offset before committing.
+                val stagePart = DownloadStore.partFileFor(context, id)
+                val stageMeta = DownloadStore.partMetaFor(context, id)
+                var checkedAt = 0L
+                route.write(stagePart, stageMeta) { written, total ->
+                    val fraction = written.toFloat() / total
+                    _active.update { it + (id to DownloadState.Running(fraction)) }
+                    DownloadSession.running(id, fraction)
+                    if (written - checkedAt >= SPACE_RECHECK_BYTES) {
+                        checkedAt = written
+                        DownloadStore.requireTransferSpace(
+                            context,
+                            (total - written).takeIf { it > 0 },
+                        )
+                    }
+                }
+                if (!DownloadStore.verifyFileIntegrity(stagePart, route.extension)) {
+                    DownloadStore.deletePart(context, id)
+                    error("Downloaded audio file is incomplete or corrupt (${route.extension})")
+                }
+
                 // Reservation and allocation happen together, so two workers
                 // finishing the same artist/title cannot choose one name.
                 val destination = DownloadStore.reserveAndBegin(context, name, route.mimeType, track)
                 pending = destination
                 destination.openStream().use { sink ->
-                    var checkedAt = 0L
-                    route.write(sink) { written, total ->
-                        val fraction = written.toFloat() / total
-                        _active.update { it + (id to DownloadState.Running(fraction)) }
-                        DownloadSession.running(id, fraction)
-                        // The length is known here, so the remainder is exact
-                        // rather than estimated: this is the one place a doomed
-                        // transfer can be stopped with a real number to report.
-                        if (written - checkedAt >= SPACE_RECHECK_BYTES) {
-                            checkedAt = written
-                            DownloadStore.requireTransferSpace(
-                                context,
-                                (total - written).takeIf { it > 0 },
-                            )
-                        }
-                    }
+                    stagePart.inputStream().use { input -> input.copyTo(sink) }
                 }
                 val words = lyrics?.await()
                 val cover = artwork?.await()
                 // Publish only after metadata is part of the file. This keeps
                 // concurrent album workers from exposing untagged tracks.
                 MediaTagger.embed(context, destination.tagUri, track, route.extension, words, cover)
+                if (!DownloadStore.isIntact(context, destination.tagUri, route.extension)) {
+                    error("Saved audio file failed integrity verification (${route.extension})")
+                }
                 val artworkUri = MediaTagger.persistArtwork(context, track.thumbnailUrl, cover)
                 val savedUri = destination.commit(track)
+                DownloadStore.deletePart(context, id)
 
                 // Spotiflac-style sidecar export: .lrc synced lyrics and .jpg cover art
                 val stem = name.substringBeforeLast('.')
@@ -1367,7 +1482,7 @@ object Downloads {
         val downloadFormat: String? = null,
         val taggable: Boolean = true,
         val offlineHls: Manifest? = null,
-        val write: suspend (OutputStream, (written: Long, total: Long) -> Unit) -> Unit,
+        val write: suspend (partFile: File, metaFile: File, (written: Long, total: Long) -> Unit) -> Unit,
     )
 
     /**
@@ -1418,8 +1533,15 @@ object Downloads {
                 downloadFormat = if (packaged) offlinePackageBadge(dash) else stream.format.downloadBadge(),
                 taggable = true,
                 offlineHls = Manifest(stream.url, stream.headers, dash = dash).takeIf { packaged },
-                write = { sink, onProgress ->
-                    Downloader.fetchDirect(stream.url, stream.headers, sink, onProgress)
+                write = { partFile, metaFile, onProgress ->
+                    Downloader.fetchDirectToFile(
+                        url = stream.url,
+                        headers = stream.headers,
+                        partFile = partFile,
+                        metaFile = metaFile,
+                        resumeKey = "src:${storable.extension}:${track.videoId}",
+                        onProgress = onProgress,
+                    )
                 },
             )
         }
@@ -1433,8 +1555,8 @@ object Downloads {
             mimeType = stream.downloadMimeType,
             describe = "${stream.kbps}kbps ${stream.mimeType}",
             downloadFormat = youtubeDownloadBadge(stream.downloadExtension, stream.kbps),
-            write = { sink, onProgress ->
-                Downloader.fetch(track.videoId, stream, quality.maxKbps, requireM4a, sink, onProgress)
+            write = { partFile, metaFile, onProgress ->
+                Downloader.fetchToFile(track.videoId, stream, quality.maxKbps, requireM4a, partFile, metaFile, onProgress)
             },
         )
     }
@@ -1512,6 +1634,7 @@ object Downloads {
     private fun clear(videoId: String) {
         synchronized(lock) {
             pendingJobs.remove(videoId)
+            retryCounts.remove(videoId)
             persistPendingLocked()
         }
         _active.update { it - videoId }
@@ -1520,10 +1643,56 @@ object Downloads {
     private fun fail(videoId: String, reason: String) {
         synchronized(lock) {
             pendingJobs.remove(videoId)
+            retryCounts.remove(videoId)
             persistPendingLocked()
         }
         _active.update { it + (videoId to DownloadState.Failed(reason)) }
         DownloadSession.failed(videoId, reason)
+    }
+
+    private fun suspendForRetry(context: Context, song: Song, error: Exception) {
+        val id = song.videoId
+        val app = context.applicationContext
+        val decision = synchronized(lock) {
+            if (id !in pendingJobs) return@synchronized -1
+            val attempts = (retryCounts[id] ?: 0) + 1
+            retryCounts[id] = attempts
+            if (!NetworkMonitor.isCurrentlyOffline() && AppSettings.downloadsAllowedNow && attempts <= MAX_INLINE_RETRIES) {
+                pending[id] = song
+                1
+            } else {
+                0
+            }
+        }
+        when (decision) {
+            -1 -> fail(id, error.friendly())
+            1 -> {
+                _active.update { it + (id to DownloadState.Queued) }
+                DownloadSession.queued(song, pendingJobs[id]?.from)
+                Log.w(TAG, "transient download interruption for $id; retrying inline")
+            }
+            else -> {
+                _active.update { it + (id to DownloadState.Queued) }
+                DownloadSession.queued(song, pendingJobs[id]?.from)
+                scheduleRecovery(app, requireNetwork = true)
+                Log.w(TAG, "download paused for network recovery ($id): ${error.message}")
+            }
+        }
+    }
+
+    internal fun isRetryableDownloadFailure(error: Throwable?): Boolean {
+        if (NetworkMonitor.isCurrentlyOffline()) return true
+        var cause = error
+        var depth = 0
+        while (cause != null && depth++ < 8) {
+            if (cause is DownloadStore.InsufficientSpaceException) return false
+            if (cause is Downloader.DownloadHttpException) {
+                return cause.code == 408 || cause.code == 429 || cause.code >= 500
+            }
+            if (cause is IOException) return true
+            cause = cause.cause?.takeIf { it !== cause }
+        }
+        return false
     }
 
     /**

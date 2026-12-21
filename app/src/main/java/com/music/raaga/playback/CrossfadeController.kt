@@ -199,6 +199,8 @@ class CrossfadeController(
     private val versionSwapActive: () -> Boolean = { false },
     /** Invoked after [finish] has completed cleanup and returned to IDLE. */
     private val onSettled: () -> Unit = {},
+    private val isOffline: () -> Boolean = { false },
+    private val isItemPlayableOffline: (MediaItem) -> Boolean = { true },
 ) {
 
     private enum class Phase {
@@ -278,6 +280,46 @@ class CrossfadeController(
 
     /** Which player this class's own listener is currently attached to. */
     private var listeningTo: ExoPlayer? = null
+
+    /** Prevents immediate re-arm loop when the same target already timed out in ARMING. */
+    private var failedArmKey: String? = null
+
+    /**
+     * Resolves the index of the next track to crossfade/Automix into. When offline,
+     * skips un-downloaded queue items using the player's current shuffle/repeat order.
+     */
+    private fun nextTransitionIndex(player: ExoPlayer): Int {
+        if (!isOffline()) return player.nextMediaItemIndex
+        val count = player.mediaItemCount
+        val current = player.currentMediaItemIndex
+        if (count <= 0 || current !in 0 until count) return C.INDEX_UNSET
+        val timeline = player.currentTimeline
+        val wrapMode = if (player.repeatMode == Player.REPEAT_MODE_ALL) {
+            Player.REPEAT_MODE_ALL
+        } else {
+            Player.REPEAT_MODE_OFF
+        }
+        if (timeline.isEmpty || timeline.windowCount != count) {
+            val playable = (0 until count).map { isItemPlayableOffline(player.getMediaItemAt(it)) }
+            return OfflineAvailability.findNextPlayableIndex(
+                playable,
+                current,
+                repeatAll = player.repeatMode == Player.REPEAT_MODE_ALL,
+            ) ?: C.INDEX_UNSET
+        }
+        return OfflineAvailability.findPlayableInTimeline(
+            count = count,
+            startIndex = current,
+            timelineStep = { cursor -> timeline.getNextWindowIndex(cursor, wrapMode, player.shuffleModeEnabled) },
+            isPlayable = { idx -> isItemPlayableOffline(player.getMediaItemAt(idx)) },
+        ) ?: C.INDEX_UNSET
+    }
+
+    private fun armKeyOf(out: ExoPlayer, nextIndex: Int): String? {
+        val currentId = out.currentMediaItem?.mediaId ?: return null
+        val nextId = if (nextIndex in 0 until out.mediaItemCount) out.getMediaItemAt(nextIndex).mediaId else return null
+        return "$currentId->$nextId"
+    }
     private var tickerJob: Job? = null
 
     /** Length of the transition in flight, in ms. Fixed when it begins. */
@@ -676,7 +718,7 @@ class CrossfadeController(
         if (index !in 0 until player.mediaItemCount || trim < 0 || (!handedOff && trim != 0) ||
             retained > player.mediaItemCount || (0 until retained).any {
                 !sameVisualQueueItem(visualQueue[it + trim], player.getMediaItemAt(it))
-            } || (!handedOff && player.nextMediaItemIndex != visual.incoming.armedIndex)
+            } || (!handedOff && nextTransitionIndex(player) != visual.incoming.armedIndex)
         ) {
             cancelAutoMixVisual()
         } else {
@@ -705,9 +747,11 @@ class CrossfadeController(
             // playing item doesn't change: extending the queue mid-fade is
             // harmless and shouldn't cost the listener the blend.
             if (shouldBailOnTransition(reason)) {
+                failedArmKey = null
                 bail()
                 return
             }
+            failedArmKey = null
             when (reason) {
                 Player.MEDIA_ITEM_TRANSITION_REASON_AUTO -> cancelAutoMixVisual()
                 Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT -> cancelAutoMixVisual()
@@ -908,7 +952,8 @@ class CrossfadeController(
         // Nothing to transition *into*, so any analysis state left over from the
         // previous pair is stale — the last track of a queue should not still be
         // claiming both songs are measured.
-        if (!player.hasNextMediaItem()) {
+        val plannedNextIndex = nextTransitionIndex(player)
+        if (plannedNextIndex == C.INDEX_UNSET) {
             AppSettings.smartTransitionWindow.value = null
         AppSettings.automixMetadata.value = null
                 return
@@ -954,7 +999,7 @@ class CrossfadeController(
         if (configuredFadeMs() <= 0L) return
         // Repeat-all over a one-item queue resolves "next" to the current item:
         // blending it would be the same recording played against itself.
-        if (isSelfTransition(player.currentMediaItemIndex, player.nextMediaItemIndex)) return
+        if (isSelfTransition(player.currentMediaItemIndex, plannedNextIndex)) return
         val fade = fadeFor(duration)
         if (fade <= 0L) return
 
@@ -996,7 +1041,7 @@ class CrossfadeController(
     private fun considerSmartTransition(duration: Long) {
         val player = active()
         val currentItem = player.currentMediaItem ?: return
-        val nextIndex = player.nextMediaItemIndex
+        val nextIndex = nextTransitionIndex(player)
         if (nextIndex == C.INDEX_UNSET) return
         // One-item repeat-all: "next" is the song already playing, never a pair.
         if (isSelfTransition(player.currentMediaItemIndex, nextIndex)) return
@@ -1192,7 +1237,7 @@ class CrossfadeController(
      */
     private fun requestAnalysisAround(player: ExoPlayer, duration: Long) {
         val currentItem = player.currentMediaItem ?: return
-        val nextIndex = player.nextMediaItemIndex
+        val nextIndex = nextTransitionIndex(player)
         if (nextIndex == C.INDEX_UNSET) return
         // One-item repeat-all: "next" is the song already playing, never a pair.
         if (isSelfTransition(player.currentMediaItemIndex, nextIndex)) return
@@ -1212,7 +1257,7 @@ class CrossfadeController(
     private fun publishAnalysisState() {
         val player = active()
         val currentItem = player.currentMediaItem
-        val nextIndex = player.nextMediaItemIndex
+        val nextIndex = nextTransitionIndex(player)
         val nextItem = if (nextIndex == C.INDEX_UNSET) null else player.getMediaItemAt(nextIndex)
         AppSettings.smartAnalysis.value = SmartAnalysis(
             current = currentItem?.let { stateOf(it, analysisFor(it)) } ?: TrackAnalysisState.WAITING,
@@ -1329,8 +1374,10 @@ class CrossfadeController(
         val out = active()
         val into = standby()
         if (out === into) return false
-        val nextIndex = out.nextMediaItemIndex
+        val nextIndex = nextTransitionIndex(out)
         if (nextIndex == C.INDEX_UNSET) return false
+        val key = armKeyOf(out, nextIndex)
+        if (key != null && key == failedArmKey) return false
         val nextItem = out.getMediaItemAt(nextIndex)
         if (AppSettings.isSongBlocked(nextItem.toSong())) return false
         // The last blend's stretch, if it is somehow still easing off: this
@@ -1393,7 +1440,7 @@ class CrossfadeController(
         // for the incoming track from its very first decoded frame rather than
         // from the handoff, which is half a blend too late.
         val inItem = out.getMediaItemAt(nextIndex)
-        val after = into.nextMediaItemIndex
+        val after = nextTransitionIndex(into)
         val afterId = if (after in 0 until out.mediaItemCount) out.getMediaItemAt(after).mediaId else null
         onArmIncoming(inItem, afterId)
         // Buffers without sounding. Started for real in [startFade].
@@ -1530,7 +1577,10 @@ class CrossfadeController(
         // A standby that never got the incoming track ready has nothing to fade
         // up. Give up and let the queue move on plainly rather than fading into
         // silence.
-        if (expired && !ready) return bail()
+        if (expired && !ready) {
+            failedArmKey = armKeyOf(out, into.currentMediaItemIndex)
+            return bail()
+        }
 
         // Both sinks write seconds ahead of the speaker. The standby fills its
         // whole buffer while it waits here, so its filter has to be at the
@@ -2072,7 +2122,12 @@ class CrossfadeController(
     /** Still a next track, still playing, still switched on — by whichever setting armed this one. */
     private fun stillWorthFading(): Boolean {
         val stillOn = if (smartFadeActive) AppSettings.smartFadeEnabled.value else configuredFadeMs() > 0L
-        return stillOn && (outgoing ?: active()).hasNextMediaItem()
+        val target = outgoing ?: active()
+        if (phase == Phase.ARMING && isOffline()) {
+            val armedItem = incoming?.currentMediaItem ?: return false
+            if (!isItemPlayableOffline(armedItem)) return false
+        }
+        return stillOn && nextTransitionIndex(target) != C.INDEX_UNSET
     }
 
     /**

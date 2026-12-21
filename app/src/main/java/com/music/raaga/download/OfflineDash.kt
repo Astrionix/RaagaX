@@ -106,16 +106,20 @@ internal object OfflineDash {
                 Http.client.newCall(request(target)).execute().use { response ->
                     if (!response.isSuccessful) error("DASH segment failed (HTTP ${response.code})")
                     val body = response.body?.byteStream() ?: error("Empty DASH segment")
-                    body.use { input -> File(root, localName(index)).outputStream().use(input::copyTo) }
+                    val segFile = File(root, localName(index))
+                    val copied = body.use { input -> segFile.outputStream().use(input::copyTo) }
+                    if (copied <= 0L || segFile.length() <= 0L) error("Incomplete DASH segment")
                 }
                 onProgress((index + 1).toLong(), remotes.size.toLong())
                 DownloadStore.requireTransferSpace(context, null)
             }
 
-            File(root, "playlist.m3u8").writeText(playlist(plan))
+            val manifestFile = File(root, "playlist.m3u8")
+            manifestFile.writeText(playlist(plan))
+            if (!DownloadStore.verifyHlsPackage(manifestFile)) error("Offline DASH package incomplete")
             lyrics?.let { File(root, "lyrics.lrc").writeText(it.enhanced ?: it.plain.orEmpty()) }
             artwork?.let { File(root, "cover.${if (it.mime.contains("png")) "png" else "jpg"}").writeBytes(it.bytes) }
-            Uri.fromFile(File(root, "playlist.m3u8"))
+            Uri.fromFile(manifestFile)
         } catch (e: Throwable) {
             root.deleteRecursively()
             throw e

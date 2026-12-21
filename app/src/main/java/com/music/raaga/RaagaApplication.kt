@@ -107,6 +107,8 @@ class RaagaApplication : Application(), SingletonImageLoader.Factory {
             CoroutineScope(Dispatchers.IO).launch { Innertube.ensureSessionScope() }
         }
         AppSettings.init(this, authStore)
+        com.music.raaga.data.NetworkMonitor.init(this)
+        com.music.raaga.data.PlaylistCache.init(this)
         com.music.raaga.data.aifilter.AiSongs.cacheDir = cacheDir
         com.music.raaga.data.aifilter.AiSongs.warmUp()
         // Karaoke's vocal model ships in the assets; ONNX Runtime wants a file,

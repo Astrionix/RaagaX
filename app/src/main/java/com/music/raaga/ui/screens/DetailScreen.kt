@@ -142,9 +142,14 @@ import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.materials.ExperimentalHazeMaterialsApi
 import dev.chrisbanes.haze.materials.HazeMaterials
+import com.music.raaga.data.NetworkMonitor
 import com.music.raaga.data.canvas.CanvasArtwork
 import com.music.raaga.data.canvas.CanvasRepository
 import com.music.raaga.data.canvas.CanvasSource
+import com.music.raaga.download.Downloads
+import com.music.raaga.playback.isLocallyPlayable
+import com.music.raaga.ui.components.OfflineStatusBadge
+import androidx.compose.ui.draw.alpha
 import com.music.raaga.data.model.BrowseType
 import com.music.raaga.data.model.DetailPage
 import com.music.raaga.data.model.CARD_ART_PX
@@ -302,6 +307,7 @@ fun DetailScreen(
     onSongSwipe: (Song) -> Unit,
     onShuffle: (List<Song>) -> Unit,
     onPlayPause: (() -> Unit)? = null,
+    onPlayAll: ((List<Song>) -> Unit)? = null,
     onSectionItemClick: (ShelfItem) -> Unit,
     onArtistClick: (String, String) -> Unit,
     onAddSuggested: (Song) -> Unit,
@@ -438,10 +444,14 @@ fun DetailScreen(
     }
 
     // What marks a row as already downloaded, tinted from the sleeve like the
-    // rest of the page. Null on any page that is itself a reading of this
-    // device — the Downloads folder, one downloaded playlist — where every row
-    // qualifies and the badge would be decoration rather than information.
-    val downloadedTint = palette.accent.takeUnless { page.browseId.startsWith("local:") }
+    // rest of the page. Null on pages that only list device-owned files.
+    val downloadedTint = palette.accent.takeUnless {
+        page.browseId == "local:downloads" ||
+            page.browseId == "local:all" ||
+            Downloads.recordIdOf(page.browseId) != null
+    }
+    val isOffline by NetworkMonitor.isOffline.collectAsStateWithLifecycle()
+    val savedDownloads by Downloads.saved.collectAsStateWithLifecycle()
 
     // Animated cover art on the header, the same feature the player has.
     // Albums only: a playlist's artwork is a collage and an artist page's is a
@@ -550,7 +560,7 @@ fun DetailScreen(
                         songs = songs,
                         currentSong = currentSong,
                         isPlaying = isPlaying,
-                        onPlay = { onSongClick(songs, 0) },
+                        onPlay = { onPlayAll?.invoke(songs) ?: onSongClick(songs, 0) },
                         onPlayPause = onPlayPause,
                         onShuffle = { onShuffle(songs) },
                         onArtistClick = onArtistClick,
@@ -594,9 +604,16 @@ fun DetailScreen(
                         com.music.raaga.data.settings.AppSettings.isArtistBlocked(page.title, page.browseId)
                     }
                     val context = LocalPlatformContext.current
+                    val offlinePlayDisabled = isOffline && songs.none { it.isLocallyPlayable(savedDownloads) }
                     ActionRow(
-                        onPlay = { onSongClick(songs, 0) },
+                        onPlay = { onPlayAll?.invoke(songs) ?: onSongClick(songs, 0) },
                         onShuffle = { onShuffle(songs) },
+                        playEnabled = !offlinePlayDisabled,
+                        offlineMessage = if (offlinePlayDisabled) {
+                            stringResource(R.string.offline_playlist_no_downloads)
+                        } else {
+                            null
+                        },
                         subscription = page.subscription?.takeIf { onToggleSubscription != null },
                         onToggleSubscription = onToggleSubscription,
                         isBlocked = isBlocked,
@@ -644,12 +661,15 @@ fun DetailScreen(
                                 items(top.chunked(SONGS_PER_COLUMN)) { column ->
                                     Column(Modifier.width(columnWidth)) {
                                         column.forEach { song ->
+                                            val downloaded = song.isLocallyPlayable(savedDownloads)
                                             CompactSongRow(
                                                 song = song,
                                                 palette = palette,
                                                 onClick = { onSongClick(top, top.indexOf(song)) },
                                                 onLongPress = { onSongLongPress(song) },
                                                 downloadedTint = downloadedTint,
+                                                isOffline = isOffline,
+                                                isDownloaded = downloaded,
                                             )
                                         }
                                     }
@@ -719,6 +739,7 @@ fun DetailScreen(
                     suggested,
                     key = { _, song -> "suggested-${song.videoId}" },
                 ) { index, song ->
+                    val downloaded = song.isLocallyPlayable(savedDownloads)
                     SuggestedSongRow(
                         song = song,
                         palette = palette,
@@ -726,6 +747,8 @@ fun DetailScreen(
                         onLongPress = { onSongLongPress(song) },
                         onAdd = { onAddSuggested(song) },
                         downloadedTint = downloadedTint,
+                        isOffline = isOffline,
+                        isDownloaded = downloaded,
                     )
                     if (index < suggested.lastIndex) {
                         HorizontalDivider(
@@ -818,6 +841,8 @@ private fun ReleaseHeader(
 ) {
     val (credit, meta) = page.headerLines(songs.size, songs.playtime())
     val artist = songs.firstOrNull()
+    val isOffline by NetworkMonitor.isOffline.collectAsStateWithLifecycle()
+    val savedDownloads by Downloads.saved.collectAsStateWithLifecycle()
 
     Column(
         modifier = Modifier
@@ -904,23 +929,37 @@ private fun ReleaseHeader(
                     },
             )
         }
-        if (meta.isNotBlank()) {
+        if (meta.isNotBlank() || isOffline) {
             Spacer(Modifier.height(4.dp))
-            Text(
-                text = meta,
-                style = MaterialTheme.typography.labelMedium,
-                color = palette.onBackgroundVariant,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            Row(
                 modifier = Modifier.padding(horizontal = HEADER_GUTTER),
-            )
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            ) {
+                if (meta.isNotBlank()) {
+                    Text(
+                        text = meta,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = palette.onBackgroundVariant,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (isOffline) {
+                    OfflineStatusBadge(
+                        containerColor = Color.White.copy(alpha = 0.12f),
+                        contentColor = palette.onBackgroundVariant,
+                    )
+                }
+            }
         }
 
         if (songs.isNotEmpty()) {
             val library = page.library?.takeIf { onToggleLibrary != null }
             val isCurrentSongInRelease = currentSong != null && songs.any { it.videoId == currentSong.videoId }
             val isReleasePlaying = isCurrentSongInRelease && isPlaying
+            val offlinePlayBlocked = isOffline && songs.none { it.isLocallyPlayable(savedDownloads) }
             Spacer(Modifier.height(18.dp))
             Row(
                 modifier = Modifier
@@ -934,11 +973,13 @@ private fun ReleaseHeader(
                     icon = RaagaIcons.Shuffle,
                     contentDescription = stringResource(R.string.shuffle),
                     onClick = onShuffle,
+                    enabled = !offlinePlayBlocked,
                     haptic = Haptic.Resume,
                     size = RELEASE_SIDE_BUTTON,
                 )
                 PlayPill(
                     isPlaying = isReleasePlaying,
+                    enabled = !offlinePlayBlocked,
                     onClick = {
                         if (isReleasePlaying || isCurrentSongInRelease) {
                             onPlayPause?.invoke() ?: onPlay()
@@ -972,6 +1013,16 @@ private fun ReleaseHeader(
                 } else {
                     Spacer(Modifier.size(RELEASE_SIDE_BUTTON))
                 }
+            }
+            if (offlinePlayBlocked) {
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = stringResource(R.string.offline_playlist_no_downloads),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.onBackgroundVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = HEADER_GUTTER),
+                )
             }
         } else if (onAddSongs != null) {
             Spacer(Modifier.height(18.dp))
@@ -1559,6 +1610,8 @@ private val MERGE_BLUR = 100.dp
 private fun ActionRow(
     onPlay: () -> Unit,
     onShuffle: () -> Unit,
+    playEnabled: Boolean = true,
+    offlineMessage: String? = null,
     bottomSpace: Dp = 22.dp,
     subscription: SubscriptionState? = null,
     onToggleSubscription: (() -> Unit)? = null,
@@ -1577,12 +1630,14 @@ private fun ActionRow(
             icon = RaagaIcons.Shuffle,
             contentDescription = stringResource(R.string.shuffle),
             onClick = onShuffle,
+            enabled = playEnabled,
             haptic = Haptic.Resume,
             size = ARTIST_SIDE_BUTTON,
         )
 
         PlayCircle(
             onClick = onPlay,
+            enabled = playEnabled,
             size = ARTIST_PLAY_BUTTON,
             iconScale = ARTIST_PLAY_ICON_SCALE,
             containerColor = playColor ?: Color.White,
@@ -1611,6 +1666,18 @@ private fun ActionRow(
             )
         }
     }
+    if (!offlineMessage.isNullOrBlank()) {
+        Spacer(Modifier.height(10.dp))
+        Text(
+            text = offlineMessage,
+            style = MaterialTheme.typography.bodySmall,
+            color = Color.White.copy(alpha = 0.72f),
+            textAlign = TextAlign.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = HEADER_GUTTER),
+        )
+    }
     Spacer(Modifier.height(bottomSpace))
 }
 
@@ -1622,6 +1689,7 @@ private fun ActionRow(
 private fun PlayPill(
     isPlaying: Boolean,
     onClick: () -> Unit,
+    enabled: Boolean = true,
     size: Dp = RELEASE_SIDE_BUTTON,
     modifier: Modifier = Modifier,
 ) {
@@ -1629,9 +1697,10 @@ private fun PlayPill(
     Row(
         modifier = modifier
             .height(size)
+            .alpha(if (enabled) 1f else 0.38f)
             .clip(PILL_SHAPE)
             .background(Color.White, PILL_SHAPE)
-            .clickable {
+            .clickable(enabled = enabled) {
                 haptics.play(if (isPlaying) Haptic.Pause else Haptic.Resume)
                 onClick()
             },
@@ -1664,6 +1733,7 @@ private fun PlayPill(
 @Composable
 private fun PlayCircle(
     onClick: () -> Unit,
+    enabled: Boolean = true,
     size: Dp,
     iconScale: Float,
     containerColor: Color,
@@ -1673,8 +1743,9 @@ private fun PlayCircle(
     Box(
         modifier = Modifier
             .size(size)
+            .alpha(if (enabled) 1f else 0.38f)
             .clip(CircleShape)
-            .clickable {
+            .clickable(enabled = enabled) {
                 haptics.play(Haptic.Resume)
                 onClick()
             }
@@ -1716,6 +1787,7 @@ private fun CircleIconButton(
     icon: ImageVector,
     contentDescription: String,
     onClick: () -> Unit,
+    enabled: Boolean = true,
     haptic: Haptic = Haptic.Tap,
     size: Dp = RELEASE_SIDE_BUTTON,
     tint: Color = Color.White,
@@ -1724,10 +1796,11 @@ private fun CircleIconButton(
     Box(
         modifier = Modifier
             .size(size)
+            .alpha(if (enabled) 1f else 0.38f)
             .clip(CircleShape)
             .background(Color.White.copy(alpha = LIGHT_FILL_ALPHA), CircleShape)
             .border(1.dp, Color.White.copy(alpha = TOP_RELEASE_EDGE_ALPHA), CircleShape)
-            .clickable {
+            .clickable(enabled = enabled) {
                 haptics.play(haptic)
                 onClick()
             },
@@ -1914,10 +1987,14 @@ private fun CompactSongRow(
     onClick: () -> Unit,
     onLongPress: () -> Unit,
     downloadedTint: Color? = null,
+    isOffline: Boolean = false,
+    isDownloaded: Boolean = false,
 ) {
+    val dim = isOffline && !isDownloaded
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .alpha(if (dim) 0.45f else 1f)
             .combinedClickable(onClick = onClick, onLongClick = onLongPress)
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1947,7 +2024,7 @@ private fun CompactSongRow(
             )
         }
         if (downloadedTint != null) {
-            DownloadedBadge(song.videoId, downloadedTint)
+            DownloadedBadge(song.videoId, downloadedTint, isDownloaded = isDownloaded)
         }
         Box(
             modifier = Modifier
@@ -1981,10 +2058,14 @@ private fun SuggestedSongRow(
     onLongPress: () -> Unit,
     onAdd: () -> Unit,
     downloadedTint: Color? = null,
+    isOffline: Boolean = false,
+    isDownloaded: Boolean = false,
 ) {
+    val dim = isOffline && !isDownloaded
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .alpha(if (dim) 0.45f else 1f)
             .combinedClickable(onClick = onClick, onLongClick = onLongPress)
             .padding(horizontal = PAGE_GUTTER, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -2015,7 +2096,7 @@ private fun SuggestedSongRow(
             )
         }
         if (downloadedTint != null) {
-            DownloadedBadge(song.videoId, downloadedTint)
+            DownloadedBadge(song.videoId, downloadedTint, isDownloaded = isDownloaded)
         }
         Spacer(Modifier.width(8.dp))
         Box(

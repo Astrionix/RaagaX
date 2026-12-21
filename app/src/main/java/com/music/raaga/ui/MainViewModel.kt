@@ -12,8 +12,11 @@ import com.music.raaga.auth.sessionId
 import com.music.raaga.auth.adjacentProfile
 import com.music.raaga.data.AppUpdateChecker
 import com.music.raaga.data.DetailFilter
+import com.music.raaga.data.CachedPlaylistDetail
 import com.music.raaga.data.LocalMediaRepository
 import com.music.raaga.data.LikeState
+import com.music.raaga.data.NetworkMonitor
+import com.music.raaga.data.PlaylistCache
 import com.music.raaga.data.YtMusicRepository
 import com.music.raaga.data.LibrarySongAggregator
 import com.music.raaga.data.spotify.SPOTIFY_PAGE_PREFIX
@@ -439,6 +442,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     },
                     onSourceCancelled = { source -> providerCancelled(generation, source) },
                 )
+            if (NetworkMonitor.isCurrentlyOffline()) {
+                _lyricsChecked.value = true
+                return@launch
+            }
             val found = selectedLyricsSource?.let { ask(setOf(it), listOf(it), false) }
                 ?: ask(sources, AppSettings.lyricsSourceOrder.value, AppSettings.prioritizeSyllableSync.value)
             val selected = selectedLyricsSource?.let(lyricsProviderResults::get) ?: found
@@ -938,11 +945,34 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Re-fetched rather than cached for the session: playlists are edited here. */
     fun loadPlaylists() {
-        if (!_signedIn.value || _playlistsLoading.value) return
+        NetworkMonitor.refreshNow()
         val identity = listenerKey()
+        if (_playlists.value.isEmpty()) {
+            PlaylistCache.getLibrarySnapshotBlocking(identity)?.let { snap ->
+                if (snap.playlists.isNotEmpty()) {
+                    _playlists.value = snap.playlists.map { it.toModel() }
+                }
+                if (_playlistOwned.value.isEmpty() && snap.ownedMap.isNotEmpty()) {
+                    _playlistOwned.value = snap.ownedMap
+                }
+            }
+        }
+        if (!_signedIn.value || _playlistsLoading.value) return
+        if (NetworkMonitor.isCurrentlyOffline()) {
+            libraryStale = true
+            return
+        }
         _playlistsLoading.value = true
         viewModelScope.launch {
-            YtMusicRepository.userPlaylists().onSuccess { if (identity == listenerKey()) _playlists.value = it }
+            YtMusicRepository.userPlaylists().onSuccess { list ->
+                if (identity == listenerKey()) {
+                    if (list.isNotEmpty() || _playlists.value.isEmpty()) {
+                        _playlists.value = list
+                    }
+                    PlaylistCache.savePlaylists(identity, list)
+                    prefetchPlaylistsForOffline(identity, ytPlaylists = list)
+                }
+            }
             if (identity == listenerKey()) _playlistsLoading.value = false
         }
     }
@@ -1025,56 +1055,118 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** YouTube's sign-in guards only YouTube's playlists; a Spotify-only pick goes through without it. */
     private fun canWrite(playlists: List<UserPlaylist>) = playlists.all { it.isSpotify } || requireSignIn()
 
-    fun addToPlaylist(playlist: UserPlaylist, song: Song, onResult: (alreadyInPlaylist: Boolean) -> Unit = {}) {
-        if (!canWrite(listOf(playlist))) return
-        if (playlist.isSpotify) {
-            viewModelScope.launch {
-                val res = runCatching {
-                    SpotifyAccount.add(playlist.playlistId.removePrefix(SPOTIFY_PAGE_PREFIX), listOf(song))
-                }.getOrNull()
-                if (res != null && res.added > 0) {
-                    libraryStale = true
-                    songAddedToPage(playlist.pageId, song, res.uris[song.videoId])
-                }
-                onResult(false)
-            }
-            return
+    private data class PlaylistBatchCounts(
+        val added: Int = 0,
+        val alreadyThere: Int = 0,
+        val failed: Int = 0,
+        val unmatched: Int = 0,
+    )
+
+    private fun recordPlaylistBatchAdded(
+        playlist: UserPlaylist,
+        known: List<Song>?,
+        succeededSongs: List<Song>,
+        addedMap: Map<String, String>,
+    ) {
+        if (succeededSongs.isEmpty()) return
+        libraryStale = true
+        // The playlist's page may be open behind the picker — it is
+        // reachable from a row's own menu on it — so each track goes
+        // into it for the same reason [addSuggestedSong] does.
+        val newSongsWithSetIds = succeededSongs.map { song ->
+            song.copy(setVideoId = addedMap[song.videoId])
         }
-        viewModelScope.launch {
-            val openSongs = (_detailStack.value.firstOrNull { it.browseId == playlist.browseId }
-                ?.songs as? UiState.Success)?.data
-            val known = openSongs
-                ?: YtMusicRepository.allSongs(playlist.browseId).getOrNull()
-            if (known?.any { it.videoId == song.videoId } == true) {
-                onResult(true)
-                return@launch
+        if (known != null) {
+            if (PlaylistCustomOrderStore.hasCustomOrder(playlist.browseId)) {
+                newSongsWithSetIds.forEach { PlaylistCustomOrderStore.appendSong(playlist.browseId, it) }
+            } else {
+                PlaylistCustomOrderStore.saveCustomOrder(playlist.browseId, known + newSongsWithSetIds)
             }
-            YtMusicRepository.addToPlaylist(playlist.playlistId, listOf(song.videoId)).fold(
-                onSuccess = { added ->
-                    libraryStale = true
-                    // The playlist's page may be open behind the picker — it is
-                    // reachable from a row's own menu on it — so the track goes
-                    // into it for the same reason [addSuggestedSong] does.
-                    val addedSong = song.copy(setVideoId = added[song.videoId])
-                    if (known != null) {
-                        if (PlaylistCustomOrderStore.hasCustomOrder(playlist.browseId)) {
-                            PlaylistCustomOrderStore.appendSong(playlist.browseId, addedSong)
-                        } else {
-                            PlaylistCustomOrderStore.saveCustomOrder(playlist.browseId, known + addedSong)
+        }
+        for (song in succeededSongs) {
+            appendToOpenPlaylist(playlist.browseId, song, addedMap[song.videoId])
+            autoDownloadIfEnabled(song, playlist.title)
+            LibrarySongAggregator.recordRecentlyAdded(
+                song = song,
+                sourceType = AdditionSourceType.PLAYLIST,
+                sourceId = playlist.browseId,
+                sourceTitle = playlist.title,
+            )
+        }
+    }
+
+    private suspend fun addBatchToSinglePlaylist(
+        playlist: UserPlaylist,
+        uniqueSongs: List<Song>,
+    ): PlaylistBatchCounts {
+        if (uniqueSongs.isEmpty()) return PlaylistBatchCounts()
+        if (playlist.isSpotify) {
+            return runCatching {
+                SpotifyAccount.add(playlist.playlistId.removePrefix(SPOTIFY_PAGE_PREFIX), uniqueSongs)
+            }.fold(
+                onSuccess = { res ->
+                    if (res.added > 0 || res.uris.isNotEmpty()) {
+                        libraryStale = true
+                        uniqueSongs.forEach { song ->
+                            if (song.videoId in res.uris) {
+                                songAddedToPage(playlist.pageId, song, res.uris[song.videoId])
+                            }
                         }
                     }
-                    appendToOpenPlaylist(playlist.browseId, song, added[song.videoId])
-                    autoDownloadIfEnabled(song, playlist.title)
-                    LibrarySongAggregator.recordRecentlyAdded(
-                        song = song,
-                        sourceType = AdditionSourceType.PLAYLIST,
-                        sourceId = playlist.browseId,
-                        sourceTitle = playlist.title,
+                    PlaylistBatchCounts(
+                        added = res.added,
+                        unmatched = res.unmatched.size,
                     )
-                    onResult(false)
                 },
-                onFailure = {},
+                onFailure = { e ->
+                    if (e is CancellationException) throw e
+                    PlaylistBatchCounts(failed = uniqueSongs.size)
+                },
             )
+        }
+
+        val openSongs = (_detailStack.value.firstOrNull { it.browseId == playlist.browseId }
+            ?.songs as? UiState.Success)?.data
+        val known = openSongs
+            ?: YtMusicRepository.allSongs(playlist.browseId).getOrNull()
+        val knownVideoIds = known?.mapTo(HashSet()) { it.videoId }.orEmpty()
+        val (alreadyPresent, toAdd) = uniqueSongs.partition { it.videoId in knownVideoIds }
+        if (toAdd.isEmpty()) {
+            return PlaylistBatchCounts(alreadyThere = alreadyPresent.size)
+        }
+
+        val addedMap = mutableMapOf<String, String>()
+        val succeededSongs = mutableListOf<Song>()
+        var failedCount = 0
+        for (chunk in toAdd.chunked(50)) {
+            YtMusicRepository.addToPlaylist(playlist.playlistId, chunk.map { it.videoId }).fold(
+                onSuccess = { res ->
+                    addedMap.putAll(res)
+                    succeededSongs.addAll(chunk)
+                },
+                onFailure = { e ->
+                    if (e is CancellationException) throw e
+                    failedCount += chunk.size
+                },
+            )
+        }
+        recordPlaylistBatchAdded(playlist, known, succeededSongs, addedMap)
+        return PlaylistBatchCounts(
+            added = succeededSongs.size,
+            alreadyThere = alreadyPresent.size,
+            failed = failedCount,
+        )
+    }
+
+    fun addToPlaylist(playlist: UserPlaylist, song: Song, onResult: (alreadyInPlaylist: Boolean) -> Unit = {}) {
+        if (!canWrite(listOf(playlist))) return
+        viewModelScope.launch {
+            val outcome = addBatchToSinglePlaylist(playlist, listOf(song))
+            if (playlist.isSpotify) {
+                onResult(false)
+            } else if (outcome.failed == 0) {
+                onResult(outcome.alreadyThere > 0)
+            }
         }
     }
 
@@ -1086,95 +1178,29 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         songs: List<Song>,
         onResult: (addedCount: Int, alreadyPresentCount: Int) -> Unit = { _, _ -> },
     ) {
-        if (songs.isEmpty() || !canWrite(listOf(playlist))) return
-        if (playlist.isSpotify) {
-            viewModelScope.launch {
-                val unique = songs.distinctBy { it.videoId }
-                val res = runCatching {
-                    SpotifyAccount.add(playlist.playlistId.removePrefix(SPOTIFY_PAGE_PREFIX), unique)
-                }.getOrNull()
-                if (res != null) {
-                    libraryStale = true
-                    unique.forEach { song ->
-                        if (song.videoId in res.uris) {
-                            songAddedToPage(playlist.pageId, song, res.uris[song.videoId])
-                        }
-                    }
-                    onResult(res.added, 0)
-                } else {
-                    onResult(0, 0)
-                }
-            }
-            return
-        }
+        val unique = songs.distinctBy { it.videoId }
+        if (unique.isEmpty() || !canWrite(listOf(playlist))) return
         viewModelScope.launch {
-            val openSongs = (_detailStack.value.firstOrNull { it.browseId == playlist.browseId }
-                ?.songs as? UiState.Success)?.data
-            val known = openSongs
-                ?: YtMusicRepository.allSongs(playlist.browseId).getOrNull()
-            val knownVideoIds = known?.map { it.videoId }?.toSet() ?: emptySet()
-            val (alreadyPresent, toAdd) = songs.partition { it.videoId in knownVideoIds }
-            if (toAdd.isEmpty()) {
-                onResult(0, alreadyPresent.size)
-                return@launch
-            }
-
-            val addedMap = mutableMapOf<String, String>()
-            val batches = toAdd.map { it.videoId }.chunked(50)
-            for (batch in batches) {
-                if (!isActive) break
-                YtMusicRepository.addToPlaylist(playlist.playlistId, batch).fold(
-                    onSuccess = { res -> addedMap.putAll(res) },
-                    onFailure = { /* continue batching */ }
-                )
-            }
-
-            libraryStale = true
-            val newSongsWithSetIds = toAdd.map { song ->
-                song.copy(setVideoId = addedMap[song.videoId])
-            }
-            if (known != null) {
-                if (PlaylistCustomOrderStore.hasCustomOrder(playlist.browseId)) {
-                    newSongsWithSetIds.forEach { PlaylistCustomOrderStore.appendSong(playlist.browseId, it) }
-                } else {
-                    PlaylistCustomOrderStore.saveCustomOrder(playlist.browseId, known + newSongsWithSetIds)
-                }
-            }
-            for (song in toAdd) {
-                appendToOpenPlaylist(playlist.browseId, song, addedMap[song.videoId])
-                autoDownloadIfEnabled(song, playlist.title)
-                LibrarySongAggregator.recordRecentlyAdded(
-                    song = song,
-                    sourceType = AdditionSourceType.PLAYLIST,
-                    sourceId = playlist.browseId,
-                    sourceTitle = playlist.title,
-                )
-            }
-            onResult(toAdd.size, alreadyPresent.size)
+            val outcome = addBatchToSinglePlaylist(playlist, unique)
+            onResult(outcome.added, outcome.alreadyThere)
         }
     }
 
     /**
      * Appends [song] to every playlist in [playlists].
      *
-     * Runs in parallel up to the collection size: adding a song to a few
-     * playlists is usually 2–4 calls, which lands well within what Google serves
-     * with a rate limit. The duplicate check is per playlist, so a track
-     * already in one of them is skipped there and still added to the rest.
+     * Runs concurrently with bounded parallelism so small selections complete
+     * immediately without overwhelming rate limits. The duplicate check is per
+     * playlist, so a track already in one of them is skipped there and still
+     * added to the rest.
      */
     fun addToPlaylists(
         playlists: List<UserPlaylist>,
         song: Song,
         onResult: (added: Int, alreadyThere: Int, failed: Int) -> Unit = { _, _, _ -> },
     ) {
-        if (playlists.isEmpty() || !canWrite(playlists)) return
-        viewModelScope.launch {
-            val outcomes = playlists.map { addOne(it, song) }
-            onResult(
-                outcomes.count { it == AddOutcome.ADDED },
-                outcomes.count { it == AddOutcome.ALREADY_THERE },
-                outcomes.count { it == AddOutcome.FAILED },
-            )
+        addSongsToPlaylists(playlists, listOf(song)) { added, alreadyThere, failed, _ ->
+            onResult(added, alreadyThere, failed)
         }
     }
 
@@ -1183,87 +1209,27 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         songs: List<Song>,
         onResult: (added: Int, alreadyThere: Int, failed: Int, unmatched: Int) -> Unit = { _, _, _, _ -> },
     ) {
-        if (playlists.isEmpty() || songs.isEmpty() || !canWrite(playlists)) return
+        val distinctPlaylists = playlists.distinctBy { it.playlistId }
+        val uniqueSongs = songs.distinctBy { it.videoId }
+        if (distinctPlaylists.isEmpty() || uniqueSongs.isEmpty() || !canWrite(distinctPlaylists)) return
         viewModelScope.launch {
-            var added = 0
-            var alreadyThere = 0
-            var failed = 0
-            var unmatched = 0
-            val unique = songs.distinctBy { it.videoId }
-            playlists.forEach { playlist ->
-                if (playlist.isSpotify) {
-                    runCatching { SpotifyAccount.add(playlist.playlistId.removePrefix(SPOTIFY_PAGE_PREFIX), unique) }
-                        .onSuccess { res ->
-                            libraryStale = true
-                            added += res.added
-                            unmatched += res.unmatched.size
-                            unique.forEach { song ->
-                                if (song.videoId in res.uris) {
-                                    songAddedToPage(playlist.pageId, song, res.uris[song.videoId])
-                                }
-                            }
+            val limiter = Semaphore(4)
+            val outcomes = coroutineScope {
+                distinctPlaylists.map { playlist ->
+                    async {
+                        limiter.withPermit {
+                            addBatchToSinglePlaylist(playlist, uniqueSongs)
                         }
-                        .onFailure { failed += unique.size }
-                    return@forEach
-                }
-                val openSongs = (_detailStack.value.firstOrNull { it.browseId == playlist.browseId }
-                    ?.songs as? UiState.Success)?.data
-                val known = (openSongs ?: YtMusicRepository.allSongs(playlist.browseId).getOrNull())
-                    ?.mapTo(HashSet()) { it.videoId }.orEmpty()
-                val missing = unique.filterNot { it.videoId in known }
-                alreadyThere += unique.size - missing.size
-                missing.chunked(50).forEach { chunk ->
-                    YtMusicRepository.addToPlaylist(playlist.playlistId, chunk.map { it.videoId }).fold(
-                        onSuccess = { returned ->
-                            libraryStale = true
-                            added += chunk.size
-                            chunk.forEach { appendToOpenPlaylist(playlist.browseId, it, returned[it.videoId]) }
-                        },
-                        onFailure = { failed += chunk.size },
-                    )
-                }
-            }
-            onResult(added, alreadyThere, failed, unmatched)
-        }
-    }
-
-    private enum class AddOutcome { ADDED, ALREADY_THERE, FAILED, UNMATCHED }
-
-    private suspend fun addOne(playlist: UserPlaylist, song: Song): AddOutcome {
-        if (playlist.isSpotify) {
-            return runCatching { SpotifyAccount.add(playlist.playlistId.removePrefix(SPOTIFY_PAGE_PREFIX), listOf(song)) }.fold(
-                onSuccess = { res ->
-                    if (res.added > 0) {
-                        libraryStale = true
-                        songAddedToPage(playlist.pageId, song, res.uris[song.videoId])
-                        AddOutcome.ADDED
-                    } else {
-                        AddOutcome.UNMATCHED
                     }
-                },
-                onFailure = { AddOutcome.FAILED },
+                }.awaitAll()
+            }
+            onResult(
+                outcomes.sumOf { it.added },
+                outcomes.sumOf { it.alreadyThere },
+                outcomes.sumOf { it.failed },
+                outcomes.sumOf { it.unmatched },
             )
         }
-        val openSongs = (_detailStack.value.firstOrNull { it.browseId == playlist.browseId }
-            ?.songs as? UiState.Success)?.data
-        val known = openSongs
-            ?: YtMusicRepository.allSongs(playlist.browseId).getOrNull()
-        if (known?.any { it.videoId == song.videoId } == true) return AddOutcome.ALREADY_THERE
-        return YtMusicRepository.addToPlaylist(playlist.playlistId, listOf(song.videoId)).fold(
-            onSuccess = { added ->
-                libraryStale = true
-                appendToOpenPlaylist(playlist.browseId, song, added[song.videoId])
-                autoDownloadIfEnabled(song, playlist.title)
-                LibrarySongAggregator.recordRecentlyAdded(
-                    song = song,
-                    sourceType = AdditionSourceType.PLAYLIST,
-                    sourceId = playlist.browseId,
-                    sourceTitle = playlist.title,
-                )
-                AddOutcome.ADDED
-            },
-            onFailure = { AddOutcome.FAILED },
-        )
     }
 
     /**
@@ -1342,8 +1308,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         subtitle = if (count > 0) "$count ${if (count == 1) "song" else "songs"}" else "",
                         thumbnailUrl = songsToAdd.firstOrNull()?.thumbnailUrl,
                     )
-                    _playlists.value = listOf(created) +
+                    val updatedPlaylists = listOf(created) +
                         _playlists.value.filterNot { it.playlistId == created.playlistId }
+                    _playlists.value = updatedPlaylists
                     editPlaylistShelf { items ->
                         listOf(
                             ShelfItem(
@@ -1354,6 +1321,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                                 browseId = created.browseId,
                             ),
                         ) + items.filterNot { it.browseId == created.browseId }
+                    }
+                    val scope = listenerKey()
+                    viewModelScope.launch {
+                        PlaylistCache.savePlaylists(scope, updatedPlaylists, allowEmpty = true)
+                        if (songsToAdd.isNotEmpty()) {
+                            PlaylistCache.savePlaylistDetail(
+                                listenerKey = scope,
+                                browseId = "VL$playlistId",
+                                title = name,
+                                subtitle = created.subtitle,
+                                thumbnailUrl = created.thumbnailUrl,
+                                type = BrowseType.PLAYLIST,
+                                songs = songsToAdd,
+                                owned = true,
+                            )
+                        }
                     }
                     for (item in songsToAdd) {
                         autoDownloadIfEnabled(item, name)
@@ -1583,6 +1566,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             )
                         }
                     }
+                    persistOpenDetailToCache(browseId, allowEmptyReplace = true)
                 },
                 onFailure = {},
             )
@@ -1705,6 +1689,33 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 ),
             )
         }
+        persistOpenDetailToCache(browseId)
+    }
+
+    /** Persists the current in-memory [DetailPage] tracks for [browseId] when loaded. */
+    private fun persistOpenDetailToCache(browseId: String, allowEmptyReplace: Boolean = false) {
+        val page = _detailStack.value.lastOrNull { it.browseId == browseId } ?: return
+        val songs = (page.songs as? UiState.Success)?.data ?: return
+        if (browseId.startsWith("local:") || remoteLibrary(browseId) != null || page.type == BrowseType.ARTIST) {
+            return
+        }
+        val scope = listenerKey()
+        val owned = _playlistOwned.value[browseId]
+        viewModelScope.launch {
+            PlaylistCache.savePlaylistDetail(
+                listenerKey = scope,
+                browseId = page.browseId,
+                title = page.title,
+                subtitle = page.subtitle,
+                thumbnailUrl = page.thumbnailUrl,
+                type = page.type,
+                songs = songs,
+                description = page.description,
+                owned = owned,
+                library = page.library,
+                allowEmptyReplace = allowEmptyReplace,
+            )
+        }
     }
 
     /**
@@ -1727,6 +1738,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (lp != null) {
                 com.music.raaga.data.spotify.LocalPlaylistStore.savePlaylist(lp.title, songs, existingId = lp.id)
             }
+        } else {
+            persistOpenDetailToCache(browseId)
         }
     }
 
@@ -1743,6 +1756,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 onSuccess = {
                     setPlaylistTitle(playlist, name)
                     libraryStale = true
+                    val scope = listenerKey()
+                    viewModelScope.launch {
+                        PlaylistCache.renameCachedPlaylist(scope, playlist.pageId, name)
+                    }
                 },
                 onFailure = {},
             )
@@ -1758,14 +1775,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 YtMusicRepository.deletePlaylist(playlist.playlistId)
             }.fold(
                 onSuccess = {
-                    _playlists.value = _playlists.value
+                    val remainingPlaylists = _playlists.value
                         .filterNot { it.playlistId == playlist.playlistId }
+                    _playlists.value = remainingPlaylists
                     editPlaylistShelf { items ->
                         items.filterNot { it.browseId == playlist.pageId }
                     }
                     _detailStack.value = _detailStack.value
                         .filterNot { it.browseId == playlist.pageId }
                     libraryStale = true
+                    val scope = listenerKey()
+                    viewModelScope.launch {
+                        PlaylistCache.savePlaylists(scope, remainingPlaylists, allowEmpty = true)
+                        PlaylistCache.removePlaylistDetail(scope, playlist.pageId)
+                    }
                 },
                 onFailure = {},
             )
@@ -1828,6 +1851,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun setPlaylistOwned(browseId: String, owned: Boolean) {
         _playlistOwned.value = _playlistOwned.value + (browseId to owned)
+        val scope = listenerKey()
+        viewModelScope.launch { PlaylistCache.saveOwnedFlag(scope, browseId, owned) }
     }
 
 
@@ -1869,17 +1894,26 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     init {
+        val app = getApplication<Application>()
+        PlaylistCache.init(app)
+        Downloads.restoreIfNeeded(app)
         viewModelScope.launch(Dispatchers.IO) {
-            SpotifyImporter.initCache(java.io.File(getApplication<Application>().filesDir, "spotify_match_cache_v1.json"))
+            SpotifyImporter.initCache(java.io.File(app.filesDir, "spotify_match_cache_v1.json"))
         }
         viewModelScope.launch {
             AppSettings.spotifySpdcToken.map { it.isNotBlank() }.distinctUntilChanged()
-                .collectLatest { SpotifyAccount.refresh(it) }
+                .collectLatest { connected ->
+                    SpotifyAccount.refresh(connected)
+                    if (connected && !NetworkMonitor.isCurrentlyOffline()) {
+                        prefetchPlaylistsForOffline(listenerKey(), spotifyPlaylists = SpotifyAccount.playlists.value)
+                    }
+                }
         }
         startSearchPipeline()
         startSuggestPipeline()
         startTypeaheadMediaPipeline()
-        com.music.raaga.data.FeedCache.init(getApplication())
+        com.music.raaga.data.FeedCache.init(app)
+        hydrateListenerFromDisk(listenerKey())
         viewModelScope.launch {
             com.music.raaga.data.FeedCache.getCachedHome()?.let { cached ->
                 if (_home.value !is UiState.Success && cached.isNotEmpty()) {
@@ -1891,6 +1925,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     _explore.value = UiState.Success(cached)
                 }
             }
+        }
+        viewModelScope.launch {
+            NetworkMonitor.isOnline
+                .drop(1)
+                .distinctUntilChanged()
+                .collectLatest { online ->
+                    if (online) onConnectivityRestored()
+                }
         }
         val initialTab = AppSettings.lastSelectedTab.value
         when (initialTab) {
@@ -1951,9 +1993,68 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     private var homeStale = false
 
+    /**
+     * Hydrates in-memory library & playlist StateFlows synchronously from
+     * [PlaylistCache] so cold starts offline display playlists immediately.
+     */
+    private fun hydrateListenerFromDisk(identity: String?) {
+        val snap = PlaylistCache.getLibrarySnapshotBlocking(identity) ?: return
+        if (_playlists.value.isEmpty() && snap.playlists.isNotEmpty()) {
+            _playlists.value = snap.playlists.map { it.toModel() }
+        }
+        if (_playlistOwned.value.isEmpty() && snap.ownedMap.isNotEmpty()) {
+            _playlistOwned.value = snap.ownedMap
+        }
+        if (_library.value !is UiState.Success) {
+            val cachedPage = snap.toLibraryPage()
+            if (!cachedPage.isEmpty) {
+                LikeState.seedLiked(cachedPage.likedSongs.mapTo(HashSet()) { it.videoId })
+                _library.value = UiState.Success(cachedPage)
+            }
+        }
+    }
+
+    /** Refreshes cached/stale tabs, open playlist pages, and downloads after reconnecting. */
+    private fun onConnectivityRestored() {
+        val app = getApplication<Application>()
+        Downloads.onConnectivityRestored(app)
+        if (homeStale || _home.value is UiState.Error || (_home.value is UiState.Loading && homeContinuation == null)) {
+            homeStale = false
+            if (_home.value is UiState.Success) refresh(Feed.HOME) else loadHome()
+        }
+        if (_explore.value is UiState.Error) {
+            loadExplore()
+        }
+        if (AppSettings.spotifySpdcToken.value.isNotBlank()) {
+            viewModelScope.launch { SpotifyAccount.refresh(true) }
+        }
+        if (_signedIn.value && (libraryStale || _library.value is UiState.Error || _playlists.value.isEmpty())) {
+            libraryStale = false
+            if (_library.value is UiState.Success) {
+                refresh(Feed.LIBRARY)
+                loadPlaylists()
+            } else {
+                loadLibrary()
+                loadAccount()
+                loadPlaylists()
+            }
+        }
+        val openPages = _detailStack.value.filter { page ->
+            !page.browseId.startsWith("local:") &&
+                remoteLibrary(page.browseId) == null &&
+                page.type != BrowseType.ARTIST
+        }
+        viewModelScope.launch {
+            val ytList = if (_signedIn.value) _playlists.value else emptyList()
+            val spList = if (AppSettings.spotifySpdcToken.value.isNotBlank()) SpotifyAccount.playlists.value else emptyList()
+            prefetchPlaylistsForOffline(listenerKey(), ytPlaylists = ytList, spotifyPlaylists = spList)
+        }
+        openPages.forEach { page -> refreshOpenDetailInPlace(page) }
+    }
+
     /** Call when the home tab becomes visible. */
     fun onHomeShown() {
-        if (_home.value is UiState.Loading) {
+        if (_home.value is UiState.Loading || _home.value is UiState.Error) {
             loadHome()
             return
         }
@@ -2012,6 +2113,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun refresh(feed: Feed) {
         if (feed in _refreshing.value) return
+        if (NetworkMonitor.isCurrentlyOffline()) {
+            when (feed) {
+                Feed.HOME -> homeStale = true
+                Feed.LIBRARY -> libraryStale = true
+                else -> Unit
+            }
+            return
+        }
         if (feed == Feed.LIBRARY) {
             viewModelScope.launch { SpotifyAccount.refresh(AppSettings.spotifySpdcToken.value.isNotBlank()) }
         }
@@ -2101,7 +2210,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun loadExplore() {
-        _explore.value = UiState.Loading
+        if (_explore.value !is UiState.Success) _explore.value = UiState.Loading
+        if (NetworkMonitor.isCurrentlyOffline()) {
+            if (_explore.value !is UiState.Success) {
+                _explore.value = UiState.Error(text(R.string.no_internet_connection))
+            }
+            return
+        }
         viewModelScope.launch { fetchExplore() }
     }
 
@@ -2116,7 +2231,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             },
             onFailure = { UiState.Error(it.friendly()) },
         )
-        _explore.value = state
+        if (state is UiState.Success || _explore.value !is UiState.Success) {
+            _explore.value = state
+        }
         if (state is UiState.Success) {
             viewModelScope.launch { com.music.raaga.data.FeedCache.saveCachedExplore(state.data) }
         }
@@ -2181,7 +2298,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun loadHome() {
         val identity = listenerKey()
         val generation = homeLoadGeneration.incrementAndGet()
-        _home.value = UiState.Loading
+        if (_home.value !is UiState.Success) _home.value = UiState.Loading
+        if (NetworkMonitor.isCurrentlyOffline()) {
+            homeStale = true
+            viewModelScope.launch {
+                val cached = com.music.raaga.data.FeedCache.getCachedHome()
+                if (!cached.isNullOrEmpty() && _home.value !is UiState.Success) {
+                    _home.value = UiState.Success(cached)
+                } else if (_home.value !is UiState.Success) {
+                    _home.value = UiState.Error(text(R.string.no_internet_connection))
+                }
+                _homePendingShelves.value = 0
+                _homeRecentlyPlayedLoading.value = false
+            }
+            return
+        }
         homeContinuation = null
         homeSeenTitles.clear()
         _homeLoadingMore.value = false
@@ -2333,9 +2464,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun loadLibrary() {
+        NetworkMonitor.refreshNow()
         if (!_signedIn.value) return
         val identity = listenerKey()
-        _library.value = UiState.Loading
+        hydrateListenerFromDisk(identity)
+        if (NetworkMonitor.isCurrentlyOffline()) {
+            libraryStale = true
+            if (_library.value !is UiState.Success) {
+                _library.value = UiState.Error(text(R.string.no_internet_connection))
+            }
+            return
+        }
+        if (_library.value !is UiState.Success) _library.value = UiState.Loading
         viewModelScope.launch { fetchLibrary(identity) }
     }
 
@@ -2347,10 +2487,34 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 // this ViewModel's scope, so it is cancelled with the screen and
                 // a liked track past the first page still reads as liked.
                 page.likedContinuation?.let { token -> syncLikedMusic(identity, token) }
-                if (page.isEmpty) UiState.Error(text(R.string.library_empty))
-                else UiState.Success(page.copy(likedContinuation = null))
+                if (page.isEmpty) {
+                    if (_library.value is UiState.Success) return
+                    UiState.Error(text(R.string.library_empty))
+                } else {
+                    PlaylistCache.saveLibraryPage(identity, page, _playlistOwned.value)
+                    val shelfPlaylists = page.shelves
+                        .firstOrNull { it.title == YtMusicRepository.PLAYLISTS_SHELF }
+                        ?.items
+                        ?.mapNotNull { item ->
+                            val bid = item.browseId ?: return@mapNotNull null
+                            if (bid.startsWith(SPOTIFY_PAGE_PREFIX)) return@mapNotNull null
+                            UserPlaylist(
+                                playlistId = bid.removePrefix("VL"),
+                                title = item.title,
+                                subtitle = item.subtitle,
+                                thumbnailUrl = item.thumbnailUrl,
+                            )
+                        }.orEmpty()
+                    if (shelfPlaylists.isNotEmpty()) {
+                        prefetchPlaylistsForOffline(identity, ytPlaylists = shelfPlaylists)
+                    }
+                    UiState.Success(page.copy(likedContinuation = null))
+                }
             },
-            onFailure = { UiState.Error(it.friendly()) },
+            onFailure = {
+                if (_library.value is UiState.Success) return
+                UiState.Error(it.friendly())
+            },
         )
         if (identity == listenerKey()) _library.value = next
     }
@@ -3078,6 +3242,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         thumbnailUrl: String? = null,
         type: BrowseType = BrowseType.OTHER,
     ) {
+        NetworkMonitor.refreshNow()
         // A fast double tap used to push two identical loading pages and launch
         // two identical browse requests. Besides wasting the connection, both
         // completions then raced to update every matching browse id in the
@@ -3092,51 +3257,52 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val resolved = browseTypeOf(browseId, type)
-        val isFavoriteMusic = browseId == YtMusicRepository.LIKED_MUSIC ||
-            browseId == "VLLM" ||
-            browseId == "LM" ||
-            title.equals("Liked Music", ignoreCase = true) ||
-            title.equals("Favorite Songs", ignoreCase = true) ||
-            title.equals("Favorite Music", ignoreCase = true)
+        val isFavoriteMusic = isFavoriteMusicBrowse(browseId, title)
         val initialTitle = if (isFavoriteMusic) "Favorite Music" else title
+        val identity = listenerKey()
+        val cachedSnapshot = if (remoteLibrary(browseId) == null &&
+            com.music.raaga.data.spotify.LocalPlaylistStore.getPlaylist(browseId) == null &&
+            Downloads.recordIdOf(browseId) == null &&
+            !browseId.startsWith("local:") &&
+            resolved != BrowseType.ARTIST
+        ) {
+            PlaylistCache.getPlaylistDetailBlocking(identity, browseId)?.takeIf { it.songs.isNotEmpty() }
+                ?: if (isFavoriteMusic) {
+                    PlaylistCache.getLibrarySnapshotBlocking(identity)?.likedSongs
+                        ?.takeIf { it.isNotEmpty() }
+                        ?.let { songs ->
+                            CachedPlaylistDetail(
+                                browseId = browseId,
+                                title = "Favorite Music",
+                                type = BrowseType.PLAYLIST.name,
+                                songs = songs,
+                            )
+                        }
+                } else null
+        } else null
+        cachedSnapshot?.owned?.let { setPlaylistOwned(browseId, it) }
         _detailStack.value += DetailPage(
             browseId = browseId,
-            title = initialTitle,
-            subtitle = subtitle,
-            thumbnailUrl = if (isFavoriteMusic) null else thumbnailUrl,
-            songs = UiState.Loading,
+            title = if (isFavoriteMusic) "Favorite Music" else (cachedSnapshot?.title?.ifBlank { initialTitle } ?: initialTitle),
+            subtitle = cachedSnapshot?.subtitle?.ifBlank { subtitle } ?: subtitle,
+            thumbnailUrl = if (isFavoriteMusic) null else (thumbnailUrl ?: cachedSnapshot?.thumbnailUrl),
+            songs = cachedSnapshot?.let { UiState.Success(it.toSongs()) } ?: UiState.Loading,
             type = resolved,
+            description = cachedSnapshot?.description,
+            library = cachedSnapshot?.library?.toModel(),
         )
         viewModelScope.launch {
             var sections = emptyList<HomeShelf>()
-            // Callers that open an artist from a track — the player, the
-            // long-press menu — only have that track's cover art and its full
-            // credit ("A, B & C") to hand, so the page swaps in the artist's
-            // own picture and name once they arrive.
             var artwork: String? = null
             var name: String? = null
-            /**
-             * The credit line, when the page had to supply its own.
-             *
-             * Only a link tapped outside the app arrives with neither — see
-             * [com.music.raaga.playback.MusicLink]. Every other caller was
-             * looking at a card that already said this.
-             */
             var credit: String? = null
-            /** Set when the track list carries on past its first response. */
             var more: String? = null
-            /** Tracks YouTube offers to round the playlist out — see [DetailPage.suggestedSongs]. */
             var suggested: List<Song> = emptyList()
-            /** Whether the signed-in account made this playlist, when the page said. */
             var owned: Boolean? = null
-            /** Whether this release is already saved — see [DetailPage.library]. */
             var library: LibraryState? = null
-            /** YouTube's own "About" blurb — see [DetailPage.description]. */
             var description: String? = null
-            /** Artist header stats — see [DetailPage.subscriberCountText]. */
             var subscriberCountText: String? = null
             var monthlyListenerCount: String? = null
-            /** Whether this artist is subscribed to — see [DetailPage.subscription]. */
             var subscription: SubscriptionState? = null
             val remote = remoteLibrary(browseId)
             val localPlaylist = com.music.raaga.data.spotify.LocalPlaylistStore.getPlaylist(browseId)
@@ -3169,65 +3335,72 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
                 resolved == BrowseType.ARTIST -> {
-                    YtMusicRepository.artistPage(browseId).fold(
-                        onSuccess = { page ->
-                            sections = page.sections
-                            artwork = page.thumbnailUrl
-                            name = page.name
-                            description = page.description
-                            subscriberCountText = page.subscriberCountText
-                            monthlyListenerCount = page.monthlyListenerCount
-                            subscription = page.subscription
-                            if (page.songs.isEmpty()) {
-                                UiState.Error(text(R.string.no_tracks_here))
-                            } else {
-                                UiState.Success(page.songs.withArtwork(thumbnailUrl ?: artwork))
-                            }
-                        },
-                        onFailure = { UiState.Error(it.friendly()) },
-                    )
+                    if (NetworkMonitor.isCurrentlyOffline()) {
+                        UiState.Error(text(R.string.no_internet_connection))
+                    } else {
+                        YtMusicRepository.artistPage(browseId).fold(
+                            onSuccess = { page ->
+                                sections = page.sections
+                                artwork = page.thumbnailUrl
+                                name = page.name
+                                description = page.description
+                                subscriberCountText = page.subscriberCountText
+                                monthlyListenerCount = page.monthlyListenerCount
+                                subscription = page.subscription
+                                if (page.songs.isEmpty()) {
+                                    UiState.Error(text(R.string.no_tracks_here))
+                                } else {
+                                    UiState.Success(page.songs.withArtwork(thumbnailUrl ?: artwork))
+                                }
+                            },
+                            onFailure = { UiState.Error(it.friendly()) },
+                        )
+                    }
                 }
                 else -> {
-                    YtMusicRepository.browseSongs(browseId).fold(
-                        onSuccess = { page ->
-                            // Free here — the page that returned these rows is
-                            // the one thing that states who made the playlist,
-                            // so its own menu never has to go and ask. Recorded
-                            // even when the listing came back empty.
-                            page.owned?.let { setPlaylistOwned(browseId, it) }
-                            owned = page.owned
-                            // Only for the caller that had nothing: a card's own
-                            // title is what the user just tapped, and must not
-                            // be swapped for the header's wording underneath them.
-                            page.header?.let { header ->
-                                if (title.isBlank()) name = header.title
-                                // Album cards often only carry the artist, while
-                                // the page header also carries the release year.
-                                // Prefer that richer line so the year appears
-                                // directly below the artist on the album page.
-                                if (resolved == BrowseType.ALBUM && header.subtitle.isNotBlank()) {
-                                    credit = header.subtitle
-                                } else if (subtitle.isBlank()) {
-                                    credit = header.subtitle
-                                }
-                                if (thumbnailUrl == null) artwork = header.thumbnailUrl
+                    val effectiveCache = cachedSnapshot ?: if (resolved == BrowseType.PLAYLIST) {
+                        downloadedPlaylist(browseId).takeIf { it.isNotEmpty() }?.let { localSongs ->
+                            CachedPlaylistDetail(
+                                browseId = browseId,
+                                title = initialTitle,
+                                subtitle = subtitle,
+                                thumbnailUrl = thumbnailUrl,
+                                type = BrowseType.PLAYLIST.name,
+                                songs = localSongs.map { com.music.raaga.data.CachedSong.from(it) },
+                            )
+                        }
+                    } else null
+                    val cachedSongs = effectiveCache?.toSongs()?.ifEmpty { null }
+                    if (cachedSongs != null && cachedSnapshot == null) {
+                        _detailStack.value = _detailStack.value.map {
+                            if (it.browseId == browseId && it.songs is UiState.Loading) {
+                                it.copy(songs = UiState.Success(cachedSongs))
+                            } else it
+                        }
+                    }
+                    if (NetworkMonitor.isCurrentlyOffline()) {
+                        if (cachedSongs == null) {
+                            _detailStack.value = _detailStack.value.map {
+                                if (it.browseId == browseId && it.songs !is UiState.Success) {
+                                    it.copy(songs = UiState.Error(text(R.string.no_internet_connection)))
+                                } else it
                             }
-                            description = page.description
-                            if (page.songs.isEmpty()) {
-                                if (resolved == BrowseType.PLAYLIST && owned == true) UiState.Success(emptyList())
-                                else UiState.Error(text(R.string.no_tracks_here))
-                            } else {
-                                more = page.continuation
-                                suggested = page.suggested.withArtwork(thumbnailUrl ?: artwork)
-                                library = page.library
-                                UiState.Success(page.songs.withArtwork(thumbnailUrl ?: artwork))
-                            }
-                        },
-                        onFailure = { UiState.Error(it.friendly()) },
+                        }
+                        return@launch
+                    }
+                    fetchYtDetailIntoStack(
+                        identity = identity,
+                        browseId = browseId,
+                        fallbackTitle = initialTitle,
+                        fallbackSubtitle = subtitle,
+                        fallbackArtwork = thumbnailUrl,
+                        resolved = resolved,
+                        isFavoriteMusic = isFavoriteMusic,
+                        hasCache = cachedSongs != null,
                     )
+                    return@launch
                 }
             }
-            // Update by id — the user may have pushed another page meanwhile.
             _detailStack.value = _detailStack.value.map {
                 if (it.browseId == browseId && it.songs is UiState.Loading) {
                     val resolvedTitle = if (isFavoriteMusic) "Favorite Music" else (name ?: it.title)
@@ -3248,22 +3421,190 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     it
                 }
             }
-            // Only once the first page is on screen: [fillIn] appends to it,
-            // and has nothing to append to before this.
-            val fillJob = more?.let { fillIn(browseId, it, thumbnailUrl ?: artwork) }
-
-            // A playlist the user can add to gets suggestions even where
-            // YouTube offered none. YouTube's own arrive after the last page
-            // of a long playlist (see [fillIn]), so a playlist still filling
-            // in is given the chance to bring them first.
-            val editable = state is UiState.Success && suggested.isEmpty() && (
-                localPlaylist != null ||
-                    (resolved == BrowseType.PLAYLIST && (owned ?: _playlistOwned.value[browseId]) == true)
-                )
+            val editable = state is UiState.Success && suggested.isEmpty() && localPlaylist != null
             if (editable) {
-                fillJob?.join()
                 suggestFor(browseId)
             }
+        }
+    }
+
+    private fun isFavoriteMusicBrowse(browseId: String, title: String): Boolean =
+        browseId == YtMusicRepository.LIKED_MUSIC ||
+            browseId == "VLLM" ||
+            browseId == "LM" ||
+            title.equals("Liked Music", ignoreCase = true) ||
+            title.equals("Favorite Songs", ignoreCase = true) ||
+            title.equals("Favorite Music", ignoreCase = true)
+
+    private fun refreshOpenDetailInPlace(page: DetailPage) {
+        if (NetworkMonitor.isCurrentlyOffline()) return
+        if (page.browseId.startsWith(SPOTIFY_PAGE_PREFIX)) {
+            viewModelScope.launch {
+                loadSpotifyIntoPage(
+                    browseId = page.browseId,
+                    initialTitle = page.title,
+                    initialSubtitle = page.subtitle,
+                    initialArtwork = page.thumbnailUrl,
+                    hasCache = page.songs is UiState.Success && page.songs.data.isNotEmpty(),
+                )
+            }
+            return
+        }
+        val isFavoriteMusic = isFavoriteMusicBrowse(page.browseId, page.title)
+        val hasCache = page.songs is UiState.Success && page.songs.data.isNotEmpty()
+        viewModelScope.launch {
+            fetchYtDetailIntoStack(
+                identity = listenerKey(),
+                browseId = page.browseId,
+                fallbackTitle = page.title,
+                fallbackSubtitle = page.subtitle,
+                fallbackArtwork = page.thumbnailUrl,
+                resolved = page.type,
+                isFavoriteMusic = isFavoriteMusic,
+                hasCache = hasCache,
+            )
+        }
+    }
+
+    private suspend fun fetchYtDetailIntoStack(
+        identity: String?,
+        browseId: String,
+        fallbackTitle: String,
+        fallbackSubtitle: String,
+        fallbackArtwork: String?,
+        resolved: BrowseType,
+        isFavoriteMusic: Boolean,
+        hasCache: Boolean,
+    ) {
+        var artwork: String? = null
+        var name: String? = null
+        var credit: String? = null
+        var more: String? = null
+        var suggested: List<Song> = emptyList()
+        var owned: Boolean? = null
+        var library: LibraryState? = null
+        var description: String? = null
+        var shouldFillSequentially = false
+
+        val state: UiState<List<Song>>? = YtMusicRepository.browseSongs(browseId).fold(
+            onSuccess = { page ->
+                page.owned?.let { setPlaylistOwned(browseId, it) }
+                owned = page.owned
+                page.header?.let { header ->
+                    if (fallbackTitle.isBlank()) name = header.title
+                    if (resolved == BrowseType.ALBUM && header.subtitle.isNotBlank()) {
+                        credit = header.subtitle
+                    } else if (fallbackSubtitle.isBlank()) {
+                        credit = header.subtitle
+                    }
+                    if (fallbackArtwork == null) artwork = header.thumbnailUrl
+                }
+                description = page.description
+                if (page.songs.isEmpty()) {
+                    when {
+                        hasCache -> null
+                        resolved == BrowseType.PLAYLIST && owned == true -> UiState.Success(emptyList())
+                        else -> UiState.Error(text(R.string.no_tracks_here))
+                    }
+                } else {
+                    more = page.continuation
+                    suggested = page.suggested.withArtwork(fallbackArtwork ?: artwork)
+                    library = page.library
+                    shouldFillSequentially = hasCache && more != null
+                    UiState.Success(page.songs.withArtwork(fallbackArtwork ?: artwork))
+                }
+            },
+            onFailure = {
+                if (hasCache) null else UiState.Error(it.friendly())
+            },
+        )
+        if (state == null) return
+
+        val currentStackPage = _detailStack.value.lastOrNull { it.browseId == browseId } ?: return
+        val resolvedTitle = if (isFavoriteMusic) "Favorite Music" else (name ?: currentStackPage.title)
+        val resolvedArtwork = if (isFavoriteMusic) null else (artwork ?: currentStackPage.thumbnailUrl)
+        val resolvedSubtitle = credit ?: currentStackPage.subtitle
+
+        if (shouldFillSequentially && state is UiState.Success) {
+            // While refreshing a cached multi-page playlist online, gather continuations
+            // before swapping the list so a long cached playlist never shrinks mid-refresh.
+            val accumulated = state.data.toMutableList()
+            val known = accumulated.mapTo(HashSet()) { it.videoId }
+            val accumulatedSuggested = suggested.toMutableList()
+            val knownSuggested = accumulatedSuggested.mapTo(HashSet()) { it.videoId }
+            var token = more
+            while (token != null && _detailStack.value.any { it.browseId == browseId }) {
+                val fetched = YtMusicRepository.moreSongs(token).getOrNull() ?: break
+                val added = fetched.songs.filter { known.add(it.videoId) }.withArtwork(fallbackArtwork ?: artwork)
+                val addedSuggested = fetched.suggested
+                    .filter { it.videoId !in known && knownSuggested.add(it.videoId) }
+                    .withArtwork(fallbackArtwork ?: artwork)
+                if (added.isEmpty() && addedSuggested.isEmpty()) break
+                accumulated += added
+                accumulatedSuggested += addedSuggested
+                token = fetched.continuation
+            }
+            if (accumulated.isNotEmpty()) {
+                _detailStack.value = _detailStack.value.map {
+                    if (it.browseId != browseId) it
+                    else it.copy(
+                        songs = UiState.Success(accumulated),
+                        thumbnailUrl = resolvedArtwork,
+                        title = resolvedTitle,
+                        subtitle = resolvedSubtitle,
+                        suggestedSongs = accumulatedSuggested.ifEmpty { it.suggestedSongs },
+                        library = library ?: it.library,
+                        description = description ?: it.description,
+                    )
+                }
+                PlaylistCache.savePlaylistDetail(
+                    listenerKey = identity,
+                    browseId = browseId,
+                    title = resolvedTitle,
+                    subtitle = resolvedSubtitle,
+                    thumbnailUrl = resolvedArtwork ?: artwork,
+                    type = resolved,
+                    songs = accumulated,
+                    description = description,
+                    owned = owned,
+                    library = library,
+                )
+            }
+            return
+        }
+
+        _detailStack.value = _detailStack.value.map {
+            if (it.browseId != browseId) it
+            else it.copy(
+                songs = state,
+                thumbnailUrl = resolvedArtwork,
+                title = resolvedTitle,
+                subtitle = resolvedSubtitle,
+                suggestedSongs = if (suggested.isNotEmpty()) suggested else it.suggestedSongs,
+                library = library ?: it.library,
+                description = description ?: it.description,
+            )
+        }
+        if (state is UiState.Success && state.data.isNotEmpty()) {
+            PlaylistCache.savePlaylistDetail(
+                listenerKey = identity,
+                browseId = browseId,
+                title = resolvedTitle,
+                subtitle = resolvedSubtitle,
+                thumbnailUrl = resolvedArtwork ?: artwork,
+                type = resolved,
+                songs = state.data,
+                description = description,
+                owned = owned,
+                library = library,
+            )
+        }
+        val fillJob = more?.let { fillIn(browseId, it, fallbackArtwork ?: artwork) }
+        val editable = state is UiState.Success && suggested.isEmpty() &&
+            resolved == BrowseType.PLAYLIST && (owned ?: _playlistOwned.value[browseId]) == true
+        if (editable) {
+            fillJob?.join()
+            suggestFor(browseId)
         }
     }
 
@@ -3275,131 +3616,284 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * then arrive in order and swap the rows in place.
      */
     private fun openSpotifyPage(browseId: String, title: String, subtitle: String, thumbnailUrl: String?) {
+        NetworkMonitor.refreshNow()
+        val identity = listenerKey()
+        val cached = PlaylistCache.getPlaylistDetailBlocking(identity, browseId)
+        val cachedSongs = cached?.toSongs()?.ifEmpty { null }
         _detailStack.value += DetailPage(
             browseId = browseId,
-            title = title,
-            subtitle = subtitle,
-            thumbnailUrl = thumbnailUrl,
-            songs = UiState.Loading,
+            title = cached?.title?.ifBlank { title } ?: title,
+            subtitle = cached?.subtitle?.ifBlank { subtitle } ?: subtitle,
+            thumbnailUrl = cached?.thumbnailUrl ?: thumbnailUrl,
+            songs = cachedSongs?.let { UiState.Success(it) } ?: UiState.Loading,
             type = BrowseType.PLAYLIST,
         )
         viewModelScope.launch {
-            val playlistId = browseId.removePrefix(SPOTIFY_PAGE_PREFIX)
-            fun open() = _detailStack.value.any { it.browseId == browseId }
-            fun setSongs(songs: UiState<List<Song>>) {
-                _detailStack.value = _detailStack.value.map {
-                    if (it.browseId == browseId) it.copy(songs = songs) else it
-                }
-            }
-            launch {
-                val cover = runCatching { SpotifyLibrary.cover(playlistId) }.getOrNull() ?: return@launch
-                _detailStack.value = _detailStack.value.map {
-                    if (it.browseId == browseId) it.copy(thumbnailUrl = cover) else it
-                }
-            }
-            val pages = Channel<List<SpotifyTrack>>(Channel.UNLIMITED)
-            val tracksFlow = MutableStateFlow<List<SpotifyTrack>>(emptyList())
-            val fetchDone = MutableStateFlow(false)
-            var seededCount = 0
-            val seededRows = MutableStateFlow<List<Song>>(emptyList())
-            var fetchError: Throwable? = null
-
-            val fetchJob = launch(Dispatchers.IO) {
-                try {
-                    SpotifyLibrary.tracks(playlistId) { soFar ->
-                        pages.trySend(soFar)
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (t: Throwable) {
-                    fetchError = t
-                } finally {
-                    pages.close()
-                }
-            }
-
-            val seedJob = launch {
-                try {
-                    for (soFar in pages) {
-                        if (!open()) break
-                        if (soFar.size > seededCount) {
-                            val added = soFar.subList(seededCount, soFar.size).map { SpotifyImporter.resolveRow(it) }
-                            seededCount = soFar.size
-                            seededRows.value = seededRows.value + added
-                            _detailStack.update { stack ->
-                                stack.map { page ->
-                                    if (page.browseId != browseId) page
-                                    else {
-                                        val existing = (page.songs as? UiState.Success<List<Song>>)?.data.orEmpty()
-                                        page.copy(songs = UiState.Success(existing + added))
-                                    }
-                                }
-                            }
-                            tracksFlow.value = soFar
-                        }
-                    }
-                } finally {
-                    fetchDone.value = true
-                }
-            }
-
-            var lastKey: List<Any?>? = null
-            var cachedOrder = emptyList<Int>()
-            matchSpotifyRowsStreaming(
-                tracksFlow = tracksFlow,
-                fetchDone = fetchDone,
-                parallelism = SPOTIFY_MATCH_PARALLELISM,
-                order = { snapshot ->
-                    val sort = AppSettings.detailSongSorts.value[browseId] ?: SongSort.DEFAULT
-                    val query = DetailFilter.queries.value[browseId]
-                    val anchor = DetailFilter.scrollPositions.value[browseId] ?: 0
-                    val key = listOf<Any?>(sort, query, anchor, snapshot.size)
-                    if (key != lastKey) {
-                        lastKey = key
-                        val rowsForSnapshot = seededRows.value.let {
-                            when {
-                                it.size == snapshot.size -> it
-                                it.size > snapshot.size -> it.subList(0, snapshot.size)
-                                else -> snapshot.map { t -> SpotifyImporter.resolveRow(t) }
-                            }
-                        }
-                        cachedOrder = rowsForSnapshot.visibleOrder(sort, query, browseId, anchor)
-                    }
-                    cachedOrder
-                },
-                active = ::open,
-                isAlreadyMatched = { _, track -> !SpotifyImporter.resolveRow(track).isMatchPending },
-            ) { rowIndex, track, found ->
-                val stableId = track.id ?: "${track.title}:${track.artist}"
-                _detailStack.update { stack ->
-                    stack.map { page ->
-                        if (page.browseId != browseId) return@map page
-                        val list = (page.songs as? UiState.Success<List<Song>>)?.data ?: return@map page
-                        val at = if (rowIndex in list.indices && list[rowIndex].videoId == SPOTIFY_PENDING_PREFIX + stableId) {
-                            rowIndex
-                        } else {
-                            list.indexOfFirst { it.videoId == SPOTIFY_PENDING_PREFIX + stableId }
-                        }
-                        if (at >= 0) page.copy(songs = UiState.Success(list.toMutableList().also { it[at] = found })) else page
+            if (NetworkMonitor.isCurrentlyOffline()) {
+                if (cachedSongs == null) {
+                    _detailStack.value = _detailStack.value.map {
+                        if (it.browseId == browseId && it.songs !is UiState.Success) {
+                            it.copy(songs = UiState.Error(text(R.string.no_internet_connection)))
+                        } else it
                     }
                 }
-                open()
-            }
-
-            if (!open()) {
-                fetchJob.cancel()
-                seedJob.cancel()
                 return@launch
             }
-            fetchJob.join()
-            seedJob.join()
-            if (tracksFlow.value.isEmpty() && open()) {
-                val err = fetchError
-                if (err != null) {
-                    setSongs(UiState.Error(err.message ?: text(R.string.failed)))
-                } else {
-                    setSongs(UiState.Success(emptyList()))
+            loadSpotifyIntoPage(
+                browseId = browseId,
+                initialTitle = cached?.title?.ifBlank { title } ?: title,
+                initialSubtitle = cached?.subtitle?.ifBlank { subtitle } ?: subtitle,
+                initialArtwork = cached?.thumbnailUrl ?: thumbnailUrl,
+                hasCache = cachedSongs != null,
+            )
+        }
+    }
+
+    private suspend fun loadSpotifyIntoPage(
+        browseId: String,
+        initialTitle: String,
+        initialSubtitle: String,
+        initialArtwork: String?,
+        hasCache: Boolean,
+    ) = coroutineScope {
+        val identity = listenerKey()
+        val playlistId = browseId.removePrefix(SPOTIFY_PAGE_PREFIX)
+        fun open() = _detailStack.value.any { it.browseId == browseId }
+        fun setSongs(songs: UiState<List<Song>>) {
+            _detailStack.value = _detailStack.value.map {
+                if (it.browseId == browseId) it.copy(songs = songs) else it
+            }
+        }
+        var currentArtwork = initialArtwork
+        launch {
+            val cover = runCatching { SpotifyLibrary.cover(playlistId) }.getOrNull() ?: return@launch
+            currentArtwork = cover
+            _detailStack.value = _detailStack.value.map {
+                if (it.browseId == browseId) it.copy(thumbnailUrl = cover) else it
+            }
+        }
+        val pages = Channel<List<SpotifyTrack>>(Channel.UNLIMITED)
+        val tracksFlow = MutableStateFlow<List<SpotifyTrack>>(emptyList())
+        val fetchDone = MutableStateFlow(false)
+        var seededCount = 0
+        val seededRows = MutableStateFlow<List<Song>>(emptyList())
+        var fetchError: Throwable? = null
+
+        val fetchJob = launch(Dispatchers.IO) {
+            try {
+                SpotifyLibrary.tracks(playlistId) { soFar ->
+                    pages.trySend(soFar)
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                fetchError = t
+            } finally {
+                pages.close()
+            }
+        }
+
+        val seedJob = launch {
+            try {
+                for (soFar in pages) {
+                    if (!open()) break
+                    if (soFar.size > seededCount) {
+                        val added = soFar.subList(seededCount, soFar.size).map { SpotifyImporter.resolveRow(it) }
+                        val replaceCachedOnFirstPage = seededCount == 0 && hasCache
+                        seededCount = soFar.size
+                        seededRows.value = seededRows.value + added
+                        val snapshotList = seededRows.value
+                        _detailStack.update { stack ->
+                            stack.map { page ->
+                                if (page.browseId != browseId) page
+                                else if (replaceCachedOnFirstPage) {
+                                    page.copy(songs = UiState.Success(snapshotList))
+                                } else {
+                                    val existing = (page.songs as? UiState.Success<List<Song>>)?.data.orEmpty()
+                                    page.copy(songs = UiState.Success(existing + added))
+                                }
+                            }
+                        }
+                        if (!hasCache && seededCount == added.size) {
+                            // Persist initial uncached rows immediately so leaving early
+                            // or losing connectivity mid-match still leaves the playlist browsable offline.
+                            viewModelScope.launch(Dispatchers.IO) {
+                                PlaylistCache.savePlaylistDetail(
+                                    listenerKey = identity,
+                                    browseId = browseId,
+                                    title = initialTitle,
+                                    subtitle = initialSubtitle,
+                                    thumbnailUrl = currentArtwork,
+                                    type = BrowseType.PLAYLIST,
+                                    songs = snapshotList,
+                                    owned = SpotifyAccount.ownsPage(browseId),
+                                )
+                            }
+                        }
+                        tracksFlow.value = soFar
+                    }
+                }
+            } finally {
+                fetchDone.value = true
+            }
+        }
+
+        var lastKey: List<Any?>? = null
+        var cachedOrder = emptyList<Int>()
+        matchSpotifyRowsStreaming(
+            tracksFlow = tracksFlow,
+            fetchDone = fetchDone,
+            parallelism = SPOTIFY_MATCH_PARALLELISM,
+            order = { snapshot ->
+                val sort = AppSettings.detailSongSorts.value[browseId] ?: SongSort.DEFAULT
+                val query = DetailFilter.queries.value[browseId]
+                val anchor = DetailFilter.scrollPositions.value[browseId] ?: 0
+                val key = listOf<Any?>(sort, query, anchor, snapshot.size)
+                if (key != lastKey) {
+                    lastKey = key
+                    val rowsForSnapshot = seededRows.value.let {
+                        when {
+                            it.size == snapshot.size -> it
+                            it.size > snapshot.size -> it.subList(0, snapshot.size)
+                            else -> snapshot.map { t -> SpotifyImporter.resolveRow(t) }
+                        }
+                    }
+                    cachedOrder = rowsForSnapshot.visibleOrder(sort, query, browseId, anchor)
+                }
+                cachedOrder
+            },
+            active = ::open,
+            isAlreadyMatched = { _, track -> !SpotifyImporter.resolveRow(track).isMatchPending },
+        ) { rowIndex, track, found ->
+            val stableId = track.id ?: "${track.title}:${track.artist}"
+            _detailStack.update { stack ->
+                stack.map { page ->
+                    if (page.browseId != browseId) return@map page
+                    val list = (page.songs as? UiState.Success<List<Song>>)?.data ?: return@map page
+                    val at = if (rowIndex in list.indices && list[rowIndex].videoId == SPOTIFY_PENDING_PREFIX + stableId) {
+                        rowIndex
+                    } else {
+                        list.indexOfFirst { it.videoId == SPOTIFY_PENDING_PREFIX + stableId }
+                    }
+                    if (at >= 0) page.copy(songs = UiState.Success(list.toMutableList().also { it[at] = found })) else page
+                }
+            }
+            open()
+        }
+
+        if (!open()) {
+            fetchJob.cancel()
+            seedJob.cancel()
+            return@coroutineScope
+        }
+        fetchJob.join()
+        seedJob.join()
+        val liveSongs = (_detailStack.value.lastOrNull { it.browseId == browseId }?.songs as? UiState.Success)?.data
+            ?.takeIf { it.isNotEmpty() }
+            ?: seededRows.value
+        if (tracksFlow.value.isNotEmpty() && liveSongs.isNotEmpty()) {
+            PlaylistCache.savePlaylistDetail(
+                listenerKey = identity,
+                browseId = browseId,
+                title = initialTitle,
+                subtitle = initialSubtitle,
+                thumbnailUrl = currentArtwork,
+                type = BrowseType.PLAYLIST,
+                songs = liveSongs,
+                owned = SpotifyAccount.ownsPage(browseId),
+            )
+        } else if (tracksFlow.value.isEmpty() && open() && !hasCache) {
+            val err = fetchError
+            if (err != null) {
+                setSongs(
+                    UiState.Error(
+                        if (NetworkMonitor.isCurrentlyOffline()) text(R.string.no_internet_connection)
+                        else err.friendly(),
+                    ),
+                )
+            } else {
+                setSongs(UiState.Success(emptyList()))
+            }
+        }
+    }
+
+    private var playlistPrefetchJob: Job? = null
+    private val playlistPrefetchMutex = kotlinx.coroutines.sync.Mutex()
+    private val PLAYLIST_PREFETCH_TTL_MS = 6L * 60L * 60L * 1000L
+    private val MAX_PREFETCH_YT_PLAYLISTS = 10
+    private val MAX_PREFETCH_SPOTIFY_PLAYLISTS = 6
+
+    private fun prefetchPlaylistsForOffline(
+        identity: String?,
+        ytPlaylists: List<UserPlaylist> = emptyList(),
+        spotifyPlaylists: List<com.music.raaga.data.spotify.SpotifyPlaylist> = emptyList(),
+    ) {
+        if (NetworkMonitor.isCurrentlyOffline()) return
+        if (ytPlaylists.isEmpty() && spotifyPlaylists.isEmpty()) return
+        playlistPrefetchJob = viewModelScope.launch(Dispatchers.IO) {
+            playlistPrefetchMutex.lock()
+            try {
+                val now = System.currentTimeMillis()
+                ytPlaylists
+                    .filter { !it.isSpotify && it.pageId != YtMusicRepository.LIKED_MUSIC }
+                    .distinctBy { it.pageId }
+                    .take(MAX_PREFETCH_YT_PLAYLISTS)
+                    .forEach { pl ->
+                        if (NetworkMonitor.isCurrentlyOffline()) return@launch
+                        val existing = PlaylistCache.getPlaylistDetailBlocking(identity, pl.pageId)
+                        if (existing != null && existing.songs.isNotEmpty() && now - existing.updatedAtMs < PLAYLIST_PREFETCH_TTL_MS) {
+                            return@forEach
+                        }
+                        YtMusicRepository.browseSongs(pl.pageId).onSuccess { page ->
+                            if (page.songs.isNotEmpty()) {
+                                val fallbackArt = pl.thumbnailUrl ?: page.header?.thumbnailUrl
+                                PlaylistCache.savePlaylistDetail(
+                                    listenerKey = identity,
+                                    browseId = pl.pageId,
+                                    title = pl.title.ifBlank { page.header?.title.orEmpty() },
+                                    subtitle = pl.subtitle.ifBlank { page.header?.subtitle.orEmpty() },
+                                    thumbnailUrl = fallbackArt,
+                                    type = BrowseType.PLAYLIST,
+                                    songs = page.songs.withArtwork(fallbackArt),
+                                    description = page.description,
+                                    owned = page.owned,
+                                    library = page.library,
+                                )
+                            }
+                        }
+                        delay(200)
+                    }
+                spotifyPlaylists
+                    .distinctBy { it.id }
+                    .take(MAX_PREFETCH_SPOTIFY_PLAYLISTS)
+                    .forEach { sp ->
+                        if (NetworkMonitor.isCurrentlyOffline()) return@launch
+                        val browseId = SPOTIFY_PAGE_PREFIX + sp.id
+                        val existing = PlaylistCache.getPlaylistDetailBlocking(identity, browseId)
+                        val existingHasMatches = existing?.songs?.any { !it.videoId.startsWith(SPOTIFY_PENDING_PREFIX) } == true
+                        if (existing != null && existing.songs.isNotEmpty() &&
+                            (existingHasMatches || now - existing.updatedAtMs < PLAYLIST_PREFETCH_TTL_MS)
+                        ) {
+                            return@forEach
+                        }
+                        val fetched = runCatching { SpotifyLibrary.tracks(sp.id) }.getOrNull().orEmpty()
+                        if (fetched.isNotEmpty()) {
+                            val rows = fetched.map { SpotifyImporter.resolveRow(it) }
+                            PlaylistCache.savePlaylistDetail(
+                                listenerKey = identity,
+                                browseId = browseId,
+                                title = sp.name,
+                                subtitle = sp.owner.orEmpty(),
+                                thumbnailUrl = sp.imageUrl,
+                                type = BrowseType.PLAYLIST,
+                                songs = rows,
+                                owned = SpotifyAccount.ownsPage(browseId),
+                            )
+                        }
+                        delay(200)
+                    }
+            } finally {
+                playlistPrefetchMutex.unlock()
             }
         }
     }
@@ -3508,7 +4002,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             delay(150)
             var next: String? = token
             while (next != null) {
-                val fetched = YtMusicRepository.moreSongs(next).getOrNull() ?: return@launch
+                val fetched = YtMusicRepository.moreSongs(next).getOrNull() ?: break
                 val stack = _detailStack.value
                 val index = stack.indexOfFirst { it.browseId == browseId }
                 if (index < 0) return@launch
@@ -3518,17 +4012,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val added = fetched.songs
                     .filter { known.add(it.videoId) }
                     .withArtwork(artworkFallback)
-                // Suggestions can arrive on a later page than the real
-                // tracks, once the playlist's own continuation runs dry —
-                // see parsePlaylistShelf — so they're tracked separately
-                // rather than folded into [known].
                 val knownSuggested = current.suggestedSongs.mapTo(HashSet()) { it.videoId }
                 val addedSuggested = fetched.suggested
                     .filter { it.videoId !in known && knownSuggested.add(it.videoId) }
                     .withArtwork(artworkFallback)
-                // A page with nothing new on it means the feed has looped back
-                // rather than run dry with a token still attached.
-                if (added.isEmpty() && addedSuggested.isEmpty()) return@launch
+                if (added.isEmpty() && addedSuggested.isEmpty()) break
                 _detailStack.value = stack.toMutableList().also {
                     it[index] = current.copy(
                         songs = UiState.Success(existing + added),
@@ -3537,6 +4025,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 next = fetched.continuation
             }
+            persistOpenDetailToCache(browseId)
         }
 
     /**
@@ -3607,8 +4096,64 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     LocalMediaRepository.getLocalMusic(context)
                         .ifEmpty { error(text(R.string.no_local_audio_found)) }
                 }
-                browseId.startsWith(SPOTIFY_PAGE_PREFIX) -> runCatching { spotifySongs(browseId) }
-                else -> YtMusicRepository.allSongs(browseId)
+                browseId.startsWith(SPOTIFY_PAGE_PREFIX) -> {
+                    val scope = listenerKey()
+                    val cached = PlaylistCache.getPlaylistDetail(scope, browseId)?.toSongs()?.ifEmpty { null }
+                    if (NetworkMonitor.isCurrentlyOffline()) {
+                        cached?.let { Result.success(it) }
+                            ?: Result.failure(IllegalStateException(text(R.string.no_internet_connection)))
+                    } else {
+                        runCatching { spotifySongs(browseId) }
+                            .onSuccess { fetched ->
+                                if (fetched.isNotEmpty()) {
+                                    val meta = _playlists.value.firstOrNull { it.playlistId == browseId }
+                                    PlaylistCache.savePlaylistDetail(
+                                        listenerKey = scope,
+                                        browseId = browseId,
+                                        title = meta?.title.orEmpty(),
+                                        subtitle = meta?.subtitle.orEmpty(),
+                                        thumbnailUrl = artworkFallback ?: meta?.thumbnailUrl,
+                                        type = BrowseType.PLAYLIST,
+                                        songs = fetched,
+                                        owned = SpotifyAccount.ownsPage(browseId),
+                                    )
+                                }
+                            }
+                            .recoverCatching { err -> cached ?: throw err }
+                    }
+                }
+                else -> {
+                    val scope = listenerKey()
+                    val cached = PlaylistCache.getPlaylistDetail(scope, browseId)?.toSongs()?.ifEmpty { null }
+                        ?: (if (isFavoriteMusicBrowse(browseId, "")) {
+                            PlaylistCache.getLibrarySnapshotBlocking(scope)?.likedSongs
+                                ?.map { it.toModel() }
+                                ?.ifEmpty { null }
+                        } else null)
+                        ?: Downloads.recordIdOf(browseId)?.let { Downloads.getCollectionSongs(context, it).ifEmpty { null } }
+                    if (NetworkMonitor.isCurrentlyOffline()) {
+                        cached?.let { Result.success(it) }
+                            ?: Result.failure(IllegalStateException(text(R.string.no_internet_connection)))
+                    } else {
+                        YtMusicRepository.allSongs(browseId)
+                            .onSuccess { fetched ->
+                                if (fetched.isNotEmpty()) {
+                                    val meta = _playlists.value.firstOrNull { it.browseId == browseId }
+                                    PlaylistCache.savePlaylistDetail(
+                                        listenerKey = scope,
+                                        browseId = browseId,
+                                        title = meta?.title.orEmpty(),
+                                        subtitle = meta?.subtitle.orEmpty(),
+                                        thumbnailUrl = artworkFallback ?: meta?.thumbnailUrl,
+                                        type = browseTypeOf(browseId),
+                                        songs = fetched,
+                                        owned = _playlistOwned.value[browseId],
+                                    )
+                                }
+                            }
+                            .recoverCatching { err -> cached ?: throw err }
+                    }
+                }
             }
             onResult(result.map { it.withArtwork(artworkFallback) })
         }
@@ -3987,6 +4532,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun forgetListenerCache(accountId: String) {
         listenerCache.keys -= listenerCacheKeysOf(listenerCache.keys, accountId).toSet()
+        viewModelScope.launch { PlaylistCache.removeListenerCache(accountId) }
     }
 
     private fun clearListenerState(restoreCached: Boolean = false) {
@@ -4000,12 +4546,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _songMenu.value = null
         _library.value = UiState.Loading
         _history.value = UiState.Loading
-        if (restoreCached) listenerCache[listenerKey()]?.let { cached ->
-            _account.value = cached.account
-            _library.value = cached.library
-            _history.value = cached.history
-            _playlists.value = cached.playlists
-            _playlistOwned.value = cached.owned
+        if (restoreCached) {
+            listenerCache[listenerKey()]?.let { cached ->
+                _account.value = cached.account
+                _library.value = cached.library
+                _history.value = cached.history
+                _playlists.value = cached.playlists
+                _playlistOwned.value = cached.owned
+            }
+            hydrateListenerFromDisk(listenerKey())
         }
     }
 
@@ -4040,6 +4589,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { runCatching { com.music.raaga.data.listentogether.ListenTogether.leaveParty() } }
         authStore.signOut()
         listenerCache.clear()
+        viewModelScope.launch { PlaylistCache.clearAllListenerCaches() }
         Innertube.cookie = null
         // The mirror image: verdicts reached with a session in hand say nothing
         // about what an anonymous walk will be told, and the clients stood down
@@ -4067,7 +4617,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun Throwable.friendly(): String = when {
-        message?.contains("resolve host", true) == true ||
+        NetworkMonitor.isCurrentlyOffline() ||
+            this is java.net.UnknownHostException ||
+            this is java.net.ConnectException ||
+            this is java.net.NoRouteToHostException ||
+            this is java.net.SocketTimeoutException ||
+            message?.contains("resolve host", true) == true ||
             message?.contains("Unable to resolve", true) == true -> text(R.string.no_internet_connection)
         message?.contains("401") == true || message?.contains("403") == true ->
             text(R.string.youtube_request_rejected)

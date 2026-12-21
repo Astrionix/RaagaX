@@ -1,5 +1,6 @@
 package com.music.raaga.playback
 
+import com.music.raaga.data.NetworkMonitor
 import com.music.raaga.data.aifilter.AiSongs
 import com.music.raaga.playback.audio.AudioDiagnostics
 
@@ -779,6 +780,7 @@ class PlaybackService : MediaLibraryService() {
             // Smart Cast fallback for offline/cached tracks: resolve remote stream
             val videoId = item.mediaId
             if (videoId.isNotBlank()) {
+                if (NetworkMonitor.isCurrentlyOffline()) return@withContext null
                 val cleanId = videoId.removePrefix("file://").removePrefix("content://")
                 val remoteUrl: String? = try {
                     StreamResolver.resolve(cleanId)
@@ -1058,6 +1060,32 @@ class PlaybackService : MediaLibraryService() {
                 }
             }
             blockedArtistSkipStreak = 0
+
+            if (NetworkMonitor.isCurrentlyOffline() &&
+                mediaItem != null &&
+                !isItemPlayableOffline(mediaItem)
+            ) {
+                val nextIdx = nextPlayableOfflineIndex(exoPlayer, excludeCurrent = true)
+                if (nextIdx != C.INDEX_UNSET) {
+                    TrackLog.d(
+                        "Raaga",
+                        "Offline auto-skip unavailable item ${mediaItem.mediaId} -> index $nextIdx",
+                        about = mediaItem.mediaId,
+                    )
+                    exoPlayer.seekTo(nextIdx, 0L)
+                    if (exoPlayer.playbackState == Player.STATE_IDLE) exoPlayer.prepare()
+                } else {
+                    TrackLog.w(
+                        "Raaga",
+                        "Offline: no playable tracks remaining after ${mediaItem.mediaId}",
+                        about = mediaItem.mediaId,
+                    )
+                    exoPlayer.pause()
+                    exoPlayer.stop()
+                    showOfflineNotice()
+                }
+                return
+            }
 
             // No crossfade case to allow for here any more. A blended advance
             // never reaches this callback — the incoming track starts as the
@@ -1392,6 +1420,34 @@ class PlaybackService : MediaLibraryService() {
         }
 
         scope.launch {
+            NetworkMonitor.isOnline
+                .drop(1)
+                .distinctUntilChanged()
+                .collectLatest { online ->
+                    refreshCustomLayouts()
+                    publishWidgetState()
+                    if (!online) {
+                        autoplayLoadJob?.cancel()
+                        autoplayLoadJob = null
+                        autoplaySeed = null
+                        cancelPrefetch()
+                        upgradeJob?.cancel()
+                        serviceLyricsJob?.cancel()
+                    } else {
+                        val p = player
+                        if (p != null && p.currentMediaItem != null) {
+                            autoplaySeed = null
+                            loadAutoplayForCurrentTrack()
+                            if (p.isPlaying) {
+                                prefetchAround(p)
+                                loadLyricsForCurrentTrack()
+                            }
+                        }
+                    }
+                }
+        }
+
+        scope.launch {
             AppSettings.lockScreenArt.collectLatest { on ->
                 if (on) {
                     LockScreenArt.onTrack(
@@ -1442,6 +1498,21 @@ class PlaybackService : MediaLibraryService() {
             // usually *not* the one playing, which is exactly why the lines
             // have to say. See [TrackLog.about].
             val about = TrackLog.about(mediaIdIn(dataSpec.uri))
+            val incomingScheme = dataSpec.uri.scheme
+            if (incomingScheme == "file" || incomingScheme == "content") {
+                return@Resolver dataSpec
+            }
+            val resolverMediaId = mediaIdIn(dataSpec.uri)
+            val downloadedUri = resolverMediaId?.let(Downloads::verifiedSavedUri)
+            if (downloadedUri != null && !downloadedUri.endsWith(".m3u8", ignoreCase = true)) {
+                TrackLog.d("Raaga", "serving local download directly for $resolverMediaId", about = resolverMediaId)
+                return@Resolver dataSpec.buildUpon().setUri(Uri.parse(downloadedUri)).build()
+            }
+            if (NetworkMonitor.isCurrentlyOffline() &&
+                (incomingScheme == "raaga" || incomingScheme == "http" || incomingScheme == "https")
+            ) {
+                throw OfflineUnavailableException("Offline: $resolverMediaId not available without internet")
+            }
             // A source-backed track is resolved by whichever source can serve
             // it, which is not necessarily the one it was queued from — see
             // [SourceResolver.resolve]. Handled ahead of the YouTube path
@@ -1931,7 +2002,8 @@ class PlaybackService : MediaLibraryService() {
             val song = item.toSong()
             // Canvas resolution is independent of still-art extraction and decoding.
             launch {
-                if (allowsAutoMixArtwork(coverGeneration) &&
+                if (!NetworkMonitor.isCurrentlyOffline() &&
+                    allowsAutoMixArtwork(coverGeneration) &&
                     AppSettings.animatedCanvas.value &&
                     (AppSettings.meteredConnection.value != true || AppSettings.canvasOverCellular.value)
                 ) {
@@ -1991,6 +2063,8 @@ class PlaybackService : MediaLibraryService() {
             },
             analysisRunningFor = { item -> trackAnalyzer.isAnalysing(item.mediaId) },
             versionSwapActive = { versionSwapJob?.isActive == true },
+            isOffline = { NetworkMonitor.isCurrentlyOffline() },
+            isItemPlayableOffline = ::isItemPlayableOffline,
         )
 
     /** Favorite and Shuffle: the only actions shown on the phone notification. */
@@ -2677,6 +2751,7 @@ class PlaybackService : MediaLibraryService() {
      */
     private fun loadAutoplayForCurrentTrack() {
         val exoPlayer = player ?: return
+        if (NetworkMonitor.isCurrentlyOffline()) return
         val party = ListenTogether.state.value
         if (!autoplayEnabled(party) ||
             exoPlayer.repeatMode == Player.REPEAT_MODE_ALL ||
@@ -3129,7 +3204,8 @@ class PlaybackService : MediaLibraryService() {
     )
 
     private fun registerCurrentPlay() {
-        player?.currentMediaItem?.mediaId?.let(PlaybackTracker::onPlaying)
+        val item = player?.currentMediaItem ?: return
+        PlaybackTracker.onPlaying(item.mediaId, isLocalFile = isLocalPlayback(item.mediaId, item))
     }
 
     /**
@@ -3417,6 +3493,10 @@ class PlaybackService : MediaLibraryService() {
     private class PermanentAwareLoadErrorPolicy : DefaultLoadErrorHandlingPolicy() {
         override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
             if (isPermanent(loadErrorInfo.exception)) return C.TIME_UNSET
+            val scheme = loadErrorInfo.loadEventInfo.uri.scheme
+            if (NetworkMonitor.isCurrentlyOffline() && scheme != "file" && scheme != "content") {
+                return C.TIME_UNSET
+            }
             return super.getRetryDelayMsFor(loadErrorInfo)
         }
 
@@ -3424,7 +3504,11 @@ class PlaybackService : MediaLibraryService() {
             var cause = error
             var depth = 0
             while (cause != null && depth++ < CAUSE_DEPTH) {
-                if (cause is StreamResolver.PermanentlyUnplayableException) return true
+                if (cause is StreamResolver.PermanentlyUnplayableException ||
+                    cause is OfflineUnavailableException
+                ) {
+                    return true
+                }
                 cause = cause.cause?.takeIf { it !== cause }
             }
             return false
@@ -3512,6 +3596,64 @@ class PlaybackService : MediaLibraryService() {
         // stream, and dropping the record is what stops the next play walking
         // into the same hole. Deliberately ahead of the verdict and the attempt
         // budget below: this is not an attempt spent, it is a different source.
+        val isLocalUri = uri?.scheme == "file" || uri?.scheme == "content"
+        if (isLocalUri && (
+                error.errorCode == PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND ||
+                error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED ||
+                error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
+                error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED ||
+                error.errorCode == PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE
+            )
+        ) {
+            Downloads.forgetMissing(mediaId)
+            if (error.errorCode != PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND) {
+                Downloads.forgetCorrupt(this, mediaId, uri)
+            }
+            if (!NetworkMonitor.isCurrentlyOffline() &&
+                restreamMissingLocalFile(player, item, uri, position)
+            ) {
+                return
+            }
+            if (NetworkMonitor.isCurrentlyOffline()) {
+                recoveries.remove(mediaId)
+                val nextIdx = nextPlayableOfflineIndex(player, excludeCurrent = true)
+                if (nextIdx != C.INDEX_UNSET) {
+                    TrackLog.w("Raaga", "Local download broken/missing offline for $mediaId -> skipping to $nextIdx", about = mediaId)
+                    player.seekTo(nextIdx, 0L)
+                    player.prepare()
+                    if (player.playWhenReady) player.play()
+                } else {
+                    player.pause()
+                    player.stop()
+                    showOfflineNotice()
+                }
+                return
+            }
+        }
+        if (!isLocalUri && NetworkMonitor.isCurrentlyOffline()) {
+            recoveries.remove(mediaId)
+            val nextIdx = nextPlayableOfflineIndex(player, excludeCurrent = true)
+            if (nextIdx != C.INDEX_UNSET) {
+                TrackLog.w(
+                    "Raaga",
+                    "Connection dropped mid-stream on $mediaId at ${position}ms; advancing to offline track at index $nextIdx",
+                    about = mediaId,
+                )
+                player.seekTo(nextIdx, 0L)
+                player.prepare()
+                if (player.playWhenReady) player.play()
+            } else {
+                TrackLog.w(
+                    "Raaga",
+                    "Connection dropped mid-stream on $mediaId and no downloaded tracks exist in queue",
+                    about = mediaId,
+                )
+                player.pause()
+                player.stop()
+                showOfflineNotice()
+            }
+            return
+        }
         if (error.errorCode == PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND &&
             restreamMissingLocalFile(player, item, uri, position)
         ) {
@@ -4025,8 +4167,10 @@ class PlaybackService : MediaLibraryService() {
      * instead — see [adoptCachedTrack] and [QualityUpgrade.adoptUnresolved].
      */
     private fun lookForBetterCopy(player: ExoPlayer) {
+        if (NetworkMonitor.isCurrentlyOffline()) return
         val item = player.currentMediaItem ?: return
         val mediaId = item.mediaId
+        if (isLocalPlayback(mediaId, item)) return
         val uri = item.localConfiguration?.uri
         val alreadyPending = QualityUpgrade.isPending(mediaId)
         val shelved = QualityUpgrade.shelvedFor(mediaId)
@@ -5298,6 +5442,160 @@ class PlaybackService : MediaLibraryService() {
         return false
     }
 
+    private class OfflineUnavailableException(message: String) : java.io.IOException(message)
+
+    private fun isItemPlayableOffline(item: MediaItem?): Boolean {
+        if (item == null) return false
+        if (OfflineAvailability.isLocallyPlayable(item.toSong())) return true
+        val uriStr = item.localConfiguration?.uri?.toString()
+        if (uriStr != null && (uriStr.startsWith("file://") || uriStr.startsWith("content://"))) {
+            return !Downloads.isMissingLocalFile(uriStr)
+        }
+        return false
+    }
+
+    private fun nextPlayableOfflineIndex(
+        p: Player,
+        startIndex: Int = p.currentMediaItemIndex,
+        excludeCurrent: Boolean = false,
+    ): Int = findPlayableOfflineIndex(p, startIndex, excludeCurrent, forward = true)
+
+    private fun previousPlayableOfflineIndex(
+        p: Player,
+        startIndex: Int = p.currentMediaItemIndex,
+    ): Int = findPlayableOfflineIndex(p, startIndex, excludeStart = false, forward = false)
+
+    private fun findPlayableOfflineIndex(
+        p: Player,
+        startIndex: Int,
+        excludeStart: Boolean,
+        forward: Boolean,
+    ): Int {
+        val count = p.mediaItemCount
+        if (count <= 0 || startIndex !in 0 until count) return C.INDEX_UNSET
+        val timeline = p.currentTimeline
+        val wrapMode = if (p.repeatMode == Player.REPEAT_MODE_ALL) {
+            Player.REPEAT_MODE_ALL
+        } else {
+            Player.REPEAT_MODE_OFF
+        }
+        if (timeline.isEmpty || timeline.windowCount != count) {
+            val playable = (0 until count).map { idx ->
+                (!excludeStart || idx != startIndex) && isItemPlayableOffline(p.getMediaItemAt(idx))
+            }
+            return if (forward) {
+                OfflineAvailability.findNextPlayableIndex(
+                    playable,
+                    startIndex,
+                    repeatAll = p.repeatMode == Player.REPEAT_MODE_ALL,
+                )
+            } else {
+                OfflineAvailability.findPreviousPlayableIndex(
+                    playable,
+                    startIndex,
+                    repeatAll = p.repeatMode == Player.REPEAT_MODE_ALL,
+                )
+            } ?: C.INDEX_UNSET
+        }
+        return OfflineAvailability.findPlayableInTimeline(
+            count = count,
+            startIndex = startIndex,
+            excludeStart = excludeStart,
+            timelineStep = { cursor ->
+                if (forward) {
+                    timeline.getNextWindowIndex(cursor, wrapMode, p.shuffleModeEnabled)
+                } else {
+                    timeline.getPreviousWindowIndex(cursor, wrapMode, p.shuffleModeEnabled)
+                }
+            },
+            isPlayable = { idx -> isItemPlayableOffline(p.getMediaItemAt(idx)) },
+        ) ?: C.INDEX_UNSET
+    }
+
+    private var lastOfflineToastAt = 0L
+
+    private fun showOfflineNotice(message: String = getString(R.string.not_available_offline)) {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastOfflineToastAt < 1_500L) return
+        lastOfflineToastAt = now
+        val toast = {
+            android.widget.Toast.makeText(applicationContext, message, android.widget.Toast.LENGTH_SHORT).show()
+        }
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            toast()
+        } else {
+            scope.launch(Dispatchers.Main) { toast() }
+        }
+    }
+
+    private fun playOfflineAware(p: ExoPlayer, fromSession: Boolean = false): Boolean {
+        if (!NetworkMonitor.isCurrentlyOffline()) return false
+        if (p.mediaItemCount == 0) {
+            restoreLastQueue(p)
+        }
+        if (p.mediaItemCount <= 0) {
+            showOfflineNotice()
+            return true
+        }
+        val current = p.currentMediaItem
+        if (isItemPlayableOffline(current)) {
+            if (p.playbackState == Player.STATE_IDLE) p.prepare()
+            if (!fromSession) p.play()
+            return false
+        }
+        val playableIdx = nextPlayableOfflineIndex(p, excludeCurrent = false)
+            .takeIf { it != C.INDEX_UNSET }
+            ?: OfflineAvailability.firstPlayableIndex(
+                (0 until p.mediaItemCount).map { p.getMediaItemAt(it).toSong() },
+                isOffline = true,
+            )
+            ?: C.INDEX_UNSET
+        if (playableIdx != C.INDEX_UNSET) {
+            p.seekTo(playableIdx, 0L)
+            p.prepare()
+            p.play()
+        } else {
+            p.playWhenReady = false
+            showOfflineNotice()
+        }
+        return true
+    }
+
+    private fun skipNextOfflineAware(p: Player, startPlayback: Boolean = false): Boolean {
+        if (!NetworkMonitor.isCurrentlyOffline()) return false
+        val nextIdx = nextPlayableOfflineIndex(p, excludeCurrent = false)
+        if (nextIdx != C.INDEX_UNSET) {
+            p.seekTo(nextIdx, 0L)
+            if (p.playbackState == Player.STATE_IDLE) p.prepare()
+            if (startPlayback) p.play()
+        } else {
+            showOfflineNotice()
+        }
+        return true
+    }
+
+    private fun skipPreviousOfflineAware(p: Player, startPlayback: Boolean = false): Boolean {
+        if (!NetworkMonitor.isCurrentlyOffline()) return false
+        val curPlayable = isItemPlayableOffline(p.currentMediaItem)
+        if (curPlayable && p.currentPosition > p.maxSeekToPreviousPosition) {
+            p.seekTo(0L)
+            if (startPlayback) p.play()
+            return true
+        }
+        val prevIdx = previousPlayableOfflineIndex(p)
+        if (prevIdx != C.INDEX_UNSET) {
+            p.seekTo(prevIdx, 0L)
+            if (p.playbackState == Player.STATE_IDLE) p.prepare()
+            if (startPlayback) p.play()
+        } else if (curPlayable) {
+            p.seekTo(0L)
+            if (startPlayback) p.play()
+        } else {
+            showOfflineNotice()
+        }
+        return true
+    }
+
     private fun currentSourceName(mediaId: String?, mediaItem: MediaItem?): String? {
         val id = mediaId ?: return null
         if (isLocalPlayback(id, mediaItem)) {
@@ -5579,6 +5877,10 @@ class PlaybackService : MediaLibraryService() {
      * tracks is more than it does anything with, but it decides that, not this.
      */
     private fun prefetchAround(player: ExoPlayer) {
+        if (NetworkMonitor.isCurrentlyOffline()) {
+            if (preferredPrefetchRequest != null) cancelPrefetch()
+            return
+        }
         if (DirectSourceGate.isActive()) {
             driveDirectWindow()
             if (preferredPrefetchRequest != null) cancelPrefetch()
@@ -5718,9 +6020,14 @@ class PlaybackService : MediaLibraryService() {
         if (duration <= 0L) return
         val remainingMs = duration - position
         if (remainingMs in 1L..15_000L) {
-            val nextIdx = player.nextMediaItemIndex
+            val nextIdx = if (NetworkMonitor.isCurrentlyOffline()) {
+                nextPlayableOfflineIndex(player)
+            } else {
+                player.nextMediaItemIndex
+            }
             if (nextIdx != androidx.media3.common.C.INDEX_UNSET && nextIdx < player.mediaItemCount) {
                 val nextItem = player.getMediaItemAt(nextIdx)
+                if (NetworkMonitor.isCurrentlyOffline() && !isItemPlayableOffline(nextItem)) return
                 val nextMediaId = nextItem.mediaId
                 if (nextMediaId.isNotBlank() && nextMediaId != lastPrebufferedMediaId) {
                     lastPrebufferedMediaId = nextMediaId
@@ -7030,6 +7337,7 @@ class PlaybackService : MediaLibraryService() {
      */
     private fun handleInstantPlay() {
         val p = player ?: return
+        if (playOfflineAware(p)) return
         if (p.mediaItemCount == 0) {
             restoreLastQueue(p)
         }
@@ -7191,6 +7499,12 @@ class PlaybackService : MediaLibraryService() {
                 lines = EmbeddedLyrics.forUri(this@PlaybackService, localUri)
             }
             if (lines == null) {
+                if (NetworkMonitor.isCurrentlyOffline()) {
+                    withContext(Dispatchers.Main) {
+                        serviceLyrics = null
+                    }
+                    return@launch
+                }
                 val found = LyricsRepository.lyrics(
                     videoId = currentSong.videoId,
                     title = currentSong.title,
@@ -7573,10 +7887,24 @@ class PlaybackService : MediaLibraryService() {
             if (isRemoteConnected()) 1 else super.mediaItemCount
 
         override fun hasNextMediaItem(): Boolean =
-            if (isRemoteConnected()) true else super.hasNextMediaItem()
+            if (isRemoteConnected()) {
+                true
+            } else if (NetworkMonitor.isCurrentlyOffline()) {
+                nextPlayableOfflineIndex(wrappedPlayer) != C.INDEX_UNSET
+            } else {
+                super.hasNextMediaItem()
+            }
 
         override fun hasPreviousMediaItem(): Boolean =
-            if (isRemoteConnected()) true else super.hasPreviousMediaItem()
+            if (isRemoteConnected()) {
+                true
+            } else if (NetworkMonitor.isCurrentlyOffline()) {
+                previousPlayableOfflineIndex(wrappedPlayer) != C.INDEX_UNSET ||
+                    (isItemPlayableOffline(wrappedPlayer.currentMediaItem) &&
+                        wrappedPlayer.currentPosition > wrappedPlayer.maxSeekToPreviousPosition)
+            } else {
+                super.hasPreviousMediaItem()
+            }
 
         override fun isCommandAvailable(command: Int): Boolean {
             if (hasRemoteVolume && command in REMOTE_VOLUME_COMMANDS) return true
@@ -7653,6 +7981,7 @@ class PlaybackService : MediaLibraryService() {
 
             val p = player
             if (p != null) {
+                if (playOfflineAware(p, fromSession = true)) return
                 if (p.mediaItemCount == 0) {
                     restoreLastQueue(p)
                 }
@@ -7697,7 +8026,13 @@ class PlaybackService : MediaLibraryService() {
                 return
             }
             if (lockedTransport(playWhenReady)) return
-            if (playWhenReady) onUserIntent() else onAutoMixInterruptingIntent()
+            if (playWhenReady) {
+                onUserIntent()
+                val p = player
+                if (p != null && playOfflineAware(p, fromSession = true)) return
+            } else {
+                onAutoMixInterruptingIntent()
+            }
             if (playWhenReady && deferPlayToParty()) return
             super.setPlayWhenReady(playWhenReady)
         }
@@ -7753,6 +8088,7 @@ class PlaybackService : MediaLibraryService() {
             }
             if (locked()) return
             onAutoMixInterruptingIntent()
+            if (skipPreviousOfflineAware(wrappedPlayer)) return
             super.seekToPrevious()
         }
 
@@ -7773,6 +8109,13 @@ class PlaybackService : MediaLibraryService() {
             }
             if (locked()) return
             onAutoMixInterruptingIntent()
+            if (NetworkMonitor.isCurrentlyOffline() &&
+                mediaItemIndex in 0 until wrappedPlayer.mediaItemCount &&
+                !isItemPlayableOffline(wrappedPlayer.getMediaItemAt(mediaItemIndex))
+            ) {
+                showOfflineNotice()
+                return
+            }
             super.seekToDefaultPosition(mediaItemIndex)
         }
 
@@ -7886,6 +8229,12 @@ class PlaybackService : MediaLibraryService() {
             onUserIntent()
             crossfade.onSkipRequested()
             if (mediaItemIndex !in 0 until wrappedPlayer.mediaItemCount) return
+            if (NetworkMonitor.isCurrentlyOffline() &&
+                !isItemPlayableOffline(wrappedPlayer.getMediaItemAt(mediaItemIndex))
+            ) {
+                showOfflineNotice()
+                return
+            }
             val skipped = skippedByQueueJump(currentMediaItemIndex, mediaItemIndex)
             if (skipped == null) {
                 wrappedPlayer.seekTo(mediaItemIndex, positionMs)
@@ -7935,6 +8284,7 @@ class PlaybackService : MediaLibraryService() {
             if (locked()) return
             onUserIntent()
             crossfade.onSkipRequested()
+            if (skipPreviousOfflineAware(wrappedPlayer)) return
             if (wrappedPlayer.hasPreviousMediaItem()) {
                 wrappedPlayer.seekToPrevious()
             } else {
@@ -7950,6 +8300,7 @@ class PlaybackService : MediaLibraryService() {
             if (locked()) return
             onUserIntent()
             crossfade.onSkipRequested()
+            if (skipNextOfflineAware(wrappedPlayer)) return
             if (wrappedPlayer.hasNextMediaItem()) {
                 wrappedPlayer.seekToNextMediaItem()
             } else {
@@ -7965,6 +8316,7 @@ class PlaybackService : MediaLibraryService() {
             if (locked()) return
             onUserIntent()
             crossfade.onSkipRequested()
+            if (skipNextOfflineAware(wrappedPlayer)) return
             if (wrappedPlayer.hasNextMediaItem()) {
                 wrappedPlayer.seekToNext()
             } else {
@@ -8441,6 +8793,7 @@ class PlaybackService : MediaLibraryService() {
                     }
                     KeyEvent.KEYCODE_MEDIA_NEXT -> {
                         val p = player ?: return false
+                        if (skipNextOfflineAware(p, startPlayback = true)) return true
                         if (p.hasNextMediaItem()) {
                             p.seekToNextMediaItem()
                             if (p.playbackState == Player.STATE_IDLE) p.prepare()
@@ -8450,6 +8803,7 @@ class PlaybackService : MediaLibraryService() {
                     }
                     KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
                         val p = player ?: return false
+                        if (skipPreviousOfflineAware(p, startPlayback = true)) return true
                         if (p.hasPreviousMediaItem()) {
                             p.seekToPreviousMediaItem()
                             if (p.playbackState == Player.STATE_IDLE) p.prepare()

@@ -89,6 +89,7 @@ object BestParts {
             val fresh = now - kept.fetchedAt < if (heat != null) MONTH_MS else WEEK_MS
             if (fresh) return heat
         }
+        if (com.music.raaga.data.NetworkMonitor.isCurrentlyOffline()) return stored[id]?.heatmap()
         val answer = withTimeoutOrNull(HEATMAP_TIMEOUT_MS) {
             try {
                 Innertube.webNext(id)
@@ -122,7 +123,7 @@ object BestParts {
                 song.localUri
                     ?.let { EmbeddedLyrics.forUri(context, it) }
                     ?.takeIf(EmbeddedLyrics::isSynced)
-                    ?: if (durationMs > 0) {
+                    ?: if (durationMs > 0 && !com.music.raaga.data.NetworkMonitor.isCurrentlyOffline()) {
                         LyricsRepository.lyrics(
                             videoId = song.videoId,
                             title = song.title,

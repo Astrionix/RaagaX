@@ -31,6 +31,7 @@ class DownloadRecoveryWorker(
 
     override suspend fun doWork(): Result {
         Downloads.restoreIfNeeded(applicationContext)
+        Downloads.prepareRecoveryDrain(applicationContext)
         if (!Downloads.hasPersistedJobs()) return Result.success()
         // This process is already draining (or just asked to): nothing to
         // recover, and no second foreground notification for an ordinary tap.

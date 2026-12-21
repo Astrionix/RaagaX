@@ -60,6 +60,8 @@ import com.music.raaga.data.model.LibraryPage
 import com.music.raaga.data.model.ShelfItem
 import com.music.raaga.data.model.Song
 import com.music.raaga.data.model.UiState
+import com.music.raaga.data.model.UserPlaylist
+import com.music.raaga.ui.asUserPlaylist
 import com.music.raaga.data.settings.AppSettings
 import com.music.raaga.data.settings.LibrarySort
 import com.music.raaga.data.spotify.LocalPlaylistStore
@@ -164,6 +166,7 @@ fun LibraryScreen(
     onAddToQueue: ((List<Song>) -> Unit)? = null,
     onPlayNext: ((List<Song>) -> Unit)? = null,
     onAddToPlaylist: ((List<Song>) -> Unit)? = null,
+    cachedUserPlaylists: List<UserPlaylist> = emptyList(),
 ) {
     val onDevice = stringResource(R.string.on_device)
     val scope = rememberCoroutineScope()
@@ -211,7 +214,7 @@ fun LibraryScreen(
     val context = LocalContext.current
     val localPlaylists by LocalPlaylistStore.playlists.collectAsStateWithLifecycle()
     val spotifyPlaylists by SpotifyAccount.playlists.collectAsStateWithLifecycle()
-    val mergedPlaylists = remember(extracted.playlists, localPlaylists, spotifyPlaylists) {
+    val mergedPlaylists = remember(extracted.playlists, cachedUserPlaylists, localPlaylists, spotifyPlaylists) {
         val localItems = localPlaylists.map { lp ->
             ShelfItem(
                 title = lp.title,
@@ -219,6 +222,15 @@ fun LibraryScreen(
                 thumbnailUrl = lp.songs.firstNotNullOfOrNull { it.thumbnailUrl },
                 videoId = null,
                 browseId = lp.browseId,
+            )
+        }
+        val cachedItems = cachedUserPlaylists.map { up ->
+            ShelfItem(
+                title = up.title,
+                subtitle = up.subtitle,
+                thumbnailUrl = up.thumbnailUrl,
+                videoId = null,
+                browseId = up.browseId,
             )
         }
         val spotifyItems = spotifyPlaylists.map { sp ->
@@ -230,7 +242,7 @@ fun LibraryScreen(
                 browseId = SPOTIFY_PAGE_PREFIX + sp.id,
             )
         }
-        (localItems + extracted.playlists + spotifyItems).distinctBy { it.browseId ?: it.title }
+        (localItems + extracted.playlists + cachedItems + spotifyItems).distinctBy { it.browseId ?: it.title }
     }
     LaunchedEffect(extracted.songs, extracted.playlists, extracted.albums) {
         if (extracted.songs.isNotEmpty() || extracted.playlists.isNotEmpty() || extracted.albums.isNotEmpty()) {
