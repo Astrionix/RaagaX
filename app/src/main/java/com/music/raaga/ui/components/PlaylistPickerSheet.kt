@@ -53,10 +53,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -123,10 +125,14 @@ fun PlaylistPickerSheet(
     startCreating: Boolean = false,
     onImportSpotify: (() -> Unit)? = null,
     onCreateSpotify: ((String, Boolean, ImageBitmap?) -> Unit)? = null,
+    onPickMultiple: ((List<UserPlaylist>) -> Unit)? = null,
 ) {
     var creating by remember { mutableStateOf(startCreating) }
     // Find a playlist: narrows the list as it is typed while preserving pinned order.
     var query by remember { mutableStateOf("") }
+    val effectiveSongs = songs ?: listOfNotNull(song)
+    val multiSelectEnabled = onPickMultiple != null && effectiveSongs.isNotEmpty()
+    var selectedIds by remember { mutableStateOf(emptySet<String>()) }
     val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
     val shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp)
     val drawerBorder = Brush.verticalGradient(
@@ -159,6 +165,9 @@ fun PlaylistPickerSheet(
             }
             orderedPinned + unpinned
         }
+    }
+    val selectedPlaylists = remember(sortedPlaylists, selectedIds) {
+        resolveSelectedPlaylists(sortedPlaylists, selectedIds)
     }
 
     Column(
@@ -207,7 +216,6 @@ fun PlaylistPickerSheet(
             )
         } else {
             Column(Modifier.fillMaxWidth()) {
-        val effectiveSongs = songs ?: listOfNotNull(song)
         if (effectiveSongs.size == 1) {
             SheetTrackHeader(effectiveSongs.first())
             HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline)
@@ -215,10 +223,28 @@ fun PlaylistPickerSheet(
             SheetMultiSongHeader(effectiveSongs)
             HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline)
         }
-        SheetHeading(
-            stringResource(if (effectiveSongs.isNotEmpty()) R.string.add_to_playlist else R.string.your_playlists)
-                .uppercase(Locale.getDefault()),
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SheetHeading(
+                stringResource(if (effectiveSongs.isNotEmpty()) R.string.add_to_playlist else R.string.your_playlists)
+                    .uppercase(Locale.getDefault()),
+            )
+            if (multiSelectEnabled && selectedPlaylists.isNotEmpty()) {
+                Text(
+                    text = stringResource(R.string.clear),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .padding(end = 22.dp)
+                        .clip(RoundedCornerShape(50))
+                        .clickable { selectedIds = emptySet() }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+            }
+        }
 
         ActionRow(
             icon = RaagaIcons.Plus,
@@ -274,10 +300,19 @@ fun PlaylistPickerSheet(
                 LazyColumn(Modifier.heightIn(max = 320.dp)) {
                     items(shown, key = { it.playlistId }) { playlist ->
                         val isPinned = AppSettings.isPlaylistPinned(playlist.browseId) || AppSettings.isPlaylistPinned(playlist.playlistId)
+                        val isSelected = playlist.playlistId in selectedIds
                         PlaylistRow(
                             playlist = playlist,
                             isPinned = isPinned,
-                            onClick = { onPick(playlist) },
+                            selectable = multiSelectEnabled,
+                            selected = isSelected,
+                            onClick = {
+                                if (multiSelectEnabled) {
+                                    selectedIds = togglePlaylistSelection(selectedIds, playlist.playlistId)
+                                } else {
+                                    onPick(playlist)
+                                }
+                            },
                             onLongClick = {
                                 val wasPinned = AppSettings.isPlaylistPinned(playlist.browseId) || AppSettings.isPlaylistPinned(playlist.playlistId)
                                 val successOrPinned = AppSettings.togglePinnedPlaylist(playlist.browseId)
@@ -300,6 +335,18 @@ fun PlaylistPickerSheet(
                 }
             }
         }
+        if (multiSelectEnabled && playlists.isNotEmpty()) {
+            Spacer(Modifier.height(12.dp))
+            Button(
+                onClick = { onPickMultiple?.invoke(selectedPlaylists) },
+                enabled = selectedPlaylists.isNotEmpty(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 22.dp),
+            ) {
+                Text(formatAddToPlaylistsButtonLabel(selectedPlaylists.size))
+            }
+        }
         Spacer(Modifier.height(24.dp))
         }
     }
@@ -315,10 +362,19 @@ private fun PlaylistRow(
     modifier: Modifier = Modifier,
     onLongClick: (() -> Unit)? = null,
     isPinned: Boolean = false,
+    selectable: Boolean = false,
+    selected: Boolean = false,
 ) {
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .then(
+                if (selectable && selected) {
+                    Modifier.background(MaterialTheme.colorScheme.primary.copy(alpha = 0.08f))
+                } else {
+                    Modifier
+                },
+            )
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(horizontal = 22.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -366,6 +422,15 @@ private fun PlaylistRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+        }
+        if (selectable) {
+            Spacer(Modifier.width(12.dp))
+            Icon(
+                imageVector = if (selected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                contentDescription = null,
+                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(22.dp),
+            )
         }
     }
 }
