@@ -125,9 +125,39 @@ internal object DesktopLossless {
         if (it !is CancellationException) DesktopTrackLog.log("${provider(config.kind).label}: stream failed: ${it.message}")
     }
 
+    internal fun handleCallbackRequest(
+        origin: String,
+        rawPath: String,
+        rawQuery: String?,
+        token: String,
+        label: String,
+        challenge: String,
+        onGrant: (String) -> Unit,
+    ): Pair<Int, String> {
+        val params = Url("$origin$rawPath?${rawQuery.orEmpty()}").parameters
+        return when {
+            rawPath == "/session-grant/$token" -> {
+                val received = params["grant"]?.trim()?.takeIf { it.startsWith("gr_") }
+                if (received != null) {
+                    onGrant(received)
+                    200 to verifiedRedirectPage(label)
+                } else {
+                    400 to "Missing verification grant."
+                }
+            }
+            params["t"] != token -> 404 to "Not found"
+            rawPath == "/grant" -> {
+                params["grant"]?.trim()?.takeIf { it.startsWith("gr_") }?.let(onGrant)
+                200 to "ok"
+            }
+            else -> 200 to verifyPage(label, challenge, token)
+        }
+    }
+
     /**
      * Runs the Cloudflare check in the listener's own browser via a one-shot loopback page that
-     * receives the gateway's `postMessage` grant (`zarz_grant`) and relays it back here.
+     * receives either the gateway's `postMessage` grant (`zarz_grant`) or callback redirect and
+     * relays it back here.
      */
     suspend fun verify(kind: DesktopSourceKind) {
         val provider = provider(kind)
@@ -137,15 +167,15 @@ internal object DesktopLossless {
         val origin = "http://127.0.0.1:${server.address.port}"
         var challenge = ""
         server.createContext("/") { exchange ->
-            val params = Url("$origin${exchange.requestURI.rawPath}?${exchange.requestURI.rawQuery.orEmpty()}").parameters
-            val (status, html) = when {
-                params["t"] != token -> 404 to "Not found"
-                exchange.requestURI.path == "/grant" -> {
-                    params["grant"]?.takeIf { it.startsWith("gr_") }?.let(grant::complete)
-                    200 to "ok"
-                }
-                else -> 200 to verifyPage(provider.label, challenge, token)
-            }
+            val (status, html) = handleCallbackRequest(
+                origin = origin,
+                rawPath = exchange.requestURI.rawPath,
+                rawQuery = exchange.requestURI.rawQuery,
+                token = token,
+                label = provider.label,
+                challenge = challenge,
+                onGrant = { grant.complete(it) },
+            )
             val bytes = html.toByteArray()
             exchange.responseHeaders.add("Content-Type", "text/html; charset=utf-8")
             exchange.responseHeaders.add("Cache-Control", "no-store")
@@ -154,7 +184,7 @@ internal object DesktopLossless {
         }
         server.start()
         try {
-            challenge = provider.session.verificationUrl("$origin/session-grant")
+            challenge = provider.session.verificationUrl("$origin/session-grant/$token")
             if (challenge.isEmpty()) return
             DesktopExternalLinks.open("$origin/?t=$token").getOrThrow()
             DesktopTrackLog.log("${provider.label}: verification opened in the browser; waiting for it to finish")
@@ -165,6 +195,11 @@ internal object DesktopLossless {
             server.stop(1)
         }
     }
+
+    private fun verifiedRedirectPage(label: String): String = """<!doctype html><html><head><meta charset="utf-8"><title>Verified · Raaga</title>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#111;color:#eee;font:16px system-ui,sans-serif}
+main{text-align:center;max-width:420px;padding:24px}p{color:#aaa}</style></head><body><main>
+<h1>$label is verified</h1><p>You can close this tab and return to Raaga.</p></main></body></html>"""
 
     private fun verifyPage(label: String, challenge: String, token: String): String {
         val target = kotlinx.serialization.json.JsonPrimitive(challenge).toString()
