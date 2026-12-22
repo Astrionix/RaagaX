@@ -30,6 +30,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -38,6 +40,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import com.music.raaga.ui.components.optimizedHazeEffect
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.font.FontWeight
@@ -183,6 +186,7 @@ internal fun DesktopDialogPanel(
                 ),
         )
         val haze = LocalDesktopHaze.current
+        val reduceDynamicBlur by DesktopAppearanceSettings.reduceDynamicBlur.collectAsState()
         val shape = RoundedCornerShape(24.dp)
         Box(
             Modifier
@@ -196,9 +200,9 @@ internal fun DesktopDialogPanel(
                 )
                 .clip(shape)
                 .then(
-                    if (haze != null) {
+                    if (haze != null && !reduceDynamicBlur) {
                         Modifier
-                            .hazeEffect(
+                            .optimizedHazeEffect(
                                 state = haze,
                                 style = HazeStyle(
                                     backgroundColor = Color.Transparent,

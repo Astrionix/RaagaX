@@ -17,20 +17,20 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import java.net.URI
-import java.net.http.HttpClient
-import java.net.http.HttpRequest
-import java.net.http.HttpResponse
-import java.net.http.WebSocket
-import java.nio.ByteBuffer
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.MessageDigest
 import java.security.PrivateKey
 import java.security.spec.MGF1ParameterSpec
-import java.time.Duration
 import java.util.Base64
-import java.util.concurrent.CompletionStage
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.spec.OAEPParameterSpec
 import javax.crypto.spec.PSource
@@ -91,7 +91,7 @@ internal class DesktopDiscordRemoteAuth {
         connectionJob = null
         heartbeatJob?.cancel()
         heartbeatJob = null
-        runCatching { activeSocket?.sendClose(WebSocket.NORMAL_CLOSURE, "Closed") }
+        runCatching { activeSocket?.close(1000, "Closed") }
         activeSocket = null
         if (_state.value !is DiscordRemoteAuthState.Success) {
             _state.value = DiscordRemoteAuthState.Idle
@@ -102,50 +102,45 @@ internal class DesktopDiscordRemoteAuth {
         val keyPair = generateRsaKeyPair()
         val encodedPublicKey = Base64.getEncoder().encodeToString(keyPair.public.encoded)
 
-        val httpClient = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(12))
+        val httpClient = com.music.raaga.data.Http.transportClient.newBuilder()
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
             .build()
 
-        val textBuffer = StringBuilder()
-
-        val socketListener = object : WebSocket.Listener {
-            override fun onOpen(webSocket: WebSocket) {
+        val opened = CompletableFuture<Unit>()
+        val socketListener = object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
                 activeSocket = webSocket
-                webSocket.request(1)
+                opened.complete(Unit)
             }
 
-            override fun onText(webSocket: WebSocket, data: CharSequence, last: Boolean): CompletionStage<*>? {
-                textBuffer.append(data)
-                if (last) {
-                    val message = textBuffer.toString()
-                    textBuffer.setLength(0)
-                    handleGatewayMessage(message, webSocket, keyPair, encodedPublicKey, httpClient)
-                }
-                webSocket.request(1)
-                return null
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                handleGatewayMessage(text, webSocket, keyPair, encodedPublicKey, httpClient)
             }
 
-            override fun onError(webSocket: WebSocket, error: Throwable) {
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                opened.completeExceptionally(t)
                 if (scope.isActive && _state.value !is DiscordRemoteAuthState.Success) {
-                    _state.value = DiscordRemoteAuthState.Error("WebSocket error: ${error.message ?: "Disconnected"}")
+                    _state.value = DiscordRemoteAuthState.Error("WebSocket error: ${t.message ?: "Disconnected"}")
                 }
             }
 
-            override fun onClose(webSocket: WebSocket, statusCode: Int, reason: String): CompletionStage<*>? {
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 if (scope.isActive && _state.value !is DiscordRemoteAuthState.Success && _state.value !is DiscordRemoteAuthState.Error) {
-                    if (statusCode == 4003) {
+                    if (code == 4003) {
                         _state.value = DiscordRemoteAuthState.Error("QR code expired. Click retry to generate a new one.")
                     }
                 }
-                return null
             }
         }
 
-        httpClient.newWebSocketBuilder()
+        val wsRequest = Request.Builder()
+            .url("wss://remote-auth-gateway.discord.gg/?v=2")
             .header("Origin", "https://discord.com")
             .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
-            .buildAsync(URI.create("wss://remote-auth-gateway.discord.gg/?v=2"), socketListener)
-            .join()
+            .build()
+        httpClient.newWebSocket(wsRequest, socketListener)
+        opened.join()
     }
 
     private fun handleGatewayMessage(
@@ -153,7 +148,7 @@ internal class DesktopDiscordRemoteAuth {
         webSocket: WebSocket,
         keyPair: KeyPair,
         encodedPublicKey: String,
-        httpClient: HttpClient,
+        httpClient: okhttp3.OkHttpClient,
     ) {
         val payload = runCatching { json.decodeFromString<JsonObject>(raw) }.getOrNull() ?: return
         val op = payload["op"]?.jsonPrimitive?.content ?: return
@@ -165,7 +160,7 @@ internal class DesktopDiscordRemoteAuth {
 
                 // Send init payload with our ephemeral public key
                 val initMessage = """{"op":"init","encoded_public_key":"$encodedPublicKey"}"""
-                webSocket.sendText(initMessage, true)
+                webSocket.send(initMessage)
             }
 
             "nonce_proof" -> {
@@ -176,7 +171,7 @@ internal class DesktopDiscordRemoteAuth {
                 val proof = Base64.getUrlEncoder().withoutPadding().encodeToString(proofDigest)
 
                 val proofMessage = """{"op":"nonce_proof","proof":"$proof"}"""
-                webSocket.sendText(proofMessage, true)
+                webSocket.send(proofMessage)
             }
 
             "pending_remote_init" -> {
@@ -241,7 +236,7 @@ internal class DesktopDiscordRemoteAuth {
     private suspend fun exchangeTicketAndSignIn(
         ticket: String,
         keyPair: KeyPair,
-        httpClient: HttpClient,
+        httpClient: okhttp3.OkHttpClient,
         username: String,
     ) {
         runCatching {
@@ -249,9 +244,8 @@ internal class DesktopDiscordRemoteAuth {
             val superPropsJson = """{"os":"Windows","browser":"Chrome","device":"","browser_user_agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36","browser_version":"131.0.0.0","os_version":"10.0.22631","release_channel":"stable","client_build_number":350000,"client_event_source":null}"""
             val superPropsEncoded = Base64.getEncoder().encodeToString(superPropsJson.toByteArray(Charsets.UTF_8))
 
-            val requestBuilder = HttpRequest.newBuilder()
-                .uri(URI.create("https://discord.com/api/v9/users/@me/remote-auth/login"))
-                .header("Content-Type", "application/json")
+            val requestBuilder = Request.Builder()
+                .url("https://discord.com/api/v9/users/@me/remote-auth/login")
                 .header("Accept", "*/*")
                 .header("Accept-Language", "en-US,en;q=0.9")
                 .header("Origin", "https://discord.com")
@@ -264,18 +258,18 @@ internal class DesktopDiscordRemoteAuth {
                 .header("Sec-Fetch-Site", "same-origin")
                 .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
                 .header("X-Super-Properties", superPropsEncoded)
-                .POST(HttpRequest.BodyPublishers.ofString("""{"ticket":"$ticket"}"""))
-                .timeout(Duration.ofSeconds(15))
+                .post("""{"ticket":"$ticket"}""".toRequestBody("application/json".toMediaType()))
 
             if (!fp.isNullOrBlank()) {
                 requestBuilder.header("X-Fingerprint", fp)
             }
 
-            val response = httpClient.send(requestBuilder.build(), HttpResponse.BodyHandlers.ofString())
-            DesktopTrackLog.log("Discord remote-auth/login response: ${response.statusCode()} ${response.body()}")
+            val (statusCode, bodyStr) = httpClient.newCall(requestBuilder.build()).execute().use { resp ->
+                resp.code to resp.body.string()
+            }
+            DesktopTrackLog.log("Discord remote-auth/login response: $statusCode $bodyStr")
 
-            if (response.statusCode() !in 200..299) {
-                val bodyStr = response.body().orEmpty()
+            if (statusCode !in 200..299) {
                 val parsedMsg = runCatching {
                     val root = json.decodeFromString<JsonObject>(bodyStr)
                     val msg = root["message"]?.jsonPrimitive?.content
@@ -286,10 +280,10 @@ internal class DesktopDiscordRemoteAuth {
                         else -> null
                     }
                 }.getOrNull()
-                error(parsedMsg ?: "Discord refused the login ticket (HTTP ${response.statusCode()})")
+                error(parsedMsg ?: "Discord refused the login ticket (HTTP $statusCode)")
             }
 
-            val bodyJson = json.decodeFromString<JsonObject>(response.body())
+            val bodyJson = json.decodeFromString<JsonObject>(bodyStr)
             val encryptedToken = bodyJson["encrypted_token"]?.jsonPrimitive?.content
                 ?: error("No encrypted token returned by Discord")
 
@@ -312,7 +306,7 @@ internal class DesktopDiscordRemoteAuth {
             while (isActive) {
                 delay(intervalMs)
                 runCatching {
-                    webSocket.sendText("""{"op":"heartbeat"}""", true)
+                    webSocket.send("""{"op":"heartbeat"}""")
                 }
             }
         }

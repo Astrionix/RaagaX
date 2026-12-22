@@ -93,7 +93,12 @@ object ConnectDiscovery {
         return synchronized(found) { found.values.toList() }
     }
 
+    @Volatile
+    private var cachedGateways: Pair<String, List<String>>? = null
+
     fun gateways(): List<String> {
+        val sig = networkSignature()
+        cachedGateways?.takeIf { it.first == sig }?.let { return it.second }
         val out = LinkedHashSet<String>()
         val table = runCatching { readRouteTable() }.getOrDefault("")
         val osName = System.getProperty("os.name", "").lowercase()
@@ -106,7 +111,9 @@ object ConnectDiscovery {
             }
         }
         out.removeAll(own.toSet())
-        return out.filter { !it.startsWith("0.") && !it.startsWith("255.") && !it.startsWith("127.") }
+        val result = out.filter { !it.startsWith("0.") && !it.startsWith("255.") && !it.startsWith("127.") }
+        cachedGateways = sig to result
+        return result
     }
 
     fun parseGateways(table: String, osNameLower: String): List<String> {

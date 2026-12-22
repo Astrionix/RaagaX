@@ -4,7 +4,6 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
-import java.util.concurrent.ConcurrentHashMap
 import kotlin.io.path.extension
 
 /**
@@ -17,6 +16,8 @@ import kotlin.io.path.extension
  */
 internal object DesktopMediaCache {
 
+    private const val KNOWN_PATH_LIMIT = 512
+
     /** Where the files live, created on first use. */
     val directory: Path by lazy {
         val state = System.getenv("XDG_CACHE_HOME")?.takeIf(String::isNotBlank)
@@ -24,7 +25,9 @@ internal object DesktopMediaCache {
         Path.of(state, "raaga", "media").also { runCatching { Files.createDirectories(it) } }
     }
 
-    private val known = ConcurrentHashMap<String, Path>()
+    private val known = object : LinkedHashMap<String, Path>(128, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Path>) = size > KNOWN_PATH_LIMIT
+    }
 
     /** The cached file for [url], or null when nothing has been kept for it. */
     fun existing(url: String, extension: String): Path? {
@@ -33,8 +36,9 @@ internal object DesktopMediaCache {
     }
 
     /** Where [url] would be written, whether or not it has been. */
-    fun pathFor(url: String, extension: String): Path =
+    fun pathFor(url: String, extension: String): Path = synchronized(known) {
         known.getOrPut("$url|$extension") { directory.resolve("${digest(url)}.$extension") }
+    }
 
     /** What the cache is currently holding, in bytes. */
     fun sizeBytes(): Long = files().sumOf { runCatching { Files.size(it) }.getOrDefault(0L) }
@@ -43,7 +47,7 @@ internal object DesktopMediaCache {
     fun clear(): Long {
         val freed = sizeBytes()
         files().forEach { runCatching { Files.deleteIfExists(it) } }
-        known.clear()
+        synchronized(known) { known.clear() }
         return freed
     }
 

@@ -1,6 +1,11 @@
 package com.music.raaga.desktop
 
 import com.music.raaga.ui.components.onMouseWheelVolume
+import androidx.compose.ui.graphics.painter.BitmapPainter
+import com.music.raaga.ui.components.optimizedHazeEffect
+import com.music.raaga.ui.player.clearArtworkMeshCaches
+import com.music.raaga.ui.player.rememberFullArtworkBlurImage
+import com.music.raaga.ui.theme.clearArtworkPaletteCache
 
 import com.music.raaga.data.canvas.ArtistSignature
 import com.music.raaga.data.canvas.ArtistSignatureRepository
@@ -568,7 +573,7 @@ fun RaagaDesktopApp() {
     var availableUpdate by remember { mutableStateOf<DesktopUpdateChecker.UpdateInfo?>(null) }
     var manualCheckMessage by remember { mutableStateOf<String?>(null) }
     val updateDownloadState by DesktopUpdateChecker.downloadState.collectAsState()
-    LaunchedEffect(Unit) { availableUpdate = DesktopUpdateChecker.check() }
+    LaunchedEffect(Unit) { delay(12_000L); availableUpdate = DesktopUpdateChecker.check() }
     availableUpdate?.let { update ->
         AlertDialog(
             onDismissRequest = {
@@ -986,9 +991,14 @@ fun RaagaDesktopApp() {
 
     // Whoever was signed in last is signed in again, before anything asks YouTube for something
     // that depends on it.
+    var accountsReady by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
-        withContext(Dispatchers.IO) { DesktopAccounts.activate() }
-        sessionRevision++
+        try {
+            withContext(Dispatchers.IO) { DesktopAccounts.activate() }
+            sessionRevision++
+        } finally {
+            accountsReady = true
+        }
     }
     var audioQuality by remember { mutableStateOf(persistence.audioQuality()) }
     var sourceConfigs by remember { mutableStateOf(persistence.sourceConfigs()) }
@@ -1907,6 +1917,10 @@ fun RaagaDesktopApp() {
         }
         DesktopConnect.start()
     }
+    val windowVisible by DesktopWindowVisibility.visible.collectAsState()
+    LaunchedEffect(windowVisible) {
+        DesktopConnect.manager.setAppVisible(windowVisible)
+    }
     val partySync = remember(playbackEngine) {
         DesktopPartySync(
             scope = scope,
@@ -2077,8 +2091,7 @@ fun RaagaDesktopApp() {
         playbackEngine.setReverb(reverbEnabled, reverbSettings)
     }
     val karaokeEnabled by com.music.raaga.playback.Karaoke.enabled.collectAsState()
-    val karaokeWarm by com.music.raaga.playback.Karaoke.warm.collectAsState()
-    LaunchedEffect(karaokeEnabled, karaokeWarm) {
+    LaunchedEffect(karaokeEnabled) {
         playbackEngine.setKaraoke(karaokeEnabled)
     }
     LaunchedEffect(spatialAudio, skipSilence, outputPrecision) {
@@ -2161,6 +2174,9 @@ fun RaagaDesktopApp() {
         } else {
             selectedSong
         }
+    }
+    LaunchedEffect(effectiveSong?.videoId, effectiveSong?.thumbnailUrl) {
+        DesktopArtworkCache.pinActive(effectiveSong?.thumbnailUrl)
     }
 
     val effectivePlayback = remember(playback, activeRemoteDeviceState, remoteStatusState, effectiveSong) {
@@ -2358,9 +2374,9 @@ fun RaagaDesktopApp() {
         val previous = playbackEngine.state.value.positionMs / 1_000
         onDispose { DesktopPlaybackTracker.onTrackChanged(previous) }
     }
-    LaunchedEffect(playback.song?.videoId, playback.isPlaying) {
+    LaunchedEffect(playback.song?.videoId, playback.isPlaying, playback.isLoading) {
         val songId = playback.song?.videoId ?: return@LaunchedEffect
-        if (!playback.isPlaying) return@LaunchedEffect
+        if (!playback.isPlaying || playback.isLoading) return@LaunchedEffect
         DesktopPlaybackTracker.onPlaying(songId)
         while (currentCoroutineContext().isActive) {
             delay(HISTORY_SAMPLE_MS)
@@ -2927,6 +2943,10 @@ fun RaagaDesktopApp() {
                 }
                 playbackEngine.shutdown()
             }
+            runCatching { com.music.raaga.playback.karaoke.KaraokeStems.shutdown() }
+            runCatching { DesktopPoTokenProcessClient.closeBlocking() }
+            runCatching { DesktopConnect.manager.stop() }
+            runCatching { LocalJamDiscovery.stopAll() }
             runCatching { DesktopWindowsMedia.stop() }
             runCatching { tray.stop() }
             runCatching { DesktopDiscordRpc.clear() }
@@ -2948,8 +2968,9 @@ fun RaagaDesktopApp() {
         // theme draws for a generic music player.
         runCatching { Res.readBytes("drawable/logo.png") }.onSuccess(tray::setIcon)
     }
-    LaunchedEffect(Unit) {
-        DesktopDiscordRpc.refreshLocalClient()
+    val discordRpcEnabled by DesktopDiscordRpc.enabled.collectAsState()
+    LaunchedEffect(discordRpcEnabled) {
+        if (discordRpcEnabled) DesktopDiscordRpc.refreshLocalClient()
     }
     LaunchedEffect(tray) {
         DesktopTrayMenu.bind(
@@ -2977,8 +2998,6 @@ fun RaagaDesktopApp() {
     }
 
     LaunchedEffect(Unit) {
-        // Unpacks the analyser and its models on first run.
-        DesktopAnalysisRuntime.ensureStarted()
         DesktopHorizontalScroll.install()
         localSongs = withContext(Dispatchers.IO) { DesktopLocalMusic.scan() }
         // A download record is a claim about a folder this app does not own, so it can outlive the
@@ -2992,6 +3011,7 @@ fun RaagaDesktopApp() {
             downloads = onDisk
             persistence.saveDownloads(onDisk)
         }
+        snapshotFlow { accountsReady }.first { it }
         loadHome()
     }
 
@@ -4103,7 +4123,7 @@ fun RaagaDesktopApp() {
                                 libraryStale = true
                             },
                             onDismiss = { addingSongs = false },
-                            artwork = { url, modifier -> DesktopArtwork(url, modifier) },
+                            artwork = { url, modifier -> DesktopArtwork(url, modifier, px = ROW_ART_PX) },
                         )
                     }
                     if (overlays.rename) {
@@ -7734,7 +7754,7 @@ private fun DesktopLibrarySongContent(
         ) {
             gridItems(songs, key = Song::videoId) { song ->
                 Column(Modifier.fillMaxWidth().clickable { onSongClick(song) }) {
-                    DesktopArtwork(song.thumbnailUrl, Modifier.fillMaxWidth().height(150.dp).clip(RoundedCornerShape(12.dp)))
+                    DesktopArtwork(song.thumbnailUrl, Modifier.fillMaxWidth().height(150.dp).clip(RoundedCornerShape(12.dp)), px = CARD_ART_PX)
                     Spacer(Modifier.height(7.dp))
                     Text(song.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
                     Text(song.artist, color = DesktopSecondary, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -7779,7 +7799,7 @@ private fun DesktopLibraryGroupingContent(
         ) {
             gridItems(groups, key = { it.key }) { group ->
                 Column(Modifier.fillMaxWidth().clickable { onGroupClick(group.key to group.value) }) {
-                    DesktopArtwork(group.value.firstOrNull()?.thumbnailUrl, Modifier.fillMaxWidth().height(150.dp).clip(CircleShape))
+                    DesktopArtwork(group.value.firstOrNull()?.thumbnailUrl, Modifier.fillMaxWidth().height(150.dp).clip(CircleShape), px = CARD_ART_PX)
                     Spacer(Modifier.height(7.dp))
                     Text(group.key, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
                     Text("${group.value.size} songs", color = DesktopSecondary, style = MaterialTheme.typography.bodySmall)
@@ -7797,7 +7817,7 @@ private fun DesktopLibraryGroupingContent(
                     Modifier.fillMaxWidth().clickable { onGroupClick(group.key to group.value) }.padding(vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    DesktopArtwork(group.value.firstOrNull()?.thumbnailUrl, Modifier.size(54.dp).clip(CircleShape))
+                    DesktopArtwork(group.value.firstOrNull()?.thumbnailUrl, Modifier.size(54.dp).clip(CircleShape), px = ROW_ART_PX)
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(group.key, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
@@ -8279,7 +8299,10 @@ private fun DesktopSettingsScreen(
                         subtitle = if (cleared) "All cached songs and artwork cleared" else "Frees disk space used by cached songs and album artwork",
                         onClick = {
                             DesktopMediaCache.clear()
-                            DesktopArtworkCache.clear()
+                            DesktopArtworkCache.clear(preservePinned = true)
+                            clearArtworkMeshCaches()
+                            clearArtworkPaletteCache()
+                            DesktopCanvasClient.clearCache()
                             cleared = true
                         },
                     )
@@ -9249,10 +9272,13 @@ private fun DesktopCollectionPage(
                     }
                     Box(Modifier.size(286.dp)) {
                         val coverUrl = collection.thumbnailUrl ?: songs.firstOrNull()?.thumbnailUrl
-                        if (coverUrl != null) {
-                            DesktopArtwork(
-                                coverUrl,
-                                Modifier
+                        val haloBlur = rememberFullArtworkBlurImage(coverUrl, artPx = CARD_ART_PX)
+                        if (haloBlur != null) {
+                            Image(
+                                painter = BitmapPainter(haloBlur, filterQuality = FilterQuality.Low),
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
                                     .size(260.dp)
                                     .align(Alignment.Center)
                                     .graphicsLayer {
@@ -9260,13 +9286,11 @@ private fun DesktopCollectionPage(
                                         scaleX = 0.92f
                                         scaleY = 0.92f
                                     }
-                                    .blur(22.dp)
                                     .clip(RoundedCornerShape(14.dp)),
-                                px = CARD_ART_PX,
                             )
                         }
                         Box(Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp))) {
-                            DesktopArtwork(coverUrl, Modifier.fillMaxSize())
+                            DesktopArtwork(coverUrl, Modifier.fillMaxSize(), px = CARD_ART_PX)
                             albumCanvas?.let {
                                 DesktopCanvasView(it.url, Modifier.fillMaxSize(), fallbackUrl = it.fallbackUrl)
                             }
@@ -9708,7 +9732,7 @@ private fun Modifier.desktopFrosted(
         return this.background(edge.dissolve(opaque, fade) ?: SolidColor(opaque))
     }
     val dissolve = edge.dissolve(Color.Black, fade)
-    return this.hazeEffect(state = haze) {
+    return this.optimizedHazeEffect(state = haze) {
         // Spelled out rather than taken from a preset.
         blurEnabled = true
         backgroundColor = DesktopSurface
@@ -9937,7 +9961,7 @@ private fun DesktopShelfCard(item: ShelfItem, onClick: (ShelfItem) -> Unit) {
                     shape = shape,
                 ),
         ) {
-            DesktopArtwork(item.thumbnailUrl, Modifier.fillMaxSize())
+            DesktopArtwork(item.thumbnailUrl, Modifier.fillMaxSize(), px = CARD_ART_PX)
         }
         Spacer(Modifier.height(8.dp))
         Text(item.title, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)

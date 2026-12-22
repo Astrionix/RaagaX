@@ -22,13 +22,14 @@ import kotlinx.serialization.json.put
 import org.graalvm.polyglot.Context
 import org.graalvm.polyglot.HostAccess
 import org.graalvm.polyglot.proxy.ProxyExecutable
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.EMPTY
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.net.URI
-import java.net.http.HttpClient
-import java.net.http.HttpRequest
-import java.net.http.HttpResponse
-import java.time.Duration
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 
 @Serializable
 internal data class DesktopSpineModule(
@@ -98,10 +99,13 @@ private object DesktopModuleHttp {
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
             "(KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36"
 
-    private val client = HttpClient.newBuilder()
-        .connectTimeout(Duration.ofSeconds(20))
-        .followRedirects(HttpClient.Redirect.NORMAL)
-        .build()
+    private val client by lazy {
+        com.music.raaga.data.Http.transportClient.newBuilder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+    }
 
     fun get(url: String): DesktopHttpResponse = request(url, "GET", emptyMap(), null)
 
@@ -111,33 +115,32 @@ private object DesktopModuleHttp {
         headers: Map<String, String>,
         body: String?,
     ): DesktopHttpResponse {
-        val builder = HttpRequest.newBuilder(URI.create(url))
-            .timeout(Duration.ofSeconds(30))
+        val builder = Request.Builder().url(url)
         val supplied = headers.keys.any { it.equals("user-agent", ignoreCase = true) }
         if (!supplied) builder.header("User-Agent", USER_AGENT)
+        var contentType: String? = null
         headers.forEach { (key, value) ->
-            // Java's HTTP client rejects a few connection-managed headers.
+            if (key.equals("content-type", ignoreCase = true)) contentType = value
             runCatching { builder.header(key, value) }
         }
-        val publisher = if (body == null) {
-            HttpRequest.BodyPublishers.noBody()
-        } else {
-            HttpRequest.BodyPublishers.ofString(body)
+        val mediaType = contentType?.toMediaTypeOrNull()
+        val requestBody = body?.toRequestBody(mediaType) ?: EMPTY
+        when (val upper = method.uppercase(Locale.ROOT)) {
+            "POST", "PUT" -> builder.method(upper, requestBody)
+            "DELETE" -> if (body == null) builder.delete() else builder.delete(requestBody)
+            "HEAD" -> builder.head()
+            "GET" -> builder.get()
+            else -> builder.method(upper, body?.toRequestBody(mediaType))
         }
-        when (method.uppercase(Locale.ROOT)) {
-            "POST" -> builder.POST(publisher)
-            "PUT" -> builder.PUT(publisher)
-            "DELETE" -> if (body == null) builder.DELETE() else builder.method("DELETE", publisher)
-            "HEAD" -> builder.method("HEAD", HttpRequest.BodyPublishers.noBody())
-            else -> builder.GET()
+        return client.newCall(builder.build()).execute().use { response ->
+            DesktopHttpResponse(
+                status = response.code,
+                body = response.body.string(),
+                headers = response.headers.toMultimap()
+                    .mapKeys { it.key.lowercase(Locale.ROOT) }
+                    .mapValues { it.value.joinToString(",") },
+            )
         }
-        val response = client.send(builder.build(), HttpResponse.BodyHandlers.ofString())
-        return DesktopHttpResponse(
-            status = response.statusCode(),
-            body = response.body(),
-            headers = response.headers().map().mapKeys { it.key.lowercase(Locale.ROOT) }
-                .mapValues { it.value.joinToString(",") },
-        )
     }
 }
 

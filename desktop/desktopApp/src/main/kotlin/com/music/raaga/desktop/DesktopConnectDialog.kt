@@ -45,6 +45,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -121,8 +122,9 @@ internal fun ConnectDeviceContent(
     val pairedDevices = remember(devices) { devices.filter { it.paired } }
     val discoveredUnpaired = remember(devices) { devices.filter { !it.paired } }
 
-    LaunchedEffect(Unit) {
-        connectManager.refreshDiscovery()
+    DisposableEffect(Unit) {
+        connectManager.setPanelOpen(true)
+        onDispose { connectManager.setPanelOpen(false) }
     }
 
     Column(

@@ -36,6 +36,7 @@ internal object DesktopAnalysisRuntime {
             )
         }
         // Karaoke's vocal model ships in the jar alongside Automix's.
+        com.music.raaga.playback.Karaoke.autoWarmEnabled = false
         home.parent.resolve("models").toFile().deleteRecursively()
         com.music.raaga.playback.karaoke.KaraokeModel.install {
             modelPath(com.music.raaga.playback.karaoke.KaraokeModel.ASSET)

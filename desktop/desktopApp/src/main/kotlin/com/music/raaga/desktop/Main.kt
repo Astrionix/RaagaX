@@ -3,12 +3,15 @@ package com.music.raaga.desktop
 import androidx.compose.runtime.CompositionLocalProvider
 import com.music.raaga.ui.player.PlayerPlatform
 import com.music.raaga.data.DebugLog
+import com.music.raaga.data.MonotonicClock
 import com.music.raaga.data.TrackLog
+import com.music.raaga.data.YouTubeAddressFamily
 import com.music.raaga.data.aifilter.AiSongs
 import com.music.raaga.data.innertube.InnerTubeXResolver
 import com.music.raaga.data.innertube.StreamResolver
-import com.music.raaga.data.innertube.potoken.PoTokenGenerator
 import com.music.raaga.data.lyrics.LyricsTranslation
+import com.music.raaga.playback.Karaoke
+import com.music.raaga.ui.player.trimArtworkBlurCacheWhenHidden
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -27,8 +30,14 @@ import java.awt.Toolkit
 import kotlin.math.roundToInt
 import org.jetbrains.compose.resources.painterResource
 
-fun main() {
+fun main(args: Array<String>) {
+    if ("--potoken-helper" in args) {
+        DesktopPoTokenHelperMain.run()
+        return
+    }
     DesktopWindowVisibility.install()
+    Karaoke.autoWarmEnabled = false
+    DesktopImageLoader.install()
     DesktopLossless.install()
     com.music.raaga.data.spotify.SpotifyLibrary.auth = com.music.raaga.data.spotify.SpotifyLibrary.Auth {
         val bearer = DesktopSpotifyToken.accessToken() ?: return@Auth null
@@ -68,27 +77,76 @@ fun main() {
     StreamResolver.maxKbps = {
         DesktopStreamClient.ceiling.get() ?: DesktopSourceRegistry.ceiling(null).maxKbps
     }
+    val networkPrefs = DesktopPersistence()
+    YouTubeAddressFamily.install(
+        object : YouTubeAddressFamily.Store {
+            override fun read(): String? = networkPrefs.stringOrNull("youtube_ipv4_networks")
+            override fun write(value: String) = networkPrefs.saveString("youtube_ipv4_networks", value)
+        },
+    )
+    YouTubeAddressFamily.networkKey = desktopNetworkKeyProvider()
     InnerTubeXResolver.init(
         filesDir = DesktopMediaCache.directory.toFile(),
         store = DesktopInnerTubeXStore,
-        poTokenProvider = PoTokenGenerator(
-            createMinter = { DesktopPoTokenWebView.getNewPoTokenGenerator() },
-            available = { DesktopPoTokenWebView.available },
-        ).asTokenProvider(),
+        poTokenProvider = DesktopPoTokenProcessClient.asTokenProvider(),
+        warmOnInit = false,
     )
     // The public "apps open right now" count; see Presence.
     DesktopPresence.install()
     desktopMain()
 }
 
+private fun desktopNetworkKeyProvider(): () -> String {
+    val lock = Any()
+    var cachedKey = YouTubeAddressFamily.UNKNOWN_NETWORK
+    var cachedAtMs = 0L
+    return {
+        val now = MonotonicClock.nowMs()
+        synchronized(lock) {
+            if (now - cachedAtMs < 5_000L && cachedKey != YouTubeAddressFamily.UNKNOWN_NETWORK) {
+                cachedKey
+            } else {
+                val computed = runCatching {
+                    java.net.NetworkInterface.getNetworkInterfaces()
+                        ?.asSequence()
+                        ?.filter { runCatching { it.isUp && !it.isLoopback && !it.isVirtual }.getOrDefault(false) }
+                        ?.flatMap { iface ->
+                            iface.interfaceAddresses.asSequence().mapNotNull { addr ->
+                                val host = addr.address?.hostAddress?.substringBefore('%') ?: return@mapNotNull null
+                                "${iface.name}:$host/${addr.networkPrefixLength}"
+                            }
+                        }
+                        ?.sorted()
+                        ?.joinToString("|")
+                        ?.takeIf { it.isNotBlank() }
+                }.getOrNull() ?: YouTubeAddressFamily.UNKNOWN_NETWORK
+                cachedKey = computed
+                cachedAtMs = now
+                computed
+            }
+        }
+    }
+}
+
 private fun desktopMain() = application {
     // Closing puts the window away rather than ending the process, while there is a tray icon to
     // bring it back from — see [DesktopWindowVisibility].
     val visible by DesktopWindowVisibility.visible.collectAsState()
+    val renderActive by DesktopWindowVisibility.renderActive.collectAsState()
     val state = rememberWindowState(width = 1_220.dp, height = 780.dp)
     LaunchedEffect(visible) {
         if (visible && state.isMinimized) {
             state.isMinimized = false
+        }
+    }
+    LaunchedEffect(state) {
+        snapshotFlow { state.isMinimized }.collect(DesktopWindowVisibility::setMinimized)
+    }
+    LaunchedEffect(renderActive) {
+        if (!renderActive) {
+            kotlinx.coroutines.delay(5_000L)
+            DesktopArtworkCache.trimWhenHidden()
+            trimArtworkBlurCacheWhenHidden()
         }
     }
     // Hoisted so the player can fill the screen and the caption buttons can maximize — see
@@ -208,8 +266,10 @@ private fun desktopMain() = application {
                     checkMaximizedState()
                 }
             })
-            composeWindow.addWindowStateListener {
+            composeWindow.addWindowStateListener { event ->
                 checkMaximizedState()
+                val rawState = event?.newState ?: composeWindow.extendedState
+                DesktopWindowVisibility.setMinimized((rawState and java.awt.Frame.ICONIFIED) != 0)
             }
             if (DesktopPlatform.isWindows && DesktopWindowsFrame.install(composeWindow)) {
                 if (DesktopWindowsFrame.hasNativeFrame) {

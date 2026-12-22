@@ -45,6 +45,7 @@ interface PoTokenMinter {
 class PoTokenGenerator(
     private val createMinter: suspend () -> PoTokenMinter,
     private val available: () -> Boolean = { true },
+    private val timeoutMs: Long = POTOKEN_TIMEOUT_MS,
 ) {
     private val TAG = "PoTokenGenerator"
 
@@ -63,11 +64,11 @@ class PoTokenGenerator(
             return null
         }
         return try {
-            withTimeout(POTOKEN_TIMEOUT_MS) {
+            withTimeout(timeoutMs) {
                 getWebClientPoToken(videoId, sessionId, forceRecreate = false)
             }
         } catch (e: TimeoutCancellationException) {
-            TrackLog.w(TAG, "poToken generation timed out after ${POTOKEN_TIMEOUT_MS}ms; proceeding without PoToken")
+            TrackLog.w(TAG, "poToken generation timed out after ${timeoutMs}ms; proceeding without PoToken")
             clearGenerator()
             null
         } catch (e: CancellationException) {
@@ -99,7 +100,7 @@ class PoTokenGenerator(
         }
     }
 
-    private companion object {
+    companion object {
         const val POTOKEN_TIMEOUT_MS = 8_000L
     }
 

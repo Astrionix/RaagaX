@@ -1,7 +1,8 @@
 package com.music.raaga.desktop
 
+import com.music.raaga.data.Http
 import io.ktor.client.HttpClient
-import io.ktor.client.engine.cio.CIO
+import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.statement.bodyAsText
@@ -26,7 +27,11 @@ internal object DesktopYouTubeSession {
 
     private val visitorData = AtomicReference<String?>(null)
     private val visitorPattern = Regex("""Cg[A-Za-z0-9_%-]{40,}""")
-    private val client = HttpClient(CIO)
+    private val client = HttpClient(OkHttp) {
+        engine {
+            preconfigured = Http.transportClient
+        }
+    }
 
     /**
      * Whether the visitor id in hand came from the signed-in shell rather than being minted

@@ -220,9 +220,15 @@ internal object DesktopDiscordRpc {
 
     fun clear() {
         lastKey = null
-        runCatching { ipc?.setActivity(null) }
-        rpc?.closeRPC()
+        val local = ipc
+        val gateway = rpc
         rpc = null
+        if (local != null || gateway != null) {
+            scope.launch {
+                runCatching { local?.setActivity(null) }
+                runCatching { gateway?.closeRPC() }
+            }
+        }
     }
 
     /**

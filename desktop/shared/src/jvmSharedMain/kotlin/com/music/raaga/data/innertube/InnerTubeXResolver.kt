@@ -9,11 +9,12 @@ import com.metrolist.innertubex.cipher.RemotePlayerConfigStore
 import com.metrolist.innertubex.cipher.YouTubeCipherService
 import com.metrolist.innertubex.extraction.AudioQuality
 import com.metrolist.innertubex.extraction.ContentHints
+import com.metrolist.innertubex.extraction.ExtractedStream
 import com.metrolist.innertubex.extraction.InnerTubeExtractor
 import com.metrolist.innertubex.extraction.PoTokenResult
 import com.metrolist.innertubex.extraction.TokenProvider
 import com.metrolist.innertubex.extraction.TokenProviderCapabilities
-
+import com.metrolist.innertubex.extraction.strategy.PlaybackClientCatalog
 import com.metrolist.innertubex.extraction.strategy.PoTokenProviderKind
 import com.metrolist.innertubex.extraction.YtConfigParserImpl
 import com.metrolist.innertubex.extraction.generateClientPlaybackNonce
@@ -74,19 +75,29 @@ object InnerTubeXResolver {
     private var playerDir: File? = null
     private var warmup: Job? = null
 
+    @Volatile
+    private var playbackUsed: Boolean = false
+
+    internal fun shouldWarmOnSessionChange(): Boolean = playbackUsed
+
     /**
      * @param filesDir where the preprocessed EJS players are kept.
      * @param poTokenProvider the platform's BotGuard minter — the phone's
      *   WebView one. Null where there is none, which leaves the clients that
      *   need a PoToken out of the catalog.
      */
-    fun init(filesDir: File, store: ConfigStore, poTokenProvider: TokenProvider?) {
+    fun init(
+        filesDir: File,
+        store: ConfigStore,
+        poTokenProvider: TokenProvider?,
+        warmOnInit: Boolean = true,
+    ) {
         prefs = store
         poTokens = poTokenProvider
         playerDir = File(filesDir, "innertubex_players").apply { mkdirs() }
         scope.launch {
             cipherService.setPreprocessedPlayerCache(::readPlayer, ::writePlayer)
-            warm(WARM_DELAY_MS)
+            if (warmOnInit) warm(WARM_DELAY_MS)
         }
     }
 
@@ -220,21 +231,43 @@ object InnerTubeXResolver {
         maxKbps: Int,
         skipClients: Set<String> = emptySet(),
         requireM4a: Boolean = false,
+        premium: Boolean = false,
+        anonymousOnly: Boolean = false,
+        client: String? = null,
     ): Extracted? {
-        innerTube.cookie = Innertube.cookie
-        innerTube.visitorData = Innertube.ensureVisitorData()
+        playbackUsed = true
+        val usesAnonymousIdentity = anonymousOnly || client == VISIONOS_CLIENT || client == "VISIONOS"
+        innerTube.cookie = if (anonymousOnly) null else Innertube.cookie
+        innerTube.visitorData = if (usesAnonymousIdentity) {
+            Innertube.ensureAnonymousVisitorData()
+        } else {
+            Innertube.ensureVisitorData()
+        }
         innerTube.locale = YouTubeLocale(gl = "US", hl = Innertube.currentLanguage)
+        val premiumOpus = premium && !requireM4a && maxKbps >= PREMIUM_OPUS_KBPS
+        val baseHints = ContentHints()
+            .withPremium(premiumOpus)
+            .withStreamCapabilities(allowHls = false, allowSabr = false, allowBoundedRange = true)
+        val hints = if (client != null) baseHints.copy(playbackClientOverrideId = client) else baseHints
+        val excludedClients = excludedFor(videoId) + skipClients +
+            (if (anonymousOnly) ACCOUNT_CLIENT_IDS else emptySet())
+        val audioQuality = when {
+            requireM4a -> AudioQuality.MP4
+            maxKbps <= LOW_KBPS -> AudioQuality.LOW
+            premiumOpus -> AudioQuality.HIGH
+            else -> AudioQuality.AUTO
+        }
         val stream = extractor.extract(
             videoId = videoId,
-            hints = ContentHints().withStreamCapabilities(allowHls = false, allowSabr = false, allowBoundedRange = true),
-            excludedClients = excludedFor(videoId) + skipClients,
-            audioQuality = when {
-                requireM4a -> AudioQuality.MP4
-                maxKbps <= LOW_KBPS -> AudioQuality.LOW
-                else -> AudioQuality.AUTO
-            },
+            hints = hints,
+            excludedClients = excludedClients,
+            audioQuality = audioQuality,
             clientPlaybackNonce = generateClientPlaybackNonce(),
         ) ?: return null
+        return rememberExtracted(videoId, stream)
+    }
+
+    private fun rememberExtracted(videoId: String, stream: ExtractedStream): Extracted {
         check(stream.sabrBootstrap == null) { "SABR is not supported by this playback engine" }
         val mime = stream.mimeType.orEmpty()
         val extracted = Extracted(
@@ -276,8 +309,8 @@ object InnerTubeXResolver {
     fun onSessionChanged() {
         excluded.clear()
         minted.clear()
-        // A new cookie or visitor means a new player config and PoToken binding.
-        if (prefs != null) warm(0)
+        // A new cookie or visitor means a new player config and PoToken binding; skip if idle on Home.
+        if (prefs != null && shouldWarmOnSessionChange()) warm(0)
     }
 
     private fun excludedFor(videoId: String): Set<String> {
@@ -290,7 +323,12 @@ object InnerTubeXResolver {
     private const val PLAYER_CONFIG_URL =
         "https://raw.githubusercontent.com/ZemerTeam/zemer-cipher/master/library/src/main/assets/player_configs.json"
     private const val LOW_KBPS = 64
+    private const val PREMIUM_OPUS_KBPS = 256
     private const val EXCLUDE_MS = 10 * 60 * 1000L
+    const val VISIONOS_CLIENT = "VISIONOS_0_1"
+    private val ACCOUNT_CLIENT_IDS: Set<String> by lazy {
+        PlaybackClientCatalog.manifests.filter { it.client.loginSupported }.mapTo(HashSet()) { it.id }
+    }
     private const val MAX_REMEMBERED = 64
     /** Off the cold-start path; the first tap on a track is rarely sooner. */
     private const val WARM_DELAY_MS = 2_000L

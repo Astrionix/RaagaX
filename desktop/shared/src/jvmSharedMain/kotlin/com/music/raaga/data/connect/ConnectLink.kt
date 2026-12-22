@@ -1,5 +1,6 @@
 package com.music.raaga.data.connect
 
+import com.music.raaga.data.Http
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.websocket.DefaultClientWebSocketSession
@@ -99,6 +100,7 @@ class ConnectLink private constructor(
 
         private val client = HttpClient(OkHttp) {
             engine {
+                preconfigured = Http.transportClient
                 config {
                     connectTimeout(3, TimeUnit.SECONDS)
                     readTimeout(0, TimeUnit.MILLISECONDS)

@@ -46,6 +46,11 @@ object KaraokeStems {
     @Volatile
     private var running: Pair<TrackStems, Int>? = null
 
+    @Volatile
+    private var runningFlag = false
+    private var loopThread: Thread? = null
+    private var alignThread: Thread? = null
+
     var inferenceThreads: Int = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(2, 4)
 
     fun install(directory: File) {
@@ -55,10 +60,25 @@ object KaraokeStems {
     }
 
     fun forTrack(key: String, track: String, open: () -> PcmStream?): TrackStems {
-        val stems = synchronized(guard) { live.getOrPut(key) { TrackStems(key, track, open) } }
+        val stems = synchronized(guard) {
+            retireOtherKeysLocked(track, key)
+            live.getOrPut(key) { TrackStems(key, track, open) }
+        }
         stems.lastSeen = System.nanoTime()
         start()
         return stems
+    }
+
+    private fun retireOtherKeysLocked(track: String, keepKey: String) {
+        val iterator = live.values.iterator()
+        while (iterator.hasNext()) {
+            val stems = iterator.next()
+            if (stems.track == track && stems.key != keepKey) {
+                iterator.remove()
+                stems.retire()
+                retired.addLast(stems)
+            }
+        }
     }
 
     fun retainOnly(track: String?) {
@@ -66,7 +86,7 @@ object KaraokeStems {
             val iterator = live.values.iterator()
             while (iterator.hasNext()) {
                 val stems = iterator.next()
-                if (stems.track == track) continue
+                if (track != null && stems.track == track) continue
                 iterator.remove()
                 stems.retire()
                 retired.addLast(stems)
@@ -83,27 +103,59 @@ object KaraokeStems {
         synchronized(guard) {
             if (started) return
             started = true
-            Thread(::loop, "RaagaKaraoke").apply {
+            runningFlag = true
+            loopThread = Thread(::loop, "RaagaKaraoke").apply {
                 isDaemon = true
                 priority = Thread.NORM_PRIORITY - 1
                 start()
             }
-            Thread(::alignLoop, "RaagaKaraokeAlign").apply {
+            alignThread = Thread(::alignLoop, "RaagaKaraokeAlign").apply {
                 isDaemon = true
                 start()
             }
         }
     }
 
+    fun shutdown(timeoutMs: Long = 2_000L) {
+        val lt: Thread?
+        val at: Thread?
+        synchronized(guard) {
+            runningFlag = false
+            started = false
+            val iterator = live.values.iterator()
+            while (iterator.hasNext()) {
+                val stems = iterator.next()
+                iterator.remove()
+                stems.retire()
+                retired.addLast(stems)
+            }
+            lt = loopThread
+            at = alignThread
+            loopThread = null
+            alignThread = null
+        }
+        separator?.abort()
+        wake()
+        lt?.let { runCatching { it.join(timeoutMs) } }
+        at?.let { runCatching { it.join(timeoutMs) } }
+        synchronized(guard) {
+            while (true) (retired.removeFirstOrNull() ?: break).close()
+            separator?.close()
+            separator = null
+        }
+    }
+
     private fun loop() {
-        while (true) {
+        while (runningFlag) {
             while (true) (synchronized(guard) { retired.removeFirstOrNull() } ?: break).close()
             val job = runCatching { nextJob() }
                 .onFailure { AnalysisLog.warn("Karaoke scheduling failed", it) }
                 .getOrNull()
             if (job == null) {
                 idle()
-                synchronized(wakeLock) { wakeLock.wait(IDLE_WAIT_MS) }
+                synchronized(wakeLock) {
+                    if (runningFlag) wakeLock.wait(IDLE_WAIT_MS)
+                }
                 continue
             }
             idleSince = 0L
@@ -113,7 +165,14 @@ object KaraokeStems {
     }
 
     private fun alignLoop() {
-        while (true) {
+        while (runningFlag) {
+            val shouldPark = live.isEmpty() || (!Karaoke.enabled.value && !Karaoke.warm.value)
+            if (shouldPark) {
+                synchronized(wakeLock) {
+                    if (runningFlag) wakeLock.wait(IDLE_WAIT_MS)
+                }
+                continue
+            }
             runCatching {
                 for (stems in live.values) if (stems.captured) stems.align()
                 val (stems, index) = running ?: return@runCatching

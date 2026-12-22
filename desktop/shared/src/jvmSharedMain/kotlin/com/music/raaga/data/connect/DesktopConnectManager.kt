@@ -91,6 +91,9 @@ class DesktopConnectManager(
     private var pairingCancel: (() -> Unit)? = null
     @Volatile
     private var lastNetwork = ""
+    @Volatile
+    private var appVisible = true
+    private val panelOpenCount = java.util.concurrent.atomic.AtomicInteger(0)
     private var scanJob: Job? = null
     private var netJob: Job? = null
     private var publishJob: Job? = null
@@ -101,6 +104,21 @@ class DesktopConnectManager(
     fun start() {
         publishSnapshot()
         if (_enabled.value) runLoops()
+    }
+
+    fun setAppVisible(visible: Boolean) {
+        appVisible = visible
+    }
+
+    fun setPanelOpen(open: Boolean) {
+        val count = if (open) {
+            panelOpenCount.incrementAndGet()
+        } else {
+            panelOpenCount.updateAndGet { cur -> if (cur > 0) cur - 1 else 0 }
+        }
+        if (open && count == 1 && _enabled.value) {
+            scope.launch { scan() }
+        }
     }
 
     fun stop() {
@@ -379,13 +397,22 @@ class DesktopConnectManager(
 
     private fun runLoops() {
         lastNetwork = ConnectDiscovery.networkSignature()
-        scope.launch { scan() }
+        if (panelOpenCount.get() > 0 || store.paired().isNotEmpty()) {
+            scope.launch { scan() }
+        }
         scanJob?.cancel()
         scanJob = scope.launch {
             while (isActive) {
-                delay(SCAN_MS)
+                val isPanelOpen = panelOpenCount.get() > 0
+                val delayMs = when {
+                    isPanelOpen -> SCAN_MS
+                    !appVisible -> HIDDEN_SCAN_MS
+                    else -> BACKGROUND_SCAN_MS
+                }
+                delay(delayMs)
+                val openNow = panelOpenCount.get() > 0
                 val paired = store.paired()
-                if (paired.isEmpty() || paired.any { live[it.id]?.link == null }) {
+                if (openNow || paired.any { live[it.id]?.link == null }) {
                     scan()
                 }
             }
@@ -393,20 +420,23 @@ class DesktopConnectManager(
         netJob?.cancel()
         netJob = scope.launch {
             while (isActive) {
-                delay(NETWORK_POLL_MS)
+                delay(if (appVisible || panelOpenCount.get() > 0) NETWORK_POLL_MS else HIDDEN_NETWORK_POLL_MS)
                 val now = ConnectDiscovery.networkSignature()
                 if (now != lastNetwork) {
                     lastNetwork = now
                     live.entries.removeIf { it.value.link == null }
-                    scan()
+                    if (panelOpenCount.get() > 0 || store.paired().isNotEmpty()) {
+                        scan()
+                    }
                 }
             }
         }
         publishJob?.cancel()
         publishJob = scope.launch {
             while (isActive) {
-                delay(PUBLISH_TICK_MS)
-                publishLocalState(force = false)
+                val hasActiveLink = live.values.any { it.link != null }
+                delay(if (hasActiveLink) PUBLISH_TICK_MS else IDLE_PUBLISH_TICK_MS)
+                if (hasActiveLink) publishLocalState(force = false)
             }
         }
     }
@@ -681,8 +711,12 @@ class DesktopConnectManager(
 
     companion object {
         private const val SCAN_MS = 12_000L
-        private const val NETWORK_POLL_MS = 4_000L
+        private const val BACKGROUND_SCAN_MS = 30_000L
+        private const val HIDDEN_SCAN_MS = 60_000L
+        private const val NETWORK_POLL_MS = 10_000L
+        private const val HIDDEN_NETWORK_POLL_MS = 30_000L
         private const val PUBLISH_TICK_MS = 250L
+        private const val IDLE_PUBLISH_TICK_MS = 1_000L
         private const val DRIFT_MS = 250L
 
         fun parseManualAddress(

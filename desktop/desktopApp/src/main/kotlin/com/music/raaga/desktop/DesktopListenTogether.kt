@@ -175,9 +175,6 @@ internal object DesktopListenTogether {
     }
 
     init {
-        // Start discovering any local Wi-Fi Jams on the same LAN
-        LocalJamDiscovery.startDiscovery()
-
         // A process cannot resume the old socket safely, and leaving its token around occupies a
         // party slot until the server's grace period expires. Android hands that stale slot back
         // during init; desktop does the same before offering a new room.
@@ -196,7 +193,6 @@ internal object DesktopListenTogether {
                 }
             }
         }
-        refreshServerHealth()
     }
 
     fun setCustomServerUrl(value: String): Result<Unit> = runCatching {
@@ -245,7 +241,18 @@ internal object DesktopListenTogether {
             .trimEnd('/')
     }
 
+    @Volatile
+    private var healthCheckedOnce = false
+
+    fun ensureServerHealthChecked() {
+        if (!healthCheckedOnce) {
+            healthCheckedOnce = true
+            refreshServerHealth()
+        }
+    }
+
     fun refreshServerHealth() {
+        healthCheckedOnce = true
         healthJob?.cancel()
         _serverStatus.value = ServerStatus(Health.CHECKING)
         healthJob = scope.launch { resolveIdleServer(forceProbe = true) }

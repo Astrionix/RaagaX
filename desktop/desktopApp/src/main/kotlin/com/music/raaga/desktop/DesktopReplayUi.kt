@@ -391,7 +391,7 @@ private fun EmptyReplay(period: DesktopReplayPeriod) {
 internal fun DesktopMesh(url: String?) {
     val mesh by produceState<ImageBitmap?>(initialValue = null, key1 = url) {
         value = withContext(Dispatchers.IO) {
-            DesktopArtworkCache.load(url.artworkAt(MESH_SOURCE_PX) ?: url)
+            DesktopArtworkCache.load(url.artworkAt(MESH_SOURCE_PX) ?: url, maxPx = MESH_SOURCE_PX)
                 ?.let { DesktopArtworkMesh.of(it, seed = url.hashCode()) }
         }
     }

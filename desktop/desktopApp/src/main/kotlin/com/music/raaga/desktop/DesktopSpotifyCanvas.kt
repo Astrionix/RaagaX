@@ -12,16 +12,15 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.ByteArrayOutputStream
-import java.net.URI
 import java.net.URLEncoder
-import java.net.http.HttpClient
-import java.net.http.HttpRequest
-import java.net.http.HttpResponse
 import java.nio.charset.StandardCharsets
-import java.time.Duration
 import java.util.Base64
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -48,10 +47,13 @@ internal object DesktopSpotifyCanvas {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val CANVAS_URL_REGEX = Regex("""https://[^"'\s\x00-\x1F]+\.cnvs\.mp4""")
 
-    private val http: HttpClient = HttpClient.newBuilder()
-        .connectTimeout(Duration.ofSeconds(10))
-        .followRedirects(HttpClient.Redirect.NORMAL)
-        .build()
+    private val http by lazy {
+        com.music.raaga.data.Http.transportClient.newBuilder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+    }
 
     private data class TrackHit(val uri: String, val title: String, val artist: String, val album: String?)
 
@@ -148,22 +150,21 @@ internal object DesktopSpotifyCanvas {
     private fun fetchCanvasViaPathfinder(trackUri: String, token: String, isRetry: Boolean = false): SpotifyCanvasQuery.Answer {
         val hash = queryHashes.canvasHash(forceRefresh = isRetry)
         val response = runCatching {
-            val builder = HttpRequest.newBuilder(URI.create(SpotifyCanvasQuery.ENDPOINT))
-                .timeout(Duration.ofSeconds(15))
+            val builder = Request.Builder()
+                .url(SpotifyCanvasQuery.ENDPOINT)
                 .header("Accept", "application/json")
-                .header("Content-Type", "application/json")
                 .header("Accept-Language", "en")
                 .header("App-platform", "WebPlayer")
                 .header("User-Agent", CANVAS_UA)
             authHeaders(token).forEach { (name, value) -> builder.header(name, value) }
-            http.send(
-                builder.POST(HttpRequest.BodyPublishers.ofString(SpotifyCanvasQuery.requestBody(trackUri, hash))).build(),
-                HttpResponse.BodyHandlers.ofString(),
-            )
+            val body = SpotifyCanvasQuery.requestBody(trackUri, hash)
+                .toRequestBody("application/json".toMediaType())
+            http.newCall(builder.post(body).build()).execute().use { it.code to it.body.string() }
         }.getOrElse { return SpotifyCanvasQuery.Answer.Failed("request threw: ${it.message}") }
-        if (response.statusCode() !in 200..299) return SpotifyCanvasQuery.Answer.Failed("http ${response.statusCode()}")
+        val (code, bodyText) = response
+        if (code !in 200..299) return SpotifyCanvasQuery.Answer.Failed("http $code")
 
-        val answer = SpotifyCanvasQuery.parse(response.body())
+        val answer = SpotifyCanvasQuery.parse(bodyText)
         // A rebuilt web player retires the old hash: look it up again once.
         if (answer is SpotifyCanvasQuery.Answer.Failed && answer.staleHash && !isRetry) {
             return fetchCanvasViaPathfinder(trackUri, token, isRetry = true)
@@ -177,18 +178,16 @@ internal object DesktopSpotifyCanvas {
 
     private fun fetchCanvasViaCanvaz(trackUri: String, token: String): String? {
         val bytes = runCatching {
-            val builder = HttpRequest.newBuilder(URI.create(CANVAS_URL))
-                .timeout(Duration.ofSeconds(15))
+            val builder = Request.Builder()
+                .url(CANVAS_URL)
                 .header("Accept", "application/protobuf")
-                .header("Content-Type", "application/protobuf")
                 .header("Accept-Language", "en")
                 .header("User-Agent", SPOTIFY_APP_UA)
             authHeaders(token).forEach { (name, value) -> builder.header(name, value) }
-            val response = http.send(
-                builder.POST(HttpRequest.BodyPublishers.ofByteArray(encodeCanvasRequest(trackUri))).build(),
-                HttpResponse.BodyHandlers.ofByteArray(),
-            )
-            if (response.statusCode() in 200..299) response.body() else null
+            val body = encodeCanvasRequest(trackUri).toRequestBody("application/protobuf".toMediaType())
+            http.newCall(builder.post(body).build()).execute().use { resp ->
+                if (resp.code in 200..299) resp.body.bytes() else null
+            }
         }.getOrNull() ?: return null
 
         // The structured parse first — it can tell this track's own clip apart from another one
@@ -332,14 +331,17 @@ private fun ByteArrayOutputStream.writeVarint(value: Long) {
 internal object DesktopSpotifyToken {
 
     private const val TOKEN_URL = "https://open.spotify.com/api/token"
+    private const val TOKEN_FAILURE_COOLDOWN_MS = 60_000L
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
     @Volatile private var cachedAccessToken: String? = null
     @Volatile private var accessTokenExpiresAtMs = 0L
+    @Volatile private var accessCooldownUntilMs = 0L
     @Volatile private var cachedClientId: String? = null
     @Volatile private var cachedClientToken: String? = null
     @Volatile private var clientTokenExpiresAtMs = 0L
+    @Volatile private var clientTokenCooldownUntilMs = 0L
     @Volatile private var session: Pair<String, String>? = null
     private val _cookieFlow = MutableStateFlow(cookie())
     val cookieFlow: StateFlow<String> = _cookieFlow.asStateFlow()
@@ -352,6 +354,7 @@ internal object DesktopSpotifyToken {
         DesktopPersistence().saveString(KEY_SPDC, clean)
         cachedAccessToken = null
         accessTokenExpiresAtMs = 0L
+        accessCooldownUntilMs = 0L
         _cookieFlow.value = clean
     }
 
@@ -360,6 +363,7 @@ internal object DesktopSpotifyToken {
         val cookie = cookie().ifBlank { return null }
         val now = System.currentTimeMillis()
         cachedAccessToken?.let { if (now < accessTokenExpiresAtMs - 30_000) return it }
+        if (now < accessCooldownUntilMs) return null
 
         val secret = TOTP_SECRETS.maxByOrNull { it.key }
         val code = secret?.let { totp(it.value, now / 1000) }
@@ -384,9 +388,11 @@ internal object DesktopSpotifyToken {
         val root = body?.let { runCatching { json.parseToJsonElement(it).jsonObject }.getOrNull() }
         val token = root?.get("accessToken")?.jsonPrimitive?.contentOrNull
         if (token.isNullOrBlank()) {
+            accessCooldownUntilMs = now + TOKEN_FAILURE_COOLDOWN_MS
             DesktopTrackLog.log("canvas: Spotify would not mint an access token")
             return null
         }
+        accessCooldownUntilMs = 0L
         cachedAccessToken = token
         accessTokenExpiresAtMs = root["accessTokenExpirationTimestampMs"]
             ?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: (now + 3_600_000)
@@ -402,8 +408,12 @@ internal object DesktopSpotifyToken {
     fun clientToken(): String? {
         val now = System.currentTimeMillis()
         cachedClientToken?.let { if (now < clientTokenExpiresAtMs - 30_000) return it }
+        if (now < clientTokenCooldownUntilMs) return null
         val clientId = cachedClientId ?: return null
-        val (clientVersion, deviceId) = session() ?: return null
+        val (clientVersion, deviceId) = session() ?: run {
+            clientTokenCooldownUntilMs = now + TOKEN_FAILURE_COOLDOWN_MS
+            return null
+        }
 
         val payload = buildJsonObject {
             putJsonObject("client_data") {
@@ -420,26 +430,39 @@ internal object DesktopSpotifyToken {
             }
         }
         val body = runCatching {
-            val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build()
-            val response = client.send(
-                HttpRequest.newBuilder(URI.create("https://clienttoken.spotify.com/v1/clienttoken"))
-                    .timeout(Duration.ofSeconds(15))
-                    .header("Accept", "application/json")
-                    // The bare header, deliberately: clienttoken 400s on a charset suffix.
-                    .header("Content-Type", "application/json")
-                    .header("User-Agent", CANVAS_UA)
-                    .POST(HttpRequest.BodyPublishers.ofString(payload.toString()))
-                    .build(),
-                HttpResponse.BodyHandlers.ofString(),
-            )
-            if (response.statusCode() in 200..299) response.body() else null
-        }.getOrNull() ?: return null
+            val request = Request.Builder()
+                .url("https://clienttoken.spotify.com/v1/clienttoken")
+                .header("Accept", "application/json")
+                // The bare header, deliberately: clienttoken 400s on a charset suffix.
+                .header("User-Agent", CANVAS_UA)
+                .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                .build()
+            com.music.raaga.data.Http.transportClient.newCall(request).execute().use { resp ->
+                if (resp.code in 200..299) resp.body.string() else null
+            }
+        }.getOrNull() ?: run {
+            clientTokenCooldownUntilMs = now + TOKEN_FAILURE_COOLDOWN_MS
+            return null
+        }
 
-        val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return null
-        if (root["response_type"]?.jsonPrimitive?.contentOrNull != "RESPONSE_GRANTED_TOKEN_RESPONSE") return null
-        val granted = root["granted_token"]?.jsonObject ?: return null
-        val token = granted["token"]?.jsonPrimitive?.contentOrNull ?: return null
+        val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull() ?: run {
+            clientTokenCooldownUntilMs = now + TOKEN_FAILURE_COOLDOWN_MS
+            return null
+        }
+        if (root["response_type"]?.jsonPrimitive?.contentOrNull != "RESPONSE_GRANTED_TOKEN_RESPONSE") {
+            clientTokenCooldownUntilMs = now + TOKEN_FAILURE_COOLDOWN_MS
+            return null
+        }
+        val granted = root["granted_token"]?.jsonObject ?: run {
+            clientTokenCooldownUntilMs = now + TOKEN_FAILURE_COOLDOWN_MS
+            return null
+        }
+        val token = granted["token"]?.jsonPrimitive?.contentOrNull ?: run {
+            clientTokenCooldownUntilMs = now + TOKEN_FAILURE_COOLDOWN_MS
+            return null
+        }
         val ttl = granted["expires_after_seconds"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: 3600L
+        clientTokenCooldownUntilMs = 0L
         cachedClientToken = token
         clientTokenExpiresAtMs = now + ttl * 1000
         return token

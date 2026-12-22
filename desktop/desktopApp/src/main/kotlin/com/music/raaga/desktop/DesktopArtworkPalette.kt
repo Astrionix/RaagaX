@@ -5,8 +5,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import com.music.raaga.data.model.artworkAt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+
+private const val PALETTE_SOURCE_PX = 128
 
 data class DesktopArtworkPalette(
     val primary: Color,
@@ -19,17 +22,18 @@ data class DesktopArtworkPalette(
 
 @Composable
 fun rememberDesktopArtworkPalette(url: String?): DesktopArtworkPalette {
-    val palette by produceState(DesktopArtworkPalette.Default, key1 = url) {
+    val sized = url?.artworkAt(PALETTE_SOURCE_PX)
+    val palette by produceState(DesktopArtworkPalette.Default, key1 = sized) {
         value = DesktopArtworkPalette.Default
-        value = withContext(Dispatchers.IO) { DesktopArtworkPalette.from(DesktopArtworkCache.load(url)) }
+        value = withContext(Dispatchers.IO) {
+            DesktopArtworkPalette.from(DesktopArtworkCache.load(sized, maxPx = PALETTE_SOURCE_PX))
+        }
     }
     return palette
 }
 
 private fun DesktopArtworkPalette.Companion.from(bitmap: ImageBitmap?): DesktopArtworkPalette {
     if (bitmap == null || bitmap.width == 0 || bitmap.height == 0) return DesktopArtworkPalette.Default
-    val pixels = IntArray(bitmap.width * bitmap.height)
-    bitmap.readPixels(pixels)
 
     // Hue buckets (12 bins: 30° each) to group pixels by color family
     class HueBucket {
@@ -44,46 +48,54 @@ private fun DesktopArtworkPalette.Companion.from(bitmap: ImageBitmap?): DesktopA
     val buckets = Array(12) { HueBucket() }
     var chromaticCount = 0
     var totalSampled = 0
-    val tempHsl = FloatArray(3)
 
-    // Sample pixels across the artwork
-    val step = (pixels.size / 1024).coerceIn(1, 16)
-    for (i in pixels.indices step step) {
-        val pixel = pixels[i]
-        val r = (pixel shr 16 and 0xFF) / 255f
-        val g = (pixel shr 8 and 0xFF) / 255f
-        val b = (pixel and 0xFF) / 255f
+    // Sample row by row without allocating a full-image ARGB buffer.
+    val rowPixels = IntArray(bitmap.width)
+    val rowStep = (bitmap.height / 32).coerceAtLeast(1)
+    val colStep = (bitmap.width / 32).coerceAtLeast(1)
+    var y = 0
+    while (y < bitmap.height) {
+        bitmap.readPixels(rowPixels, startX = 0, startY = y, width = bitmap.width, height = 1)
+        var x = 0
+        while (x < bitmap.width) {
+            val pixel = rowPixels[x]
+            val r = (pixel shr 16 and 0xFF) / 255f
+            val g = (pixel shr 8 and 0xFF) / 255f
+            val b = (pixel and 0xFF) / 255f
 
-        val max = maxOf(r, g, b)
-        val min = minOf(r, g, b)
-        val l = (max + min) / 2f
-        val d = max - min
-        val s = if (max == min) 0f else if (l > 0.5f) d / (2f - max - min) else d / (max + min)
+            val max = maxOf(r, g, b)
+            val min = minOf(r, g, b)
+            val l = (max + min) / 2f
+            val d = max - min
+            val s = if (max == min) 0f else if (l > 0.5f) d / (2f - max - min) else d / (max + min)
 
-        totalSampled++
-        // Ignore crushed black and blown white noise
-        if (l < 0.08f || l > 0.94f || s < 0.13f) continue
+            totalSampled++
+            // Ignore crushed black and blown white noise
+            if (l >= 0.08f && l <= 0.94f && s >= 0.13f) {
+                var h = when {
+                    max == min -> 0f
+                    max == r -> ((g - b) / d + (if (g < b) 6f else 0f)) * 60f
+                    max == g -> ((b - r) / d + 2f) * 60f
+                    else -> ((r - g) / d + 4f) * 60f
+                }
+                if (h < 0f) h += 360f
 
-        var h = when {
-            max == min -> 0f
-            max == r -> ((g - b) / d + (if (g < b) 6f else 0f)) * 60f
-            max == g -> ((b - r) / d + 2f) * 60f
-            else -> ((r - g) / d + 4f) * 60f
+                val bin = ((h % 360f) / 30f).toInt().coerceIn(0, 11)
+                val lumWeight = 1.0f - kotlin.math.abs(l - 0.50f) * 0.7f
+                val w = s * lumWeight.coerceAtLeast(0.2f)
+
+                val bucket = buckets[bin]
+                bucket.count++
+                bucket.weight += w
+                bucket.rSum += r
+                bucket.gSum += g
+                bucket.bSum += b
+                if (s > bucket.maxSat) bucket.maxSat = s
+                chromaticCount++
+            }
+            x += colStep
         }
-        if (h < 0f) h += 360f
-
-        val bin = ((h % 360f) / 30f).toInt().coerceIn(0, 11)
-        val lumWeight = 1.0f - kotlin.math.abs(l - 0.50f) * 0.7f
-        val w = s * lumWeight.coerceAtLeast(0.2f)
-
-        val bucket = buckets[bin]
-        bucket.count++
-        bucket.weight += w
-        bucket.rSum += r
-        bucket.gSum += g
-        bucket.bSum += b
-        if (s > bucket.maxSat) bucket.maxSat = s
-        chromaticCount++
+        y += rowStep
     }
 
     if (totalSampled == 0) return DesktopArtworkPalette.Default

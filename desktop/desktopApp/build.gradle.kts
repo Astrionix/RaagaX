@@ -120,12 +120,12 @@ dependencies {
         }
     )
 
-    implementation("io.ktor:ktor-client-core:3.5.2")
-    implementation("io.ktor:ktor-client-cio:3.5.2")
-    implementation("io.ktor:ktor-client-content-negotiation:3.5.2")
+    implementation("io.ktor:ktor-client-core:3.6.2")
+    implementation("io.ktor:ktor-client-cio:3.6.2")
+    implementation("io.ktor:ktor-client-content-negotiation:3.6.2")
     // Listen Together speaks over a WebSocket; the Discord gateway already uses the same engine.
-    implementation("io.ktor:ktor-client-websockets:3.5.2")
-    implementation("io.ktor:ktor-serialization-kotlinx-json:3.5.2")
+    implementation("io.ktor:ktor-client-websockets:3.6.2")
+    implementation("io.ktor:ktor-serialization-kotlinx-json:3.6.2")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.9.0")
     implementation("org.slf4j:slf4j-nop:2.0.16")
@@ -421,7 +421,7 @@ tasks.named<ProcessResources>("processResources") {
         into("native")
     }
     // The Automix models, taken from the Android module rather than copied into this one.
-    from(rootProject.file("app/src/main/assets")) {
+    from(rootProject.file("../app/src/main/assets")) {
         include("*.onnx")
         into("models")
     }
@@ -487,7 +487,7 @@ val windowsPortableAssemble by tasks.registering {
                 appendLine("if exist \"%HERE%runtime\\bin\\java.exe\" set \"RUNNER=%HERE%runtime\\bin\\java.exe\"")
                 appendLine("if \"%RUNNER%\"==\"java\" if defined JAVA_HOME set \"RUNNER=%JAVA_HOME%\\bin\\java\"")
                 appendLine("if \"%RUNNER%\"==\"java\" if exist \"C:\\Program Files\\Android\\Android Studio\\jbr\\bin\\java.exe\" set \"RUNNER=C:\\Program Files\\Android\\Android Studio\\jbr\\bin\\java.exe\"")
-                append("\"%RUNNER%\" -Draaga.version=$version")
+                append("\"%RUNNER%\" -Xms24m -Xmx224m -Xss512k -XX:+UseSerialGC -XX:MaxNewSize=24m -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=25 -XX:+ShrinkHeapInSteps -XX:SoftRefLRUPolicyMSPerMB=50 -XX:TieredStopAtLevel=1 -XX:ReservedCodeCacheSize=24m -Dkotlinx.coroutines.io.parallelism=16 -Draaga.version=$version")
                 if (moduleIndex.isNotBlank()) append(" -Draaga.module.index=$moduleIndex")
                 if (lastfmKey.isNotBlank() && lastfmSharedSecret.isNotBlank()) {
                     append(" -Draaga.lastfm.key=$lastfmKey -Draaga.lastfm.secret=$lastfmSharedSecret")
@@ -527,7 +527,7 @@ val windowsPortableAssemble by tasks.registering {
 
                                 string libPath = Path.Combine(baseDir, "lib", "*");
                                 string mainClass = "$mainClass";
-                                string arguments = "-Draaga.version=$version -cp \"" + libPath + "\" " + mainClass;
+                                string arguments = "-Xms24m -Xmx224m -Xss512k -XX:+UseSerialGC -XX:MaxNewSize=24m -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=25 -XX:+ShrinkHeapInSteps -XX:SoftRefLRUPolicyMSPerMB=50 -XX:TieredStopAtLevel=1 -XX:ReservedCodeCacheSize=24m -Dkotlinx.coroutines.io.parallelism=16 -Draaga.version=$version -cp \"" + libPath + "\" " + mainClass;
                                 if (args != null && args.Length > 0) {
                                     arguments += " " + string.Join(" ", args);
                                 }
@@ -653,17 +653,27 @@ compose.desktop {
             it.metadata.installationPath.asFile.absolutePath
         }.get()
         mainClass = composeMainClass
-        jvmArgs("-Xmx512m")
-        jvmArgs("-XX:+UseG1GC", "-XX:G1PeriodicGCInterval=20000", "-XX:G1PeriodicGCSystemLoadThreshold=0")
-        jvmArgs("-Draaga.version=$appVersion", "-Draaga.version=$appVersion")
+        jvmArgs("-Xms24m", "-Xmx224m", "-Xss512k")
+        jvmArgs(
+            "-XX:+UseSerialGC",
+            "-XX:MaxNewSize=24m",
+            "-XX:MinHeapFreeRatio=10",
+            "-XX:MaxHeapFreeRatio=25",
+            "-XX:+ShrinkHeapInSteps",
+            "-XX:SoftRefLRUPolicyMSPerMB=50",
+            "-XX:TieredStopAtLevel=1",
+            "-XX:ReservedCodeCacheSize=24m",
+        )
+        jvmArgs("-Dkotlinx.coroutines.io.parallelism=16")
+        jvmArgs("-Draaga.version=$appVersion")
         if (desktopModuleIndexUrl.isNotBlank()) {
-            jvmArgs("-Draaga.module.index=$desktopModuleIndexUrl", "-Draaga.module.index=$desktopModuleIndexUrl")
+            jvmArgs("-Draaga.module.index=$desktopModuleIndexUrl")
         }
         if (lastfmApiKey.isNotBlank() && lastfmSecret.isNotBlank()) {
-            jvmArgs("-Draaga.lastfm.key=$lastfmApiKey", "-Draaga.lastfm.key=$lastfmApiKey", "-Draaga.lastfm.secret=$lastfmSecret", "-Draaga.lastfm.secret=$lastfmSecret")
+            jvmArgs("-Draaga.lastfm.key=$lastfmApiKey", "-Draaga.lastfm.secret=$lastfmSecret")
         }
         if (listenTogetherServer.isNotBlank()) {
-            jvmArgs("-Draaga.listentogether.server=$listenTogetherServer", "-Draaga.listentogether.server=$listenTogetherServer")
+            jvmArgs("-Draaga.listentogether.server=$listenTogetherServer")
         }
 
         buildTypes.release.proguard {
@@ -691,17 +701,14 @@ compose.desktop {
             modules(
                 "java.base",
                 "java.desktop",
-                "java.instrument",
                 "java.logging",
                 "java.management",
                 "java.naming",
-                "java.net.http",
                 "java.prefs",
-                "java.scripting",
                 "java.sql",
                 "java.xml",
                 "jdk.crypto.ec",
-                "jdk.dynalink",
+                "jdk.httpserver",
                 // JavaFX WebEngine returns JavaScript objects through netscape.javascript.JSObject.
                 // Without this module the slim production runtime crashes in twkExecuteScript,
                 // while development runs work because the full JDK already contains it.
@@ -709,7 +716,6 @@ compose.desktop {
                 "jdk.localedata",
                 "jdk.security.auth",
                 "jdk.unsupported",
-                "jdk.zipfs",
             )
 
             macOS {

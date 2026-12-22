@@ -9,15 +9,15 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import java.net.URI
-import java.net.http.HttpClient
-import java.net.http.WebSocket
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
-import java.time.Duration
 import java.util.concurrent.CompletableFuture
-import java.util.concurrent.CompletionStage
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -220,36 +220,28 @@ internal object DesktopBrowserSignIn {
             ?: Paths.get(System.getProperty("user.home")).resolve(fallback)
 
     /** A minimal request/response client for the browser-level Chrome DevTools Protocol socket. */
-    private class DevTools(endpoint: URI) : WebSocket.Listener {
+    private class DevTools(endpoint: URI) : WebSocketListener() {
         private val sequence = AtomicInteger()
         private val waiting = ConcurrentHashMap<Int, CompletableFuture<JsonObject>>()
-        private val text = StringBuilder()
-        private val socket: WebSocket = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(10))
-            .build()
-            .newWebSocketBuilder()
-            .connectTimeout(Duration.ofSeconds(10))
-            .buildAsync(endpoint, this)
-            .get(10, TimeUnit.SECONDS)
+        private val opened = CompletableFuture<Unit>()
+        private val socket: WebSocket = com.music.raaga.data.Http.transportClient.newWebSocket(
+            Request.Builder().url(endpoint.toString()).build(),
+            this,
+        ).also { opened.get(10, TimeUnit.SECONDS) }
 
-        override fun onOpen(webSocket: WebSocket) {
-            webSocket.request(1)
+        override fun onOpen(webSocket: WebSocket, response: Response) {
+            opened.complete(Unit)
         }
 
-        override fun onText(webSocket: WebSocket, data: CharSequence, last: Boolean): CompletionStage<*>? {
-            text.append(data)
-            if (last) {
-                val message = runCatching { json.parseToJsonElement(text.toString()).jsonObject }.getOrNull()
-                text.setLength(0)
-                val id = message?.get("id")?.jsonPrimitive?.content?.toIntOrNull()
-                if (id != null) waiting.remove(id)?.complete(message)
-            }
-            webSocket.request(1)
-            return null
+        override fun onMessage(webSocket: WebSocket, text: String) {
+            val message = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return
+            val id = message["id"]?.jsonPrimitive?.content?.toIntOrNull() ?: return
+            waiting.remove(id)?.complete(message)
         }
 
-        override fun onError(webSocket: WebSocket, error: Throwable) {
-            waiting.values.forEach { it.completeExceptionally(error) }
+        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            opened.completeExceptionally(t)
+            waiting.values.forEach { it.completeExceptionally(t) }
             waiting.clear()
         }
 
@@ -262,7 +254,7 @@ internal object DesktopBrowserSignIn {
                 put("method", method)
             }
             try {
-                socket.sendText(request.toString(), true).get(10, TimeUnit.SECONDS)
+                check(socket.send(request.toString())) { "DevTools socket closed" }
                 val message = response.get(10, TimeUnit.SECONDS)
                 message["error"]?.let { error(it.toString()) }
                 return message
@@ -294,8 +286,8 @@ internal object DesktopBrowserSignIn {
                 put("id", sequence.incrementAndGet())
                 put("method", "Browser.close")
             }
-            runCatching { socket.sendText(request.toString(), true).get(2, TimeUnit.SECONDS) }
-            runCatching { socket.abort() }
+            runCatching { socket.send(request.toString()) }
+            runCatching { socket.cancel() }
         }
     }
 

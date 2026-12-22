@@ -17,6 +17,22 @@ internal object DesktopWindowVisibility {
     /** What the window's own `visible` is driven from. */
     val visible: StateFlow<Boolean> = _visible
 
+    private val _minimized = MutableStateFlow(false)
+
+    /** Whether the OS window is currently minimized / iconified. */
+    val minimized: StateFlow<Boolean> = _minimized
+
+    private val _renderActive = MutableStateFlow(true)
+
+    /** True only when the window is both shown and un-minimized. */
+    val renderActive: StateFlow<Boolean> = _renderActive
+
+    fun setMinimized(value: Boolean) {
+        if (_minimized.value == value) return
+        _minimized.value = value
+        _renderActive.value = _visible.value && !value
+    }
+
     /** Whether a close should hide rather than quit. */
     @Volatile
     var keepRunningWhenClosed: Boolean = false
@@ -67,6 +83,8 @@ internal object DesktopWindowVisibility {
     /** Brings the window back — from the Dock, tray menu, or the icon itself. */
     fun show() {
         _visible.value = true
+        _minimized.value = false
+        _renderActive.value = true
         EventQueue.invokeLater {
             val win = windowRef?.get()
             if (win != null) {
@@ -98,6 +116,7 @@ internal object DesktopWindowVisibility {
         // the app having broken rather than as it having been hidden.
         DesktopWindowMode.exit()
         _visible.value = false
+        _renderActive.value = false
         DesktopTrackLog.log("window closed to the tray; playback continues")
         return false
     }

@@ -56,6 +56,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -115,6 +116,12 @@ internal fun DesktopListenTogetherDialog(autoplayEnabled: Boolean, onDismiss: ()
     var localError by remember { mutableStateOf<String?>(null) }
     var copyNotice by remember { mutableStateOf<String?>(null) }
     var showServerSettings by remember { mutableStateOf(false) }
+
+    DisposableEffect(Unit) {
+        LocalJamDiscovery.acquireDiscovery()
+        DesktopListenTogether.ensureServerHealthChecked()
+        onDispose { LocalJamDiscovery.releaseDiscovery() }
+    }
 
     LaunchedEffect(server) {
         if (serverDraft == server || serverDraft.isBlank()) serverDraft = server
@@ -1128,6 +1135,12 @@ internal fun DesktopJamSidePanel(
     var busy by remember { mutableStateOf(false) }
     var localError by remember { mutableStateOf<String?>(null) }
     var copyNotice by remember { mutableStateOf<String?>(null) }
+
+    DisposableEffect(Unit) {
+        LocalJamDiscovery.acquireDiscovery()
+        DesktopListenTogether.ensureServerHealthChecked()
+        onDispose { LocalJamDiscovery.releaseDiscovery() }
+    }
 
     fun showToast(msg: String) {
         copyNotice = msg

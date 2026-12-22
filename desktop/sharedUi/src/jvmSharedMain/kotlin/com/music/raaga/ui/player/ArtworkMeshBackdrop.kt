@@ -511,6 +511,18 @@ private fun clipMeshFor(imageUrl: String): ArtworkMesh? =
 /** A session's worth of covers, at four kilobytes of texture each. */
 private const val MESH_CACHE_ENTRIES = 64
 
+/** Drops decoded full-blur player backdrops while keeping tiny mesh textures intact. */
+fun trimArtworkBlurCacheWhenHidden() {
+    fullBlurCache.clear()
+}
+
+/** Clears cached backdrop blurs and artwork meshes. Must be called on the main thread. */
+fun clearArtworkMeshCaches() {
+    fullBlurCache.clear()
+    meshCache.clear()
+    lastClipMesh = null
+}
+
 /**
  * What a still sleeve is decoded at before it is averaged down. A whole
  * multiple of [MESH_GRID], so every cell is an equal number of source pixels

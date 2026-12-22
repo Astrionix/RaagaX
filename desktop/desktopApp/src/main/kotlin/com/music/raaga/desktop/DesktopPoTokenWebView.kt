@@ -11,6 +11,7 @@ import com.music.raaga.data.innertube.potoken.parseIntegrityTokenData
 import com.music.raaga.data.innertube.potoken.stringToU8
 import com.music.raaga.data.innertube.potoken.u8ToBase64
 import javafx.application.Platform
+import javafx.beans.value.ChangeListener
 import javafx.concurrent.Worker
 import javafx.scene.web.WebEngine
 import kotlinx.coroutines.CancellationException
@@ -29,9 +30,12 @@ import kotlinx.coroutines.withTimeout
 import netscape.javascript.JSObject
 import okhttp3.Headers.Companion.toHeaders
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.nio.file.Files
+import java.nio.file.Path
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -43,23 +47,16 @@ import kotlin.coroutines.resumeWithException
 /**
  * The phone's `PoTokenWebView`, on the desktop: BotGuard run in JavaFX's
  * WebView (WebKit) instead of Android's.
- *
- * The same page ([PO_TOKEN_HTML]), the same steps and the same timeouts: fetch
- * the challenge from `jnn/v1/Create`, run BotGuard, trade its answer for an
- * integrity token at `GenerateIT`, build the minter, then mint a PoToken per
- * identifier. What differs is only the browser's API — a WebEngine has no
- * base-URL load and no JavaScript console callback, so the bridge is installed
- * once the page has loaded and `console` is routed to it.
  */
 class DesktopPoTokenWebView private constructor(
     // to be used exactly once only during initialization!
     private val continuation: Continuation<DesktopPoTokenWebView>,
 ) : PoTokenMinter {
-    private lateinit var engine: WebEngine
+    private var engine: WebEngine? = null
+    private var stateListener: ChangeListener<Worker.State>? = null
+    private var userDataDir: Path? = null
     private val scope = CoroutineScope(SupervisorJob() + JavaFx)
 
-    // Guards the single-shot init continuation: an error can arrive from the page, from a
-    // BotGuard request, or from a timeout, and a second resume would throw.
     private val initResumed = AtomicBoolean(false)
 
     @Volatile
@@ -75,12 +72,8 @@ class DesktopPoTokenWebView private constructor(
     private val exceptionHandler = CoroutineExceptionHandler { _, t ->
         onInitializationErrorCloseAndCancel(t)
     }
-    private lateinit var expirationInstant: Instant
+    private var expirationInstant: Instant = Instant.EPOCH
 
-    /**
-     * What the page calls. JavaFX holds bridge objects weakly, so this one is
-     * kept as a field for the page's whole life.
-     */
     inner class Bridge {
         fun downloadAndRunBotguard() = this@DesktopPoTokenWebView.downloadAndRunBotguard()
         fun onJsInitializationError(error: String) = this@DesktopPoTokenWebView.onJsInitializationError(error)
@@ -93,7 +86,7 @@ class DesktopPoTokenWebView private constructor(
         fun log(level: String, message: String) = this@DesktopPoTokenWebView.onConsoleMessage(level, message)
     }
 
-    private val bridge = Bridge()
+    private var bridge: Bridge? = Bridge()
 
     private fun onConsoleMessage(level: String, msg: String) {
         when (level) {
@@ -103,7 +96,6 @@ class DesktopPoTokenWebView private constructor(
         }
     }
 
-    /** An exception the page did not catch — what the phone's WebView reports as "Uncaught". */
     private fun onUncaught(message: String) {
         if (initResumed.get()) {
             TrackLog.e(TAG, "Uncaught JavaScript error after initialization")
@@ -124,17 +116,23 @@ class DesktopPoTokenWebView private constructor(
 
     /** Builds the page and starts BotGuard; on the FX thread. */
     private fun loadHtmlAndObtainBotguard() {
+        if (closed) return
         TrackLog.d(TAG, "loadHtmlAndObtainBotguard() called")
-        engine = WebEngine()
-        engine.userAgent = USER_AGENT
-        engine.setOnError { event -> onUncaught(event.message ?: "WebEngine error") }
-        engine.loadWorker.stateProperty().addListener { _, _, state ->
+        val webEngine = WebEngine()
+        // Isolate WebKit storage per WebEngine so parallel JVMs/helpers never collide on %APPDATA%\java\webview.
+        val dataDir = createIsolatedUserDataDir()
+        userDataDir = dataDir
+        runCatching { webEngine.userDataDirectory = dataDir.toFile() }
+        engine = webEngine
+        webEngine.userAgent = USER_AGENT
+        webEngine.setOnError { event -> onUncaught(event.message ?: "WebEngine error") }
+        val listener = ChangeListener<Worker.State> { _, _, state ->
             when (state) {
                 Worker.State.SUCCEEDED -> scope.launch(exceptionHandler) {
-                    val window = engine.executeScript("window") as JSObject
-                    window.setMember(JS_INTERFACE, bridge)
-                    // The page's own console, and its uncaught errors, into the track log.
-                    engine.executeScript(
+                    val currentEngine = engine ?: return@launch
+                    val window = currentEngine.executeScript("window") as JSObject
+                    bridge?.let { window.setMember(JS_INTERFACE, it) }
+                    currentEngine.executeScript(
                         """(function() {
                             function route(level) {
                                 return function() {
@@ -152,26 +150,28 @@ class DesktopPoTokenWebView private constructor(
                             };
                         })()""",
                     )
-                    engine.executeScript("$JS_INTERFACE.downloadAndRunBotguard()")
+                    currentEngine.executeScript("$JS_INTERFACE.downloadAndRunBotguard()")
                 }
                 Worker.State.FAILED -> onInitializationErrorCloseAndCancel(
-                    PoTokenException("BotGuard page failed to load: ${engine.loadWorker.exception?.message}"),
+                    PoTokenException("BotGuard page failed to load: ${webEngine.loadWorker.exception?.message}"),
                 )
                 else -> Unit
             }
         }
-        engine.loadContent(PO_TOKEN_HTML, "text/html")
+        stateListener = listener
+        webEngine.loadWorker.stateProperty().addListener(listener)
+        webEngine.loadContent(PO_TOKEN_HTML, "text/html")
     }
 
     private fun downloadAndRunBotguard() {
         TrackLog.d(TAG, "downloadAndRunBotguard() called")
-
         makeBotguardServiceRequest(
             "https://www.youtube.com/api/jnn/v1/Create",
             "[ \"$REQUEST_KEY\" ]",
         ) { responseBody ->
+            val currentEngine = engine ?: return@makeBotguardServiceRequest
             val parsedChallengeData = parseChallengeData(responseBody)
-            engine.executeScript(
+            currentEngine.executeScript(
                 """try {
                     data = $parsedChallengeData
                     runBotGuard(data).then(function (result) {
@@ -202,10 +202,10 @@ class DesktopPoTokenWebView private constructor(
             try {
                 val (integrityToken, expirationTimeInSeconds) = parseIntegrityTokenData(responseBody)
                 TrackLog.d(TAG, "Parsed integrity token; expires in $expirationTimeInSeconds sec")
-
                 expirationInstant = Instant.now().plusSeconds(expirationTimeInSeconds).minus(10, ChronoUnit.MINUTES)
 
-                engine.executeScript(
+                val currentEngine = engine ?: return@makeBotguardServiceRequest
+                currentEngine.executeScript(
                     """try {
                         this.integrityToken = $integrityToken
                         createPoTokenMinter(webPoSignalOutput, integrityToken).then(function() {
@@ -251,9 +251,15 @@ class DesktopPoTokenWebView private constructor(
     private suspend fun generatePoTokenInternal(identifier: String, requestKey: String): String =
         withContext(JavaFx) {
             suspendCancellableCoroutine { cont ->
+                val currentEngine = engine
+                if (closed || isDead || currentEngine == null) {
+                    cont.resumeWithException(PoTokenException("PoToken WebView is closed"))
+                    return@suspendCancellableCoroutine
+                }
                 TrackLog.d(TAG, "PO-token generation requested")
                 poTokenContinuations[requestKey] = cont
-                engine.executeScript(
+                cont.invokeOnCancellation { poTokenContinuations.remove(requestKey) }
+                currentEngine.executeScript(
                     """(function() {
                         var requestKey = "$requestKey"
                         try {
@@ -343,9 +349,33 @@ class DesktopPoTokenWebView private constructor(
         if (closed) return
         closed = true
         scope.cancel()
-        runOnFx {
-            runCatching { if (::engine.isInitialized) engine.load("about:blank") }
-                .onFailure { TrackLog.w(TAG, "PO-token WebView teardown failed type=${it::class.simpleName ?: "unknown"}") }
+        val pending = popAllPoTokenContinuations()
+        pending.forEach { (_, cont) ->
+            runCatching { cont.resumeWithException(PoTokenException("PoToken WebView closed")) }
+        }
+        val listener = stateListener
+        val currentEngine = engine
+        val dir = userDataDir
+        stateListener = null
+        engine = null
+        userDataDir = null
+        bridge = null
+        if (currentEngine != null) {
+            runOnFx {
+                runCatching {
+                    listener?.let { currentEngine.loadWorker.stateProperty().removeListener(it) }
+                    currentEngine.setOnError(null)
+                    runCatching {
+                        (currentEngine.executeScript("window") as? JSObject)?.removeMember(JS_INTERFACE)
+                    }
+                    currentEngine.load("about:blank")
+                }.onFailure {
+                    TrackLog.w(TAG, "PO-token WebView teardown failed type=${it::class.simpleName ?: "unknown"}")
+                }
+                dir?.let { deleteUserDataDir(it) }
+            }
+        } else {
+            dir?.let { deleteUserDataDir(it) }
         }
     }
 
@@ -356,13 +386,54 @@ class DesktopPoTokenWebView private constructor(
         private const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " +
             "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.3"
         private const val JS_INTERFACE = "PoTokenWebView"
+        private const val USER_DATA_PREFIX = "raaga-potoken-wv-"
+        private const val STALE_USER_DATA_MAX_AGE_MS = 6L * 60L * 60L * 1000L
 
         private const val INIT_TIMEOUT_MS = 45_000L
-
         private const val GENERATE_TIMEOUT_MS = 15_000L
+
+        private val fxStarted = AtomicBoolean(false)
+        private val sweptStaleDirs = AtomicBoolean(false)
+        private val createdUserDataDirs = ConcurrentHashMap.newKeySet<Path>()
 
         /** Whether JavaFX could be started in this process; checked once. */
         val available: Boolean by lazy { startFx() }
+
+        internal fun createIsolatedUserDataDir(): Path {
+            if (sweptStaleDirs.compareAndSet(false, true)) {
+                sweepStaleUserDataDirs()
+            }
+            val dir = Files.createTempDirectory(USER_DATA_PREFIX)
+            createdUserDataDirs.add(dir)
+            return dir
+        }
+
+        internal fun cleanupCreatedUserDataDirs() {
+            val dirs = createdUserDataDirs.toList()
+            dirs.forEach { deleteUserDataDir(it) }
+        }
+
+        private fun deleteUserDataDir(dir: Path) {
+            createdUserDataDirs.remove(dir)
+            runCatching { dir.toFile().deleteRecursively() }
+        }
+
+        private fun sweepStaleUserDataDirs() {
+            val tmpRoot = runCatching { Path.of(System.getProperty("java.io.tmpdir")) }.getOrNull() ?: return
+            val cutoff = System.currentTimeMillis() - STALE_USER_DATA_MAX_AGE_MS
+            runCatching {
+                Files.list(tmpRoot).use { stream ->
+                    stream.forEach { path ->
+                        val name = path.fileName?.toString() ?: return@forEach
+                        if (!name.startsWith(USER_DATA_PREFIX) || path in createdUserDataDirs) return@forEach
+                        val modified = runCatching { Files.getLastModifiedTime(path).toMillis() }.getOrDefault(Long.MAX_VALUE)
+                        if (modified < cutoff) {
+                            runCatching { path.toFile().deleteRecursively() }
+                        }
+                    }
+                }
+            }
+        }
 
         suspend fun getNewPoTokenGenerator(): DesktopPoTokenWebView {
             var created: DesktopPoTokenWebView? = null
@@ -372,6 +443,7 @@ class DesktopPoTokenWebView private constructor(
                         suspendCancellableCoroutine { cont ->
                             val potWv = DesktopPoTokenWebView(cont)
                             created = potWv
+                            cont.invokeOnCancellation { potWv.close() }
                             potWv.loadHtmlAndObtainBotguard()
                         }
                     }
@@ -394,30 +466,36 @@ class DesktopPoTokenWebView private constructor(
             }
         }
 
-        /** Starts the JavaFX toolkit without a window; it stays up for the process. */
+        /** Starts the JavaFX toolkit without a window. */
         private fun startFx(): Boolean = runCatching {
             val started = CountDownLatch(1)
             try {
                 Platform.startup { started.countDown() }
             } catch (_: IllegalStateException) {
-                // Already running.
                 started.countDown()
             }
             Platform.setImplicitExit(false)
             started.await()
+            fxStarted.set(true)
             true
         }.onFailure { TrackLog.w(TAG, "JavaFX unavailable, no PoTokens on this desktop: ${it.message}") }
             .getOrDefault(false)
+
+        /** Stops JavaFX cleanly when invoked from the disposable `--potoken-helper` process. */
+        fun exitToolkit() {
+            if (fxStarted.compareAndSet(true, false)) {
+                runCatching { Platform.exit() }
+            }
+            cleanupCreatedUserDataDirs()
+        }
 
         private fun runOnFx(block: () -> Unit) {
             if (Platform.isFxApplicationThread()) block() else Platform.runLater(block)
         }
     }
 
-    /** The JavaFX application thread, as a dispatcher — where a WebEngine must be touched. */
     private object JavaFx : CoroutineDispatcher() {
         override fun dispatch(context: CoroutineContext, block: Runnable) = runOnFx { block.run() }
-
         override fun isDispatchNeeded(context: CoroutineContext): Boolean = !Platform.isFxApplicationThread()
     }
 }

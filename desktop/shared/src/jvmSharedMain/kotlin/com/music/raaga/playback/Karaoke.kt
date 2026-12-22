@@ -23,6 +23,10 @@ object Karaoke {
     @Volatile
     private var track: String? = null
 
+    /** Controls whether opening lyrics automatically starts background stem warming. */
+    @Volatile
+    var autoWarmEnabled: Boolean = true
+
     val enabled: StateFlow<Boolean> = _enabled
     val level: StateFlow<Float> = _level
     val unavailable: StateFlow<Boolean> = _unavailable
@@ -58,6 +62,7 @@ object Karaoke {
     }
 
     fun lyricsShown(): () -> Unit {
+        if (!autoWarmEnabled) return {}
         if (showing.incrementAndGet() == 1) {
             _warm.value = true
             KaraokeStems.wake()

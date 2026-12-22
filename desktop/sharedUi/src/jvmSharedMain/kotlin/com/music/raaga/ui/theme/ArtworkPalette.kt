@@ -187,6 +187,11 @@ private val seedCache = object : LinkedHashMap<String, Seed>(0, 0.75f, true) {
 /** Deep enough to cover a session's browsing without holding a screenful of colours. */
 private const val SEED_CACHE_ENTRIES = 128
 
+/** Clears cached artwork palette seeds. Must be called on the main thread. */
+fun clearArtworkPaletteCache() {
+    seedCache.clear()
+}
+
 private const val PALETTE_PX = 128
 
 /** Short: this is a surface settling into its colour, not an effect in itself. */

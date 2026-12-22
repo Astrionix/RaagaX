@@ -113,6 +113,7 @@ object Innertube {
                 // the new one — see [SessionScope] and [visitorData].
                 scope = null
                 visitorData = null
+                anonymousVisitorData = null
                 visitorDataIsSessionBound = false
                 // The chosen channel belonged to the account that just left.
                 // A `dataSyncId` from one login sent under another's cookie is
@@ -151,6 +152,9 @@ object Innertube {
     @Volatile
     private var visitorDataIsSessionBound = false
 
+    @Volatile
+    private var anonymousVisitorData: String? = null
+
     /**
      * A visitor id for this session, minting one if there isn't one yet.
      *
@@ -160,16 +164,31 @@ object Innertube {
      */
     suspend fun ensureVisitorData(refresh: Boolean = false): String? {
         if (!refresh && visitorData != null) return visitorData
+        return mintAnonymousVisitorData(refresh = refresh, updateSession = true)
+    }
+
+    /**
+     * An unauthenticated `/sw.js_data` visitor id, kept separate from the signed-in
+     * shell's `VISITOR_DATA` so anonymous player clients such as `VISIONOS_0_1`
+     * are not rejected with HTTP 400 when a Google account is signed in.
+     */
+    suspend fun ensureAnonymousVisitorData(refresh: Boolean = false): String? {
+        if (!refresh) anonymousVisitorData?.let { return it }
+        return mintAnonymousVisitorData(refresh = refresh, updateSession = false)
+    }
+
+    private suspend fun mintAnonymousVisitorData(refresh: Boolean, updateSession: Boolean): String? {
         runCatching { fetchVisitorData() }
             .onFailure { Log.w(TAG, "could not mint a visitor id: ${it.message}") }
             .getOrNull()
             ?.let {
-                if (refresh || !visitorDataIsSessionBound) {
+                anonymousVisitorData = it
+                if ((updateSession && refresh) || !visitorDataIsSessionBound) {
                     visitorData = it
                     visitorDataIsSessionBound = false
                 }
             }
-        return visitorData
+        return if (updateSession) visitorData else anonymousVisitorData
     }
 
     /**

@@ -14,13 +14,10 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
-import java.net.URI
-import java.net.http.HttpClient
-import java.net.http.HttpRequest
-import java.net.http.HttpResponse
-import java.time.Duration
+import java.util.concurrent.TimeUnit
 
 /**
  * Handles checking, in-app downloading, and installing OTA updates for Desktop.
@@ -53,9 +50,10 @@ internal object DesktopUpdateChecker {
     private val json = Json { ignoreUnknownKeys = true }
 
     private val httpClient by lazy {
-        HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(60))
-            .followRedirects(HttpClient.Redirect.NORMAL)
+        com.music.raaga.data.Http.transportClient.newBuilder()
+            .connectTimeout(60, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .followRedirects(true)
             .build()
     }
 
@@ -67,18 +65,19 @@ internal object DesktopUpdateChecker {
 
     suspend fun check(): UpdateInfo? = withContext(Dispatchers.IO) {
         runCatching {
-            val request = HttpRequest.newBuilder()
-                .uri(URI.create(RELEASES_URL))
+            val request = Request.Builder()
+                .url(RELEASES_URL)
                 .header("User-Agent", "RaagaDesktop")
                 .header("Accept", "application/vnd.github.v3+json")
-                .timeout(Duration.ofSeconds(15))
-                .GET()
+                .get()
                 .build()
 
-            val response = httpClient.send(request, HttpResponse.BodyHandlers.ofString())
-            if (response.statusCode() !in 200..299) return@runCatching null
+            val body = httpClient.newCall(request).execute().use { response ->
+                if (response.code !in 200..299) return@runCatching null
+                response.body.string()
+            }
 
-            val jsonElement = json.parseToJsonElement(response.body())
+            val jsonElement = json.parseToJsonElement(body)
             val releases = (jsonElement as? JsonArray)?.mapNotNull { it as? JsonObject }
                 ?: listOfNotNull(jsonElement as? JsonObject)
 
@@ -143,37 +142,40 @@ internal object DesktopUpdateChecker {
                 tempDir.mkdirs()
                 val targetFile = File(tempDir, update.fileName ?: "Raaga-Setup-${update.version}.exe")
 
-                val request = HttpRequest.newBuilder()
-                    .uri(URI.create(url))
+                val request = Request.Builder()
+                    .url(url)
                     .header("User-Agent", "RaagaDesktop")
-                    .timeout(Duration.ofMinutes(10))
-                    .GET()
+                    .get()
                     .build()
 
-                val response = httpClient.send(request, HttpResponse.BodyHandlers.ofInputStream())
-                if (response.statusCode() !in 200..299) {
-                    _downloadState.value = DownloadState.Failed("Server returned HTTP ${response.statusCode()}")
-                    return@launch
-                }
+                val downloadClient = httpClient.newBuilder()
+                    .readTimeout(10, TimeUnit.MINUTES)
+                    .build()
+                downloadClient.newCall(request).execute().use { response ->
+                    if (response.code !in 200..299) {
+                        _downloadState.value = DownloadState.Failed("Server returned HTTP ${response.code}")
+                        return@launch
+                    }
 
-                val contentLength = response.headers().firstValueAsLong("Content-Length").orElse(0L)
-                var downloaded = 0L
+                    val contentLength = response.header("Content-Length")?.toLongOrNull() ?: 0L
+                    var downloaded = 0L
 
-                response.body().use { input ->
-                    FileOutputStream(targetFile).use { output ->
-                        val buffer = ByteArray(64 * 1024)
-                        var read: Int
-                        var lastReportTime = System.currentTimeMillis()
+                    response.body.byteStream().use { input ->
+                        FileOutputStream(targetFile).use { output ->
+                            val buffer = ByteArray(64 * 1024)
+                            var read: Int
+                            var lastReportTime = System.currentTimeMillis()
 
-                        while (input.read(buffer).also { read = it } != -1) {
-                            output.write(buffer, 0, read)
-                            downloaded += read
+                            while (input.read(buffer).also { read = it } != -1) {
+                                output.write(buffer, 0, read)
+                                downloaded += read
 
-                            val now = System.currentTimeMillis()
-                            if (now - lastReportTime > 150) {
-                                val progress = if (contentLength > 0) downloaded.toFloat() / contentLength.toFloat() else 0f
-                                _downloadState.value = DownloadState.Downloading(progress.coerceIn(0f, 1f), downloaded, contentLength)
-                                lastReportTime = now
+                                val now = System.currentTimeMillis()
+                                if (now - lastReportTime > 150) {
+                                    val progress = if (contentLength > 0) downloaded.toFloat() / contentLength.toFloat() else 0f
+                                    _downloadState.value = DownloadState.Downloading(progress.coerceIn(0f, 1f), downloaded, contentLength)
+                                    lastReportTime = now
+                                }
                             }
                         }
                     }

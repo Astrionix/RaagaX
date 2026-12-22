@@ -37,6 +37,8 @@ import org.bytedeco.ffmpeg.global.avutil.AV_SAMPLE_FMT_FLT
 import org.bytedeco.ffmpeg.global.avutil.AV_SAMPLE_FMT_S16
 import org.bytedeco.ffmpeg.global.avutil.AV_SAMPLE_FMT_S32
 import org.bytedeco.ffmpeg.global.avutil.av_channel_layout_default
+import org.bytedeco.ffmpeg.global.avutil.av_channel_layout_uninit
+import org.bytedeco.ffmpeg.global.avutil.av_dict_free
 import org.bytedeco.ffmpeg.global.avutil.av_dict_get
 import org.bytedeco.ffmpeg.global.avutil.av_dict_set
 import org.bytedeco.ffmpeg.global.avutil.av_frame_alloc
@@ -144,35 +146,40 @@ internal class DesktopAudioDecoder : DesktopSampleSource {
         ensureNetwork()
 
         val options = AVDictionary(null)
-        if (headers.isNotEmpty()) {
-            // FFmpeg wants one blob with CRLF between fields, not a dictionary.
-            val block = headers.entries.joinToString("") { (name, value) -> "$name: $value\r\n" }
-            av_dict_set(options, "headers", block, 0)
-            headers["User-Agent"]?.let { av_dict_set(options, "user_agent", it, 0) }
-        }
-        // A stream that stalls mid-track should be retried rather than ending the song, which is
-        // what a bare read error would look like upstream.
-        av_dict_set(options, "reconnect", "1", 0)
-        av_dict_set(options, "reconnect_streamed", "1", 0)
-        av_dict_set(options, "reconnect_on_network_error", "1", 0)
-        av_dict_set(options, "reconnect_delay_max", "5", 0)
-        av_dict_set(options, "rw_timeout", "15000000", 0)
-        // A local manifest points out at https:// segments, so FFmpeg refuses the second fetch
-        // unless both schemes stay open.
-        if (transport != null && !url.contains("://")) {
-            av_dict_set(options, "protocol_whitelist", "file,http,https,tcp,tls,crypto,data", 0)
-        }
+        try {
+            if (headers.isNotEmpty()) {
+                // FFmpeg wants one blob with CRLF between fields, not a dictionary.
+                val block = headers.entries.joinToString("") { (name, value) -> "$name: $value\r\n" }
+                av_dict_set(options, "headers", block, 0)
+                headers["User-Agent"]?.let { av_dict_set(options, "user_agent", it, 0) }
+            }
+            // A stream that stalls mid-track should be retried rather than ending the song, which is
+            // what a bare read error would look like upstream.
+            av_dict_set(options, "reconnect", "1", 0)
+            av_dict_set(options, "reconnect_streamed", "1", 0)
+            av_dict_set(options, "reconnect_on_network_error", "1", 0)
+            av_dict_set(options, "reconnect_delay_max", "5", 0)
+            av_dict_set(options, "rw_timeout", "15000000", 0)
+            // A local manifest points out at https:// segments, so FFmpeg refuses the second fetch
+            // unless both schemes stay open.
+            if (transport != null && !url.contains("://")) {
+                av_dict_set(options, "protocol_whitelist", "file,http,https,tcp,tls,crypto,data", 0)
+            }
 
-        val opened = if (windowed) windowedContext(url, headers) else AVFormatContext(null)
-        // The code matters.
-        val inputFormat: AVInputFormat? = when (transport?.lowercase()) {
-            DesktopAddonStream.HLS -> av_find_input_format("hls")
-            DesktopAddonStream.DASH -> av_find_input_format("dash")
-            else -> null
+            val opened = if (windowed) windowedContext(url, headers) else AVFormatContext(null)
+            // The code matters.
+            val inputFormat: AVInputFormat? = when (transport?.lowercase()) {
+                DesktopAddonStream.HLS -> av_find_input_format("hls")
+                DesktopAddonStream.DASH -> av_find_input_format("dash")
+                else -> null
+            }
+            val status = avformat_open_input(opened, if (windowed) null as String? else url, inputFormat, options)
+            check(status >= 0) { "could not open stream (${describe(status)})" }
+            format = opened
+        } finally {
+            av_dict_free(options)
         }
-        val status = avformat_open_input(opened, if (windowed) null as String? else url, inputFormat, options)
-        check(status >= 0) { "could not open stream (${describe(status)})" }
-        format = opened
+        val opened = checkNotNull(format)
         check(avformat_find_stream_info(opened, null as AVDictionary?) >= 0) { "no stream info" }
 
         streamIndex = bestRendition(opened)
@@ -320,22 +327,27 @@ internal class DesktopAudioDecoder : DesktopSampleSource {
 
     private fun buildResampler(context: AVCodecContext, target: DesktopPcmFormat): SwrContext {
         val outLayout = AVChannelLayout()
-        av_channel_layout_default(outLayout, target.channels)
-        val swr = SwrContext(null)
-        val status = swr_alloc_set_opts2(
-            swr,
-            outLayout,
-            target.sampleFormat(),
-            target.sampleRate,
-            context.ch_layout(),
-            context.sample_fmt(),
-            context.sample_rate(),
-            0,
-            null,
-        )
-        check(status >= 0) { "could not configure resampler" }
-        check(swr_init(swr) >= 0) { "resampler refused these formats" }
-        return swr
+        return try {
+            av_channel_layout_default(outLayout, target.channels)
+            val swr = SwrContext(null)
+            val status = swr_alloc_set_opts2(
+                swr,
+                outLayout,
+                target.sampleFormat(),
+                target.sampleRate,
+                context.ch_layout(),
+                context.sample_fmt(),
+                context.sample_rate(),
+                0,
+                null,
+            )
+            check(status >= 0) { "could not configure resampler" }
+            check(swr_init(swr) >= 0) { "resampler refused these formats" }
+            swr
+        } finally {
+            av_channel_layout_uninit(outLayout)
+            outLayout.deallocate()
+        }
     }
 
     /** The next block of PCM, or null at the end of the stream. */
@@ -443,6 +455,7 @@ internal class DesktopAudioDecoder : DesktopSampleSource {
     private fun ensureOutputCapacity(samples: Int, target: DesktopPcmFormat) {
         if (outputBuffer != null && samples <= outputBufferSamples) return
         outputBuffer?.deallocate()
+        outputPlanes?.deallocate()
         val bytes = samples.toLong() * target.frameBytes
         val buffer = BytePointer(bytes)
         outputBuffer = buffer
@@ -478,6 +491,7 @@ internal class DesktopAudioDecoder : DesktopSampleSource {
         codec?.let { avcodec_free_context(it) }
         format?.let { avformat_close_input(it) }
         outputBuffer?.deallocate()
+        outputPlanes?.deallocate()
         frame = null
         packet = null
         resampler = null

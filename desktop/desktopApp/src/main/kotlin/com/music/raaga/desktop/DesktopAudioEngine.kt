@@ -70,7 +70,18 @@ class DesktopPlaybackEngine(
         stopped = { DesktopListenTogether.state.value.inParty },
     )
     private val commands = ConcurrentLinkedQueue<Command>()
+    @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
+    private val wakeLock = Object()
     private val running = AtomicBoolean(true)
+
+    private fun wakeAudio() {
+        synchronized(wakeLock) { wakeLock.notifyAll() }
+    }
+
+    private fun enqueue(command: Command) {
+        commands += command
+        wakeAudio()
+    }
 
     // The output sheet changes the persisted mixer directly. Observe that single source of truth
     // here so both the shared main-player sheet and the desktop settings dialog move the live
@@ -80,7 +91,7 @@ class DesktopPlaybackEngine(
         DesktopAudioDevices.selected.collect { selected ->
             if (selected != observedOutputDevice) {
                 observedOutputDevice = selected
-                commands += Command.Reconfigure
+                enqueue(Command.Reconfigure)
             }
         }
     }
@@ -103,7 +114,7 @@ class DesktopPlaybackEngine(
                         // leaving playback pointed at a mixer that no longer exists.
                         DesktopAudioDevices.select(DesktopAudioDevices.SYSTEM_DEFAULT)
                         observedOutputDevice = DesktopAudioDevices.SYSTEM_DEFAULT
-                        commands += Command.Reconfigure
+                        enqueue(Command.Reconfigure)
                     }
                 }
             }
@@ -239,7 +250,7 @@ class DesktopPlaybackEngine(
         resolveJob?.cancel()
         nextResolveJob?.cancel()
         upgradeJob?.cancel()
-        commands += Command.Flush
+        enqueue(Command.Flush)
         searchingBetterFor = null
         incomingSearchingFor = null
         paused = !playWhenReady
@@ -262,7 +273,7 @@ class DesktopPlaybackEngine(
                         onSuccess = { track ->
                             searchingBetterFor = song.videoId.takeIf { live.pendingSubstitute != null }
                             val effectivePlay = !paused || _state.value.isPlaying
-                            commands += Command.Start(track, effectivePlay)
+                            enqueue(Command.Start(track, effectivePlay))
                             live.pendingSubstitute?.let { watchForUpgrade(song, it) }
                         },
                         onFailure = { failure -> retryAfterFailure(song, playWhenReady, live.stream, failure) },
@@ -395,7 +406,7 @@ class DesktopPlaybackEngine(
                         track.startUs = latest.positionMs * 1_000
                         track.seekKaraoke(track.startUs)
                     }
-                    commands += Command.ReplaceCurrent(track, playWhenReady = latest.isPlaying)
+                    enqueue(Command.ReplaceCurrent(track, playWhenReady = latest.isPlaying))
                 },
                 onFailure = { failure ->
                     DesktopTrackLog.log(
@@ -443,11 +454,13 @@ class DesktopPlaybackEngine(
 
     fun play() {
         paused = false
+        wakeAudio()
         _state.update { it.copy(isPlaying = true) }
     }
 
     fun pause() {
         paused = true
+        wakeAudio()
         _state.update { it.copy(isPlaying = false) }
     }
 
@@ -457,7 +470,7 @@ class DesktopPlaybackEngine(
             "seek requested: ${positionMs}ms (at ${_state.value.positionMs}ms) from " +
                 Throwable().stackTrace.drop(1).take(6).joinToString(" < ") { "${it.fileName}:${it.lineNumber}" },
         )
-        commands += Command.SeekTo(positionMs.coerceAtLeast(0))
+        enqueue(Command.SeekTo(positionMs.coerceAtLeast(0)))
     }
 
     fun setPlaybackSpeed(speed: Float) {
@@ -483,7 +496,10 @@ class DesktopPlaybackEngine(
     /** Enables Android's separate Automix setting. */
     fun setAutomixEnabled(enabled: Boolean) {
         automixEnabled = enabled
-        if (!enabled && crossfadeSeconds == 0) clearUpcoming()
+        if (!enabled) {
+            analyzer.releaseBeatModelIfIdle()
+            if (crossfadeSeconds == 0) clearUpcoming()
+        }
     }
 
     /** Resolves and prepares the next queue item without starting it. */
@@ -555,7 +571,7 @@ class DesktopPlaybackEngine(
                                 "incoming '${song.title}' ready from ${DesktopMusicSources.sourceNameFor(live.stream)}" +
                                     " in ${(System.nanoTime() - askedAt) / 1_000_000}ms",
                             )
-                            commands += Command.Upcoming(track)
+                            enqueue(Command.Upcoming(track))
                             live.pendingSubstitute?.let { upgradeIncoming(song, track.stream, it) }
                         },
                         onFailure = { failure ->
@@ -592,7 +608,7 @@ class DesktopPlaybackEngine(
             // Not heard yet: the incoming deck itself is replaced, with nothing to interrupt.
             if (upcoming?.song?.videoId == song.videoId && fadeRemaining <= 0 && !displaySwitched) {
                 openTrack(song, better, startAtMs = 0).fold(
-                    onSuccess = { commands += Command.ReplaceUpcoming(it) },
+                    onSuccess = { enqueue(Command.ReplaceUpcoming(it)) },
                     onFailure = { settleIncomingSearch(song) },
                 )
                 return@launch
@@ -637,6 +653,7 @@ class DesktopPlaybackEngine(
     fun release() {
         analyzer.release()
         running.set(false)
+        wakeAudio()
         resolveJob?.cancel()
         nextResolveJob?.cancel()
         upgradeJob?.cancel()
@@ -660,7 +677,7 @@ class DesktopPlaybackEngine(
         nextSong = null
         nextLocalStream = null
         awaitingArm.set(null)
-        commands += Command.ClearUpcoming
+        enqueue(Command.ClearUpcoming)
     }
 
     private fun transitionSecondsFor(next: Song?): Int = when {
@@ -764,7 +781,11 @@ class DesktopPlaybackEngine(
         if (track == null || paused) {
             if (paused) sink.pause()
             if (paused && fadeRemaining > 0) publishBlend(playing = false)
-            Thread.sleep(20)
+            synchronized(wakeLock) {
+                if (running.get() && commands.isEmpty() && (current == null || paused)) {
+                    wakeLock.wait()
+                }
+            }
             return
         }
         sink.resume()
@@ -1486,10 +1507,14 @@ class DesktopPlaybackEngine(
     }
 
     /** Both halves of the next transition, for the player's Automix line. */
-    private fun analysisStatus(track: Track): SmartAnalysis = SmartAnalysis(
-        current = analyzer.stateFor(track.song.videoId),
-        next = analyzer.stateFor(upcoming?.song?.videoId ?: nextSong?.videoId.orEmpty()),
-    )
+    private fun analysisStatus(track: Track): SmartAnalysis = if (!automixEnabled) {
+        SmartAnalysis()
+    } else {
+        SmartAnalysis(
+            current = analyzer.stateFor(track.song.videoId),
+            next = analyzer.stateFor(upcoming?.song?.videoId ?: nextSong?.videoId.orEmpty()),
+        )
+    }
 
     private fun maybeStartCrossfade(track: Track, positionMs: Long) {
         val incoming = upcoming
@@ -1683,15 +1708,18 @@ class DesktopPlaybackEngine(
      */
     fun setKaraoke(enabled: Boolean) {
         karaokeEnabled = enabled
-        if (enabled || Karaoke.warm.value) {
+        if (enabled) {
             DesktopAnalysisRuntime.ensureStarted()
+            listOfNotNull(current, upcoming).forEach(::bindKaraoke)
+        } else {
+            listOfNotNull(current, upcoming).forEach(::bindKaraoke)
+            com.music.raaga.playback.karaoke.KaraokeStems.retainOnly(null)
         }
-        listOfNotNull(current, upcoming).forEach(::bindKaraoke)
     }
 
     /** Hands [track]'s deck the neural vocal of its stream, or nothing when there is none yet. */
     private fun bindKaraoke(track: Track) {
-        val ready = karaokeEnabled || Karaoke.warm.value
+        val ready = karaokeEnabled
         track.karaoke.bind(
             if (ready) {
                 KaraokeStems.forTrack("${track.song.videoId}|${track.stream.url}", track.song.videoId) {
@@ -1727,7 +1755,7 @@ class DesktopPlaybackEngine(
         val wanted = mode.uppercase() == "FLOAT_32"
         if (wanted == preferFloat) return
         preferFloat = wanted
-        commands += Command.Reconfigure
+        enqueue(Command.Reconfigure)
     }
 
     /**

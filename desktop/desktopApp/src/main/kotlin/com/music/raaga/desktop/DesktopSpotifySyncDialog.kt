@@ -292,7 +292,7 @@ private fun ConnectedProfileCard(
                 contentAlignment = Alignment.Center,
             ) {
                 if (!profile.avatarUrl.isNullOrBlank()) {
-                    DesktopArtwork(profile.avatarUrl, modifier = Modifier.size(44.dp).clip(CircleShape))
+                    DesktopArtwork(profile.avatarUrl, modifier = Modifier.size(44.dp).clip(CircleShape), px = 128)
                 } else {
                     Text(
                         profile.displayName.take(1).uppercase(),
@@ -649,7 +649,7 @@ private fun FullLibraryImportCard(
                             }
                             Spacer(Modifier.width(10.dp))
                             if (!playlist.coverArtUrl.isNullOrBlank()) {
-                                DesktopArtwork(playlist.coverArtUrl, modifier = Modifier.size(32.dp).clip(RoundedCornerShape(6.dp)))
+                                DesktopArtwork(playlist.coverArtUrl, modifier = Modifier.size(32.dp).clip(RoundedCornerShape(6.dp)), px = 96)
                                 Spacer(Modifier.width(10.dp))
                             }
                             Column(modifier = Modifier.weight(1f)) {

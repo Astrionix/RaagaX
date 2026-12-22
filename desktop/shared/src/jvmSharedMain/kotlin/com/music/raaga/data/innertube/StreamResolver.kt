@@ -4,6 +4,7 @@ import com.music.raaga.data.MonotonicClock
 import com.music.raaga.data.TrackLog
 import com.music.raaga.data.Http
 import com.music.raaga.data.NerdStats
+import com.music.raaga.data.YouTubeAddressFamily
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -12,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -489,24 +491,84 @@ object StreamResolver {
         videoId: String,
         maxKbps: Int = maxKbps(),
         requireM4a: Boolean = false,
+        premium: Boolean = false,
     ): Stream? {
         val skip = mutableSetOf<String>()
-        repeat(INNERTUBEX_ATTEMPTS) {
-            val found = try {
-                InnerTubeXResolver.extract(videoId, maxKbps, skip, requireM4a)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                TrackLog.w(TAG, "InnerTubeX failed for $videoId: ${e.javaClass.simpleName}: ${e.message}")
-                return null
-            } ?: return null
-            val verdict = timed("$videoId InnerTubeX ${found.profileId} probe") { probe(found.url) }
-            if (verdict == Probe.OK) {
-                TrackLog.d(TAG, "resolved $videoId via InnerTubeX ${found.profileId} @ ${found.kbps}kbps")
-                return Stream(found.url, found.kbps, found.mimeType, found.loudnessDb)
+        var ipv4Trial: String? = null
+        var trialClient: String? = null
+        var askedVisionOs = false
+        try {
+            var attempt = 0
+            while (attempt < INNERTUBEX_ATTEMPTS) {
+                // Ask VISIONOS_0_1 first with an anonymous visitor id: fast (~400ms), un-ciphered,
+                // and avoids spinning up the JavaFX BotGuard helper unless restricted/fallback needs it.
+                val useVisionOsFirst = !askedVisionOs && ipv4Trial == null && !premium
+                val requestedClient = when {
+                    trialClient != null -> trialClient
+                    useVisionOsFirst -> {
+                        askedVisionOs = true
+                        VISIONOS
+                    }
+                    else -> null
+                }
+                val found = try {
+                    InnerTubeXResolver.extract(
+                        videoId = videoId,
+                        maxKbps = maxKbps,
+                        skipClients = skip,
+                        requireM4a = requireM4a,
+                        premium = premium,
+                        client = requestedClient,
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    TrackLog.w(
+                        TAG,
+                        "InnerTubeX failed for $videoId (${requestedClient ?: "auto"}): " +
+                            "${e.javaClass.simpleName}: ${e.message}",
+                    )
+                    null
+                }
+                if (found == null) {
+                    if (useVisionOsFirst) {
+                        skip += VISIONOS
+                        continue
+                    }
+                    if (ipv4Trial != null) {
+                        YouTubeAddressFamily.endTrial(ipv4Trial, played = false)
+                        ipv4Trial = null
+                        trialClient = null
+                        continue
+                    }
+                    return null
+                }
+                val verdict = timed("$videoId InnerTubeX ${found.profileId} probe") {
+                    runInterruptible(Dispatchers.IO) { probe(found.url) }
+                }
+                val trialEnded = ipv4Trial != null
+                ipv4Trial?.let { YouTubeAddressFamily.endTrial(it, played = verdict == Probe.OK) }
+                ipv4Trial = null
+                trialClient = null
+                if (verdict == Probe.OK) {
+                    TrackLog.d(TAG, "resolved $videoId via InnerTubeX ${found.profileId} @ ${found.kbps}kbps")
+                    return Stream(found.url, found.kbps, found.mimeType, found.loudnessDb)
+                }
+                TrackLog.w(TAG, "InnerTubeX ${found.profileId} minted an unusable URL for $videoId: $verdict")
+                if (verdict == Probe.REFUSED && !trialEnded) {
+                    ipv4Trial = YouTubeAddressFamily.beginTrial()
+                    trialClient = VISIONOS.takeIf { found.profileId.startsWith(VISIONOS) }
+                    if (ipv4Trial != null) continue
+                }
+                skip += found.profileId
+                if (requestedClient == VISIONOS) {
+                    skip += VISIONOS
+                } else {
+                    attempt++
+                }
             }
-            TrackLog.w(TAG, "InnerTubeX ${found.profileId} minted an unusable URL for $videoId: $verdict")
-            skip += found.profileId
+        } finally {
+            ipv4Trial?.let { YouTubeAddressFamily.endTrial(it, played = false) }
         }
         return null
     }
@@ -516,6 +578,7 @@ object StreamResolver {
         InnerTubeXResolver.headersFor(url) ?: PlayerClient.forStreamUrl(url).mediaHeaders()
 
     private const val INNERTUBEX_ATTEMPTS = 3
+    private const val VISIONOS = InnerTubeXResolver.VISIONOS_CLIENT
 
     /** Logs how long [block] took, whatever it returns — a timing probe, not a control flow change. */
     private suspend inline fun <T> timed(label: String, block: suspend () -> T): T {

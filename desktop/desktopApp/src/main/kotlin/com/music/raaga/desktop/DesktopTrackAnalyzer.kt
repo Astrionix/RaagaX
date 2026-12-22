@@ -58,11 +58,28 @@ internal class DesktopTrackAnalyzer(
     /** Said once, not once a tick. */
     private val warnedNoAnalyser = java.util.concurrent.atomic.AtomicBoolean(false)
 
-    private val beats by lazy {
-        BeatTracker(
-            modelPath = { DesktopAnalysisRuntime.modelPath(BeatTracker.MODEL_ASSET) },
-            inferenceThreads = { performance().inferenceThreads },
-        )
+    @Volatile
+    private var beatsInstance: BeatTracker? = null
+    private val beatsLock = Any()
+
+    private fun beatsOrCreate(): BeatTracker {
+        beatsInstance?.let { return it }
+        synchronized(beatsLock) {
+            return beatsInstance ?: BeatTracker(
+                modelPath = { DesktopAnalysisRuntime.modelPath(BeatTracker.MODEL_ASSET) },
+                inferenceThreads = { performance().inferenceThreads },
+            ).also { beatsInstance = it }
+        }
+    }
+
+    private val beats: BeatTracker get() = beatsOrCreate()
+
+    fun releaseBeatModelIfIdle() {
+        if (running.isNotEmpty()) return
+        synchronized(beatsLock) {
+            beatsInstance?.release()
+            beatsInstance = null
+        }
     }
 
     /** What is known now, never a computation — the planner asks this every tick. */
@@ -263,6 +280,10 @@ internal class DesktopTrackAnalyzer(
 
     fun release() {
         worker.shutdownNow()
+        synchronized(beatsLock) {
+            beatsInstance?.release()
+            beatsInstance = null
+        }
         results.clear()
         running.clear()
         failed.clear()

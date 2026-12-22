@@ -17,17 +17,16 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import java.io.OutputStream
 import java.net.InetSocketAddress
-import java.net.URI
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.net.URLEncoder
-import java.net.http.HttpClient
-import java.net.http.HttpRequest
-import java.net.http.HttpResponse
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.security.SecureRandom
-import java.time.Duration
 import java.util.Base64
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 sealed interface DesktopSpotifyAuthState {
     data object LoggedOut : DesktopSpotifyAuthState
@@ -59,10 +58,13 @@ object DesktopSpotifyAuthManager {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
-    private val http: HttpClient = HttpClient.newBuilder()
-        .connectTimeout(Duration.ofSeconds(10))
-        .followRedirects(HttpClient.Redirect.NORMAL)
-        .build()
+    private val http by lazy {
+        com.music.raaga.data.Http.transportClient.newBuilder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+    }
 
     private val _authState = MutableStateFlow<DesktopSpotifyAuthState>(DesktopSpotifyAuthState.LoggedOut)
     val authState: StateFlow<DesktopSpotifyAuthState> = _authState.asStateFlow()
@@ -268,18 +270,16 @@ object DesktopSpotifyAuthManager {
                 "code_verifier" to codeVerifier,
             ).joinToString("&") { (k, v) -> "$k=${URLEncoder.encode(v, StandardCharsets.UTF_8)}" }
 
-            val req = HttpRequest.newBuilder(URI.create("https://accounts.spotify.com/api/token"))
-                .timeout(Duration.ofSeconds(15))
-                .header("Content-Type", "application/x-www-form-urlencoded")
+            val req = Request.Builder()
+                .url("https://accounts.spotify.com/api/token")
                 .header("Accept", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(params))
+                .post(params.toRequestBody("application/x-www-form-urlencoded".toMediaType()))
                 .build()
 
-            val resp = http.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
-            val body = resp.body()
+            val (statusCode, body) = http.newCall(req).execute().use { it.code to it.body.string() }
 
-            if (resp.statusCode() !in 200..299) {
-                _authState.value = DesktopSpotifyAuthState.Error("Token exchange failed (HTTP ${resp.statusCode()}): $body")
+            if (statusCode !in 200..299) {
+                _authState.value = DesktopSpotifyAuthState.Error("Token exchange failed (HTTP $statusCode): $body")
                 return@withContext
             }
 
@@ -434,17 +434,16 @@ object DesktopSpotifyAuthManager {
                 "client_id" to clientId,
             ).joinToString("&") { (k, v) -> "$k=${URLEncoder.encode(v, StandardCharsets.UTF_8)}" }
 
-            val req = HttpRequest.newBuilder(URI.create("https://accounts.spotify.com/api/token"))
-                .timeout(Duration.ofSeconds(15))
-                .header("Content-Type", "application/x-www-form-urlencoded")
+            val req = Request.Builder()
+                .url("https://accounts.spotify.com/api/token")
                 .header("Accept", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(params))
+                .post(params.toRequestBody("application/x-www-form-urlencoded".toMediaType()))
                 .build()
 
-            val resp = http.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
-            if (resp.statusCode() !in 200..299) return@withContext null
+            val (statusCode, respBody) = http.newCall(req).execute().use { it.code to it.body.string() }
+            if (statusCode !in 200..299) return@withContext null
 
-            val obj = json.parseToJsonElement(resp.body()).jsonObject
+            val obj = json.parseToJsonElement(respBody).jsonObject
             val newAccess = obj["access_token"]?.jsonPrimitive?.content ?: return@withContext null
             val newRefresh = obj["refresh_token"]?.jsonPrimitive?.content
             val expiresIn = obj["expires_in"]?.jsonPrimitive?.longOrNull ?: 3600L

@@ -25,6 +25,7 @@ import org.bytedeco.ffmpeg.global.avformat.AVSEEK_FLAG_BACKWARD
 import org.bytedeco.ffmpeg.global.avformat.avformat_open_input
 import org.bytedeco.ffmpeg.global.avutil.AVMEDIA_TYPE_VIDEO
 import org.bytedeco.ffmpeg.global.avutil.AV_PIX_FMT_BGRA
+import org.bytedeco.ffmpeg.global.avutil.av_dict_free
 import org.bytedeco.ffmpeg.global.avutil.av_dict_set
 import org.bytedeco.ffmpeg.global.avutil.av_frame_alloc
 import org.bytedeco.ffmpeg.global.avutil.av_frame_free
@@ -70,19 +71,24 @@ internal class DesktopCanvasDecoder {
     fun open(url: String, headers: Map<String, String> = emptyMap()): Result<Unit> = runCatching {
         DesktopAudioDecoder.ensureNetworkReady()
         val options = AVDictionary(null)
-        if (headers.isNotEmpty()) {
-            av_dict_set(
-                options,
-                "headers",
-                headers.entries.joinToString("") { (name, value) -> "$name: $value\r\n" },
-                0,
-            )
-        }
-        av_dict_set(options, "rw_timeout", "15000000", 0)
+        try {
+            if (headers.isNotEmpty()) {
+                av_dict_set(
+                    options,
+                    "headers",
+                    headers.entries.joinToString("") { (name, value) -> "$name: $value\r\n" },
+                    0,
+                )
+            }
+            av_dict_set(options, "rw_timeout", "15000000", 0)
 
-        val opened = AVFormatContext(null)
-        check(avformat_open_input(opened, url, null, options) >= 0) { "could not open the clip" }
-        format = opened
+            val opened = AVFormatContext(null)
+            check(avformat_open_input(opened, url, null, options) >= 0) { "could not open the clip" }
+            format = opened
+        } finally {
+            av_dict_free(options)
+        }
+        val opened = checkNotNull(format)
         check(avformat_find_stream_info(opened, null as AVDictionary?) >= 0) { "no stream info" }
         streamIndex = av_find_best_stream(
             opened, AVMEDIA_TYPE_VIDEO, -1, -1, null as org.bytedeco.ffmpeg.avcodec.AVCodec?, 0,
@@ -186,6 +192,7 @@ internal class DesktopCanvasDecoder {
         codec?.let { avcodec_free_context(it) }
         format?.let { avformat_close_input(it) }
         buffer?.deallocate()
+        planes?.deallocate()
         strides?.deallocate()
         frame = null
         packet = null

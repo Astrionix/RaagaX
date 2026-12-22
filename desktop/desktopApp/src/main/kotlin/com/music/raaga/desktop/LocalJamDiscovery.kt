@@ -77,6 +77,25 @@ internal object LocalJamDiscovery {
     private var udpBroadcastJob: Job? = null
     private var sweepJob: Job? = null
     private var pruneJob: Job? = null
+    private val discoveryHolders = java.util.concurrent.atomic.AtomicInteger(0)
+
+    fun acquireDiscovery() {
+        if (discoveryHolders.incrementAndGet() == 1) {
+            startDiscovery()
+        }
+    }
+
+    fun releaseDiscovery() {
+        if (discoveryHolders.updateAndGet { cur -> if (cur > 0) cur - 1 else 0 } == 0) {
+            stopDiscovery()
+        }
+    }
+
+    fun stopAll() {
+        discoveryHolders.set(0)
+        stopAdvertising()
+        stopDiscovery()
+    }
 
     fun startDiscovery() {
         if (_isDiscovering.value) return

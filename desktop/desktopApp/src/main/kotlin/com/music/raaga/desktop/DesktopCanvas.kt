@@ -4,13 +4,16 @@ import androidx.compose.foundation.Image
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.graphics.asComposeImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import com.music.raaga.data.model.Song
 import kotlinx.coroutines.sync.Mutex
@@ -18,23 +21,23 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import org.jetbrains.skia.Bitmap
 import org.jetbrains.skia.ColorAlphaType
-import org.jetbrains.skia.Image
 import org.jetbrains.skia.ImageInfo
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import java.net.URI
-import java.net.http.HttpClient
-import java.net.http.HttpRequest
-import java.net.http.HttpResponse
-import java.time.Duration
+import okhttp3.Request
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 
 /**
  * A looping video that stands in for a track's cover art — what Spotify calls a Canvas and Apple
@@ -136,6 +139,10 @@ object DesktopCanvasClient {
     fun cached(song: Song): DesktopCanvasArtwork? =
         synchronized(cache) { cache["song|${song.videoId}"]?.artwork }
 
+    fun clearCache() {
+        synchronized(cache) { cache.clear() }
+    }
+
     /**
      * The canvas for a release, for an album page's header.
      *
@@ -213,26 +220,31 @@ internal fun isManifest(url: String): Boolean {
 /** The clip itself, on disk. */
 internal object DesktopCanvasCache {
 
-    private val client = HttpClient.newBuilder()
-        .connectTimeout(Duration.ofSeconds(10))
-        .followRedirects(HttpClient.Redirect.NORMAL)
-        .build()
+    private val client by lazy {
+        com.music.raaga.data.Http.transportClient.newBuilder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+    }
 
     fun fileFor(url: String): java.nio.file.Path? {
         DesktopMediaCache.existing(url, "mp4")?.let { return it }
         return runCatching {
             val target = DesktopMediaCache.pathFor(url, "mp4")
-            val response = client.send(
-                HttpRequest.newBuilder(URI.create(url))
-                    .timeout(Duration.ofSeconds(30))
-                    .header("User-Agent", DESKTOP_CANVAS_UA)
-                    .header("Accept", "*/*")
-                    .GET()
-                    .build(),
-                HttpResponse.BodyHandlers.ofFile(target),
-            )
-            check(response.statusCode() in 200..299) { "canvas HTTP ${response.statusCode()}" }
-            check(java.nio.file.Files.size(target) > 0) { "canvas came back empty" }
+            val request = Request.Builder()
+                .url(url)
+                .header("User-Agent", DESKTOP_CANVAS_UA)
+                .header("Accept", "*/*")
+                .get()
+                .build()
+            client.newCall(request).execute().use { response ->
+                check(response.code in 200..299) { "canvas HTTP ${response.code}" }
+                response.body.byteStream().use { input ->
+                    Files.copy(input, target, StandardCopyOption.REPLACE_EXISTING)
+                }
+            }
+            check(Files.size(target) > 0) { "canvas came back empty" }
             // The only moment the cache can be over its limit is just after a write.
             DesktopMediaCache.trim()
             target
@@ -251,14 +263,17 @@ fun DesktopCanvasView(
     fallbackUrl: String? = null,
 ) {
     var frame by remember(url) { mutableStateOf<ImageBitmap?>(null) }
+    val renderActive by DesktopWindowVisibility.renderActive.collectAsState()
+    val playingActive by rememberUpdatedState(isPlaying && renderActive)
 
-    LaunchedEffect(url, fallbackUrl, isPlaying) {
-        if (!isPlaying) return@LaunchedEffect
+    LaunchedEffect(url, fallbackUrl) {
+        snapshotFlow { playingActive }.first { it }
         // Round and round until the track ends or the player is closed. A canvas is a few seconds
         // long, so one pass through it is not the feature — and the decoder cannot be relied on to
         // rewind itself: its own seek does not take on an HLS manifest, which is what Apple serves,
         // and the clip then stopped dead on its last frame for the rest of the song.
         while (isActive) {
+            snapshotFlow { playingActive }.first { it }
             val decoder = DesktopCanvasDecoder()
             val opened = withContext(Dispatchers.IO) {
                 var last: Result<Unit> = Result.failure(IllegalStateException("the clip could not be fetched"))
@@ -285,14 +300,18 @@ fun DesktopCanvasView(
             try {
                 val pixels = ByteArray(decoder.width * decoder.height * 4)
                 val info = ImageInfo.makeN32(decoder.width, decoder.height, ColorAlphaType.OPAQUE)
+                val buffers = Array(2) { Bitmap().apply { allocPixels(info) } }
+                var bufferIndex = 0
                 while (isActive) {
+                    snapshotFlow { playingActive }.first { it }
                     val started = System.currentTimeMillis()
                     val decoded = withContext(Dispatchers.IO) { decoder.nextFrame(pixels) }
                     if (!decoded) break
                     shown++
-                    // `pixels` is handed to Skia rather than copied into it, so the array cannot be
-                    // the one the decoder writes the next frame into.
-                    val next = Image.makeRaster(info, pixels.copyOf(), decoder.width * 4).toComposeImageBitmap()
+                    val target = buffers[bufferIndex]
+                    bufferIndex = 1 - bufferIndex
+                    target.installPixels(pixels)
+                    val next = target.asComposeImageBitmap()
                     frame = next
                     // The backdrop reads the first frame and holds it: re-meshing every frame would
                     // be a full resample twenty-five times a second for a wash nobody is watching

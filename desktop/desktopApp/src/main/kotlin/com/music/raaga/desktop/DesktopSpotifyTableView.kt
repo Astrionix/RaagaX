@@ -150,6 +150,7 @@ internal fun DesktopSpotifyTableView(
                             DesktopArtwork(
                                 url = artworkUrl ?: songs.firstOrNull()?.thumbnailUrl,
                                 modifier = Modifier.fillMaxSize(),
+                                px = com.music.raaga.data.model.CARD_ART_PX,
                             )
                         }
                     }
@@ -491,6 +492,7 @@ private fun SpotifyTrackRow(
                 DesktopArtwork(
                     url = song.thumbnailUrl,
                     modifier = Modifier.fillMaxSize(),
+                    px = com.music.raaga.data.model.ROW_ART_PX,
                 )
             }
             Spacer(Modifier.width(12.dp))

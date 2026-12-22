@@ -8,15 +8,12 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import java.net.URI
+import okhttp3.Request
 import java.net.URLEncoder
-import java.net.http.HttpClient
-import java.net.http.HttpRequest
-import java.net.http.HttpResponse
 import java.nio.charset.StandardCharsets
 import java.text.Normalizer
-import java.time.Duration
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 
 /**
  * Where motion artwork comes from.
@@ -69,10 +66,13 @@ internal const val CANVAS_UA =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
         "(KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36"
 
-private val canvasClient: HttpClient = HttpClient.newBuilder()
-    .connectTimeout(Duration.ofSeconds(10))
-    .followRedirects(HttpClient.Redirect.NORMAL)
-    .build()
+private val canvasClient by lazy {
+    com.music.raaga.data.Http.transportClient.newBuilder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
+}
 
 /**
  * A plain GET returning the body, or null for anything that isn't a 2xx or that throws.
@@ -80,12 +80,13 @@ private val canvasClient: HttpClient = HttpClient.newBuilder()
  * Canvas is decoration: no provider failure is allowed to reach the player.
  */
 internal fun canvasGet(url: String, headers: Map<String, String> = emptyMap()): String? = runCatching {
-    val builder = HttpRequest.newBuilder(URI.create(url))
-        .timeout(Duration.ofSeconds(15))
+    val builder = Request.Builder()
+        .url(url)
         .header("User-Agent", CANVAS_UA)
     headers.forEach { (name, value) -> builder.header(name, value) }
-    val response = canvasClient.send(builder.GET().build(), HttpResponse.BodyHandlers.ofString())
-    if (response.statusCode() in 200..299) response.body() else null
+    canvasClient.newCall(builder.get().build()).execute().use { response ->
+        if (response.code in 200..299) response.body.string() else null
+    }
 }.getOrNull()
 
 private fun query(base: String, params: List<Pair<String, String>>): String =
