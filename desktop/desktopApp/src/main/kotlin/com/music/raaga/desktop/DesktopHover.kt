@@ -12,9 +12,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
+import kotlin.math.abs
+import kotlin.math.min
 
 /**
  * What a card does when the pointer is over it: rises a little, and casts a little more shadow.
@@ -48,6 +51,8 @@ internal fun Modifier.desktopHoverLift(
             scaleY = grown
         }
         .shadow(elevation * lift, shape)
+        .specularRim(shape, strength = 0.22f + 0.35f * lift)
+        .pointerGlow(shape, radius = 110.dp, strength = 0.07f)
 }
 
 /** Subtle artwork scale (1.03x) — within 1.02–1.04 range. */
@@ -67,7 +72,9 @@ private const val HOVER_MS = 200
  * a frosted bar, and anything stronger would look like a selected state rather than a hovered one.
  */
 @Composable
-internal fun Modifier.desktopHoverWash(): Modifier = composed {
+internal fun Modifier.desktopHoverWash(
+    cornerRadius: androidx.compose.ui.unit.Dp = 10.dp,
+): Modifier = composed {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val wash by animateFloatAsState(
@@ -78,11 +85,19 @@ internal fun Modifier.desktopHoverWash(): Modifier = composed {
     this
         .hoverable(interaction)
         .drawBehind {
-            if (wash <= 0.01f) return@drawBehind
-            drawCircle(
-                color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.12f * wash),
-                radius = size.minDimension / 2f,
-            )
+            if (wash <= 0.01f || size.minDimension <= 0f) return@drawBehind
+            if (abs(size.width - size.height) <= 1f) {
+                drawCircle(
+                    color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.12f * wash),
+                    radius = size.minDimension / 2f,
+                )
+            } else {
+                val r = min(cornerRadius.toPx(), size.minDimension / 2f)
+                drawRoundRect(
+                    color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.08f * wash),
+                    cornerRadius = CornerRadius(r, r),
+                )
+            }
         }
 }
 

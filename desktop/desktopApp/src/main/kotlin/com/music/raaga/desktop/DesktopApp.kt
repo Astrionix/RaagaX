@@ -6,6 +6,7 @@ import com.music.raaga.ui.components.optimizedHazeEffect
 import com.music.raaga.ui.player.clearArtworkMeshCaches
 import com.music.raaga.ui.player.rememberFullArtworkBlurImage
 import com.music.raaga.ui.theme.clearArtworkPaletteCache
+import com.music.raaga.ui.theme.rememberCoverInk
 
 import com.music.raaga.data.canvas.ArtistSignature
 import com.music.raaga.data.canvas.ArtistSignatureRepository
@@ -66,7 +67,11 @@ import com.music.raaga.ui.player.RepeatModes
 import com.music.raaga.ui.player.rememberMixPulse
 import androidx.compose.runtime.SideEffect
 import com.music.raaga.data.model.QueueTier
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -158,6 +163,7 @@ import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.Close
@@ -181,8 +187,13 @@ import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.NorthWest
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
@@ -229,6 +240,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -274,7 +286,9 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -364,6 +378,7 @@ import com.music.raaga.data.spotify.libraryPlaylists
 import com.music.raaga.data.spotify.releaseShareUrl
 import com.music.raaga.ui.icons.RaagaIcons
 import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.hazeEffect
 import dev.chrisbanes.haze.hazeSource
@@ -407,16 +422,16 @@ internal val DesktopGlass = Color(0x661C1C1E)
 internal val DesktopGlassStrong = Color(0xCC0D0D0F)
 
 /** The floating bars in the narrow layout. */
-private val DesktopBarGlass = Color(0xB324242A)
+internal val DesktopBarGlass = Color(0xB324242A)
 
 /** The backdrop the floating bars blur. */
 internal val LocalDesktopHaze = staticCompositionLocalOf<HazeState?> { null }
 
 /** How much a page's scrollable should keep clear of the floating bars. */
-private val LocalDesktopBottomInset = staticCompositionLocalOf { 0.dp }
+internal val LocalDesktopBottomInset = staticCompositionLocalOf { 0.dp }
 
 /** Android's own edge on these bars: `Color.White.copy(alpha = 0.10f)`. */
-private val DesktopBarEdge = Color(0x1AFFFFFF)
+internal val DesktopBarEdge = Color(0x1AFFFFFF)
 internal val DesktopAccent = Color.White
 
 /** Deleting, signing out, and anything that failed — the one place a colour survives, as on Android. */
@@ -528,7 +543,7 @@ internal fun desktopTypography(): Typography {
     )
 }
 
-private enum class DesktopDestination(val id: String, val label: String) {
+internal enum class DesktopDestination(val id: String, val label: String) {
     LISTEN_NOW("listen-now", "Home"),
     EXPLORE("explore", "Explore"),
     LIBRARY("library", "Library"),
@@ -3404,6 +3419,7 @@ fun RaagaDesktopApp() {
         DesktopPlayerSettings.smartFadeEnabled.value = automix
         DesktopPlayerSettings.smartAnalysis.value = playback.smartAnalysis
         DesktopPlayerSettings.smartMixInProgress.value = playback.mixing
+        DesktopPlayerSettings.crossfadeSeconds = crossfadeSeconds
         DesktopPlayerSettings.smartTransitionWindow.value = playback.transitionWindow
         DesktopPlayerSettings.lyricsSourceOrder.value =
             DesktopLyricsClient.enabledSources(lyricsOrder, lyricsOn).mapNotNull(::lyricsSourceNamed)
@@ -3524,12 +3540,63 @@ fun RaagaDesktopApp() {
         partySyncHolder[0]?.onLocalIntent()
     }
 
+    LaunchedEffect(overlays.nowPlaying, overlays.immersiveLyrics, fullBleedArtwork) {
+        if (!overlays.nowPlaying && !overlays.immersiveLyrics) {
+            DesktopCoverPlates.releaseAll()
+        } else if (!fullBleedArtwork && !overlays.immersiveLyrics) {
+            DesktopCoverPlates.releaseAll()
+        }
+    }
+
     MaterialTheme(
         colorScheme = desktopColorScheme(),
         typography = desktopTypography(),
     ) {
         val ambientBackdrop by DesktopAppearanceSettings.ambientBackdrop.collectAsState()
         val windowActions = LocalDesktopWindowActions.current
+        var sidebarCollapsed by remember { mutableStateOf(persistence.boolean("sidebar_collapsed", false)) }
+        var hotkeyRestoreVolume by remember { mutableFloatStateOf(0.7f) }
+        val typingBlockedByDialog = overlays.rename || overlays.signIn || overlays.lastfmLogin ||
+            overlays.listenBrainzToken || overlays.discordToken || overlays.playlistDialog || addingSongs
+        LaunchedEffect(typingBlockedByDialog) {
+            overlays.addingTextModal = typingBlockedByDialog
+        }
+        fun applyHotkeyVolume(next: Float) {
+            val clamped = next.coerceIn(0f, 1f)
+            if (clamped > 0.01f) hotkeyRestoreVolume = clamped
+            volume = clamped
+            persistence.saveString("volume", clamped.toString())
+            val remote = DesktopConnect.manager.activeRemoteDevice.value
+            if (remote != null) DesktopConnect.manager.sendVolume(clamped)
+        }
+        fun cycleRepeatHotkey() {
+            val next = when (repeatMode) {
+                DesktopRepeatMode.OFF -> DesktopRepeatMode.ALL
+                DesktopRepeatMode.ALL -> DesktopRepeatMode.ONE
+                DesktopRepeatMode.ONE -> DesktopRepeatMode.OFF
+            }
+            val remote = DesktopConnect.manager.activeRemoteDevice.value
+            if (remote != null) {
+                val modeInt = when (next) {
+                    DesktopRepeatMode.ONE -> 1
+                    DesktopRepeatMode.ALL -> 2
+                    DesktopRepeatMode.OFF -> 0
+                }
+                DesktopConnect.manager.sendRepeat(modeInt)
+            } else {
+                repeatMode = next
+                persistence.saveString("repeat_mode", next.name)
+            }
+        }
+        fun toggleShuffleHotkey() {
+            val enabled = !shuffle
+            val remote = DesktopConnect.manager.activeRemoteDevice.value
+            if (remote != null) DesktopConnect.manager.sendShuffle(enabled) else setShuffle(enabled)
+        }
+        fun toggleSidebarCollapsed() {
+            sidebarCollapsed = !sidebarCollapsed
+            persistence.saveBoolean("sidebar_collapsed", sidebarCollapsed)
+        }
         CompositionLocalProvider(
             LocalContentColor provides Color.White,
             LocalNowPlaying provides effectiveSong,
@@ -3549,51 +3616,38 @@ fun RaagaDesktopApp() {
                     )
                 },
                 modifier = Modifier.onPreviewKeyEvent { event ->
-                    if (event.type != KeyEventType.KeyUp) return@onPreviewKeyEvent false
-                    when {
-                        event.key == Key.MediaPlayPause -> {
-                            if (effectiveSong != null) togglePlayPauseFromUser()
-                            true
-                        }
-                        event.key == Key.MediaNext -> {
-                            playNext()
-                            true
-                        }
-                        event.key == Key.MediaPrevious -> {
-                            playPrevious()
-                            true
-                        }
-                        event.key == Key.DirectionLeft && event.isAltPressed && !overlays.nowPlaying -> {
-                            goBack()
-                            true
-                        }
-                        DesktopPlatform.isMac && event.isMetaPressed && event.key == Key.Comma -> {
-                            openSettings()
-                            true
-                        }
-                        DesktopPlatform.isMac && event.isMetaPressed && event.key == Key.F -> {
-                            searchFocusRequested = true
-                            true
-                        }
-                        DesktopPlatform.isMac && event.isMetaPressed && event.key == Key.W -> {
-                            windowActions?.close?.invoke()
-                            true
-                        }
-                        DesktopPlatform.isMac && event.isMetaPressed && event.key == Key.M -> {
-                            windowActions?.minimize?.invoke()
-                            true
-                        }
-                        event.key == Key.F11 -> {
-                            if (DesktopPlatform.isWindows && DesktopWindowsFrame.hasNativeFrame) {
-                                DesktopWindowsFrame.toggleFullScreen()
-                            } else {
-                                windowActions?.toggleMaximize?.invoke()
+                    if (event.type == KeyEventType.KeyUp) {
+                        return@onPreviewKeyEvent when (event.key) {
+                            Key.MediaPlayPause -> {
+                                if (effectiveSong != null) togglePlayPauseFromUser()
+                                true
                             }
-                            true
+                            Key.MediaNext -> {
+                                playNext()
+                                true
+                            }
+                            Key.MediaPrevious -> {
+                                playPrevious()
+                                true
+                            }
+                            else -> false
                         }
-                        // One layer at a time, innermost first: the player's own side panel, then
-                        // the player.
-                        event.key == Key.Escape -> when {
+                    }
+                    if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    if (event.key == Key.Escape) {
+                        return@onPreviewKeyEvent when {
+                            overlays.shortcuts -> {
+                                overlays.shortcuts = false
+                                true
+                            }
+                            overlays.quickSearch -> {
+                                overlays.quickSearch = false
+                                true
+                            }
+                            overlays.immersiveLyrics -> {
+                                overlays.immersiveLyrics = false
+                                true
+                            }
                             overlays.nowPlaying && PlayerBack.dispatch() -> true
                             overlays.nowPlaying -> {
                                 if (DesktopPlatform.isWindows && DesktopWindowsFrame.hasNativeFrame) {
@@ -3603,19 +3657,11 @@ fun RaagaDesktopApp() {
                                 overlays.nowPlaying = false
                                 true
                             }
-                            // Exit full screen mode first if active
                             DesktopWindowMode.fullScreen.value || (DesktopPlatform.isWindows && DesktopWindowsFrame.isFullScreen()) -> {
                                 if (DesktopPlatform.isWindows && DesktopWindowsFrame.hasNativeFrame) {
                                     DesktopWindowsFrame.exitFullScreen()
                                 }
                                 DesktopWindowMode.exit()
-                                true
-                            }
-                            // The player's own layers first — the lyrics, the queue, a
-                            // drawer — in the order Android's back reaches them.
-                            overlays.nowPlaying && PlayerBack.dispatch() -> true
-                            overlays.nowPlaying -> {
-                                overlays.nowPlaying = false
                                 true
                             }
                             overlays.connectDevice -> {
@@ -3630,8 +3676,6 @@ fun RaagaDesktopApp() {
                                 overlays.sidePanel = null
                                 true
                             }
-                            // A page of Settings steps back the way the back button does, unless
-                            // one of its prompts is up over it.
                             overlays.settingsPage != null &&
                                 !overlays.lastfmLogin && !overlays.listenBrainzToken && !overlays.discordToken -> {
                                 goBack()
@@ -3639,7 +3683,152 @@ fun RaagaDesktopApp() {
                             }
                             else -> false
                         }
-                        else -> false
+                    }
+                    if (DesktopPlatform.isMac && event.isMetaPressed && event.key == Key.W) {
+                        windowActions?.close?.invoke()
+                        return@onPreviewKeyEvent true
+                    }
+                    if (DesktopPlatform.isMac && event.isMetaPressed && event.key == Key.M) {
+                        windowActions?.minimize?.invoke()
+                        return@onPreviewKeyEvent true
+                    }
+                    if (overlays.quickSearch || overlays.shortcuts || overlays.hasActiveModal) {
+                        return@onPreviewKeyEvent false
+                    }
+                    val chord = DesktopChord.of(event)
+                    if (DesktopTypingFocus.active && !chord.whileTyping) {
+                        return@onPreviewKeyEvent false
+                    }
+                    val scopes = buildList {
+                        if (overlays.immersiveLyrics) add(DesktopKeyScope.STAGE)
+                        if (overlays.nowPlaying || overlays.immersiveLyrics || effectiveSong != null) add(DesktopKeyScope.PLAYER)
+                        add(DesktopKeyScope.ANYWHERE)
+                    }
+                    when (DesktopKeyMap.find(chord, scopes)) {
+                        DesktopCommand.QUICK_SEARCH -> {
+                            overlays.quickSearch = true
+                            true
+                        }
+                        DesktopCommand.FIND_IN_PAGE -> {
+                            if (overlays.settingsPage != null) {
+                                openSettings()
+                            } else {
+                                searchFocusRequested = true
+                            }
+                            true
+                        }
+                        DesktopCommand.PLAY_PAUSE -> {
+                            if (effectiveSong != null) togglePlayPauseFromUser()
+                            effectiveSong != null
+                        }
+                        DesktopCommand.NEXT_TRACK -> {
+                            playNext()
+                            true
+                        }
+                        DesktopCommand.PREV_TRACK -> {
+                            playPrevious()
+                            true
+                        }
+                        DesktopCommand.SEEK_FORWARD -> {
+                            if (effectiveSong != null) seekPlayer((playerPosition.positionMs + 10_000L).coerceAtLeast(0L))
+                            effectiveSong != null
+                        }
+                        DesktopCommand.SEEK_BACK -> {
+                            if (effectiveSong != null) seekPlayer((playerPosition.positionMs - 10_000L).coerceAtLeast(0L))
+                            effectiveSong != null
+                        }
+                        DesktopCommand.VOL_UP -> {
+                            applyHotkeyVolume(playback.volume + 0.05f)
+                            true
+                        }
+                        DesktopCommand.VOL_DOWN -> {
+                            applyHotkeyVolume(playback.volume - 0.05f)
+                            true
+                        }
+                        DesktopCommand.MUTE -> {
+                            val currentVol = playback.volume
+                            if (currentVol > 0.01f) {
+                                hotkeyRestoreVolume = currentVol
+                                applyHotkeyVolume(0f)
+                            } else {
+                                applyHotkeyVolume(hotkeyRestoreVolume.takeIf { it > 0.05f } ?: 0.7f)
+                            }
+                            true
+                        }
+                        DesktopCommand.TOGGLE_SHUFFLE -> {
+                            toggleShuffleHotkey()
+                            true
+                        }
+                        DesktopCommand.CYCLE_REPEAT -> {
+                            cycleRepeatHotkey()
+                            true
+                        }
+                        DesktopCommand.TOGGLE_LIKE -> {
+                            effectiveSong?.let(::toggleLike)
+                            effectiveSong != null
+                        }
+                        DesktopCommand.TOGGLE_SIDEBAR -> {
+                            toggleSidebarCollapsed()
+                            true
+                        }
+                        DesktopCommand.TOGGLE_QUEUE -> {
+                            overlays.toggleSidePanel(DesktopSidePanel.QUEUE)
+                            true
+                        }
+                        DesktopCommand.TOGGLE_LYRICS -> {
+                            overlays.toggleSidePanel(DesktopSidePanel.LYRICS)
+                            true
+                        }
+                        DesktopCommand.OPEN_HOME -> {
+                            selectDestination(DesktopDestination.LISTEN_NOW)
+                            true
+                        }
+                        DesktopCommand.OPEN_SETTINGS -> {
+                            openSettings()
+                            true
+                        }
+                        DesktopCommand.OPEN_SHORTCUTS -> {
+                            overlays.shortcuts = !overlays.shortcuts
+                            true
+                        }
+                        DesktopCommand.NAV_BACK -> {
+                            if (!overlays.nowPlaying && !overlays.immersiveLyrics) goBack()
+                            true
+                        }
+                        DesktopCommand.EXPAND_PLAYER -> {
+                            if (effectiveSong != null) {
+                                overlays.immersiveLyrics = false
+                                overlays.nowPlaying = !overlays.nowPlaying
+                            }
+                            effectiveSong != null
+                        }
+                        DesktopCommand.IMMERSIVE_STAGE -> {
+                            if (effectiveSong != null) {
+                                overlays.immersiveLyrics = !overlays.immersiveLyrics
+                            }
+                            effectiveSong != null
+                        }
+                        DesktopCommand.TOGGLE_FULLSCREEN -> {
+                            if (DesktopPlatform.isWindows && DesktopWindowsFrame.hasNativeFrame) {
+                                DesktopWindowsFrame.toggleFullScreen()
+                            } else {
+                                windowActions?.toggleMaximize?.invoke()
+                            }
+                            true
+                        }
+                        DesktopCommand.STAGE_BEAMS -> {
+                            DesktopAppearanceSettings.toggleStageBeams()
+                            true
+                        }
+                        DesktopCommand.STAGE_CLOCK -> {
+                            DesktopAppearanceSettings.toggleStageClock()
+                            true
+                        }
+                        DesktopCommand.STAGE_CALM -> {
+                            DesktopAppearanceSettings.toggleStageCalm()
+                            true
+                        }
+                        null -> false
                     }
                 },
                 topBar = { compact ->
@@ -3655,6 +3844,7 @@ fun RaagaDesktopApp() {
                         onSearch = ::search,
                         onNavigateHome = { selectDestination(DesktopDestination.LISTEN_NOW) },
                         onNavigateExplore = { selectDestination(DesktopDestination.EXPLORE) },
+                        onOpenQuickSearch = { overlays.quickSearch = true },
                         canGoBack = navHistory.isNotEmpty(),
                         onBack = ::goBack,
                         accountAvatar = activeAccount?.avatar
@@ -3671,6 +3861,8 @@ fun RaagaDesktopApp() {
                     DesktopSidebar(
                         destination = destination,
                         settingsOpen = overlays.settingsPage != null,
+                        collapsed = sidebarCollapsed,
+                        onToggleCollapsed = ::toggleSidebarCollapsed,
                         accountPlaylists = sidebarAccountPlaylists,
                         localPlaylists = playlists,
                         openedCollectionId = openedCollection?.browseId,
@@ -3678,6 +3870,7 @@ fun RaagaDesktopApp() {
                         onDestinationSelected = ::selectDestination,
                         onOpenAccountPlaylist = { openShelfItem(it, PLAYLISTS_SHELF) },
                         onOpenLocalPlaylist = ::openPlaylist,
+                        onCreatePlaylist = { overlays.playlistDialog = true },
                         onOpenSettings = ::openSettings,
                     )
                 },
@@ -3750,11 +3943,17 @@ fun RaagaDesktopApp() {
                             overlays.toggleSidePanel(panel)
                         },
                         onOpenAudioOutput = { overlays.toggleSidePanel(DesktopSidePanel.AUDIO_OUTPUT) },
+                        soundOutputOpen = false,
+                        immersiveLyricsOpen = overlays.immersiveLyrics,
+                        onToggleImmersiveLyrics = {
+                            if (effectiveSong != null) overlays.immersiveLyrics = !overlays.immersiveLyrics
+                        },
                         activeRemoteDevice = activeRemoteDeviceState?.name,
                         onOpenNowPlayingSheet = { overlays.toggleSidePanel(DesktopSidePanel.NOW_PLAYING) },
                         isExpanded = overlays.nowPlaying,
                         onToggleExpand = {
                             if (effectiveSong != null) {
+                                overlays.immersiveLyrics = false
                                 overlays.nowPlaying = !overlays.nowPlaying
                             }
                         },
@@ -3779,6 +3978,10 @@ fun RaagaDesktopApp() {
                                         onOpenLyrics = { overlays.sidePanel = DesktopSidePanel.LYRICS },
                                         onOpenArtist = ::openArtist,
                                         artistPage = (artistState as? UiState.Success)?.data?.takeIf { it.name == current.artist },
+                                        onExpandPlayer = {
+                                            overlays.immersiveLyrics = false
+                                            overlays.nowPlaying = true
+                                        },
                                         modifier = Modifier.fillMaxSize(),
                                     )
                                 }
@@ -3811,7 +4014,7 @@ fun RaagaDesktopApp() {
                             )
                             DesktopSidePanel.AUDIO_OUTPUT -> DesktopAudioOutputSidePanel(
                                 onOpenPipeline = {
-                                    overlays.settingsPage = DesktopSettingsPage.AUDIO_OUTPUT
+                                    overlays.pipeline = true
                                 },
                                 modifier = Modifier.fillMaxSize(),
                             )
@@ -4194,6 +4397,79 @@ fun RaagaDesktopApp() {
                             onDismiss = { overlays.pipeline = false },
                         )
                     }
+                    if (overlays.quickSearch) {
+                        DesktopQuickSearchDialog(
+                            hasActiveSong = effectiveSong != null,
+                            callbacks = QuickSearchCallbacks(
+                                onNavigate = { dest -> selectDestination(dest) },
+                                onOpenSettings = ::openSettings,
+                                onOpenShortcuts = { overlays.shortcuts = true },
+                                onOpenConnect = { overlays.connectDevice = true },
+                                onOpenAudioOutput = { overlays.toggleSidePanel(DesktopSidePanel.AUDIO_OUTPUT) },
+                                onOpenJam = { overlays.toggleSidePanel(DesktopSidePanel.JAM) },
+                                onToggleQueue = { overlays.toggleSidePanel(DesktopSidePanel.QUEUE) },
+                                onTogglePlayPause = { if (effectiveSong != null) togglePlayPauseFromUser() },
+                                onExpandPlayer = {
+                                    if (effectiveSong != null) {
+                                        overlays.immersiveLyrics = false
+                                        overlays.nowPlaying = true
+                                    }
+                                },
+                                onOpenImmersiveStage = {
+                                    if (effectiveSong != null) overlays.immersiveLyrics = true
+                                },
+                                onToggleSidebar = ::toggleSidebarCollapsed,
+                                onSubmitSearch = { text ->
+                                    editQuery(text)
+                                    search()
+                                },
+                                onPlaySong = { song ->
+                                    recordSongSearch(song)
+                                    playSong(song, source = DesktopQueueSource("Quick Search", PlaybackSourceType.SEARCH))
+                                },
+                                onOpenArtist = { id, name -> openArtist(id, name) },
+                                onOpenCollection = { item ->
+                                    recordBrowseSearch(item)
+                                    openCollection(item.browseId, item)
+                                },
+                            ),
+                            onDismiss = { overlays.quickSearch = false },
+                        )
+                    }
+                    if (overlays.shortcuts) {
+                        DesktopShortcutsDialog(onDismiss = { overlays.shortcuts = false })
+                    }
+                    if (overlays.immersiveLyrics && effectiveSong != null) {
+                        val stageSong = effectiveSong!!
+                        val posProvider = {
+                            if (activeRemoteDeviceState != null && remoteStatusState != null) {
+                                playerPosition.positionMs
+                            } else if (playback.isPlaying && playerPosition.advancing && playerPosition.sampledAtNanos > 0L) {
+                                playerPosition.positionMs +
+                                    ((System.nanoTime() - playerPosition.sampledAtNanos) / 1_000_000L).coerceIn(0L, 1_500L)
+                            } else {
+                                playerPosition.positionMs
+                            }
+                        }
+                        DesktopImmersiveLyrics(
+                            song = stageSong,
+                            isPlaying = effectivePlayback.isPlaying,
+                            positionMsProvider = posProvider,
+                            lyrics = sharedLyrics,
+                            lyricsLoading = lyricsLoading,
+                            isLiked = stageSong.videoId in likedIds,
+                            onToggleLike = { toggleLike(stageSong) },
+                            onPlayPause = { togglePlayPauseFromUser() },
+                            onPrevious = ::playPrevious,
+                            onNext = ::playNext,
+                            onSeek = { targetMs -> seekPlayer(targetMs) },
+                            onSwitchToPlainLyrics = {
+                                overlays.immersiveLyrics = false
+                                overlays.sidePanel = DesktopSidePanel.LYRICS
+                            },
+                            onExit = { overlays.immersiveLyrics = false },
+                        )
+                    }
                 },
             ) { rawContentPadding ->
                 val sidePanelActive = overlays.sidePanel != null && (effectiveSong != null || (overlays.sidePanel == DesktopSidePanel.AUDIO_OUTPUT || overlays.sidePanel == DesktopSidePanel.CONNECT || overlays.sidePanel == DesktopSidePanel.JAM))
@@ -4243,11 +4519,19 @@ fun RaagaDesktopApp() {
                     when {
                         // Settings and its pages stand in for the page, held to the width the
                         // Settings card had. Its prompts are still cards, over the page.
-                        overlays.settingsPage != null -> Box(
+                        overlays.settingsPage != null -> Column(
                             Modifier.fillMaxSize().padding(bottom = contentPadding.calculateBottomPadding()),
                         ) {
+                            val activeSettingsPage = overlays.settingsPage!!
+                            if (activeSettingsPage != DesktopSettingsPage.MAIN) {
+                                DesktopSettingsBreadcrumb(
+                                    page = activeSettingsPage,
+                                    onBackToSettings = ::goBack,
+                                )
+                            }
+                            Box(Modifier.weight(1f).fillMaxWidth()) {
                             CompositionLocalProvider(LocalDesktopPanelIsPage provides true) {
-                            when (overlays.settingsPage!!) {
+                            when (activeSettingsPage) {
                                 DesktopSettingsPage.MAIN -> DesktopSettingsScreen(
                                     query = settingsQuery,
                                     onQueryChange = { settingsQuery = it },
@@ -4517,6 +4801,7 @@ fun RaagaDesktopApp() {
                                     onDismiss = ::goBack,
                                 )
                                 DesktopSettingsPage.LICENSES -> DesktopLicensesPage(onDismiss = ::goBack)
+                            }
                             }
                             }
                         }
@@ -5018,6 +5303,7 @@ private fun DesktopTopBar(
     onSearch: () -> Unit,
     onNavigateHome: () -> Unit,
     onNavigateExplore: () -> Unit,
+    onOpenQuickSearch: () -> Unit = {},
     canGoBack: Boolean,
     onBack: () -> Unit,
     accountAvatar: String?,
@@ -5108,6 +5394,8 @@ private fun DesktopTopBar(
                         .size(44.dp)
                         .clip(CircleShape)
                         .background(Color(0xFF1F1F1F))
+                        .specularRim(CircleShape, strength = 0.38f)
+                        .pointerGlow(CircleShape, radius = 56.dp, strength = 0.08f)
                         .clickable(onClick = onNavigateHome),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -5132,6 +5420,8 @@ private fun DesktopTopBar(
                         .height(44.dp)
                         .clip(searchPillShape)
                         .background(Color(0xFF1F1F1F))
+                        .specularRim(searchPillShape, strength = if (searchFocused) 0.55f else 0.32f)
+                        .pointerGlow(searchPillShape, radius = 140.dp, strength = 0.06f)
                         .border(
                             width = 1.dp,
                             color = if (searchFocused) Color.White else Color.Transparent,
@@ -5168,6 +5458,7 @@ private fun DesktopTopBar(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .focusRequester(searchFocusRequester)
+                                    .trackTypingFocus()
                                     .onFocusChanged { searchFocused = it.isFocused }
                                     .onPreviewKeyEvent { event ->
                                         if (event.type == KeyEventType.KeyDown && event.key == Key.Enter) {
@@ -5187,7 +5478,25 @@ private fun DesktopTopBar(
                                 keyboardActions = KeyboardActions(onSearch = { onSearch() }),
                             )
                         }
-                        Spacer(Modifier.width(8.dp))
+                        Spacer(Modifier.width(6.dp))
+                        val quickHint = remember { if (DesktopPlatform.isMac) "Cmd+K" else "Ctrl+K" }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color.White.copy(alpha = 0.08f))
+                                .border(0.6.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(8.dp))
+                                .clickable(onClick = onOpenQuickSearch)
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = quickHint,
+                                color = Color.White.copy(alpha = 0.65f),
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        Spacer(Modifier.width(6.dp))
                         Box(
                             modifier = Modifier
                                 .size(28.dp)
@@ -5438,6 +5747,8 @@ internal fun DesktopToolbarButton(
 private fun DesktopSidebar(
     destination: DesktopDestination,
     settingsOpen: Boolean,
+    collapsed: Boolean = false,
+    onToggleCollapsed: () -> Unit = {},
     accountPlaylists: List<ShelfItem>,
     localPlaylists: List<DesktopPlaylist>,
     openedCollectionId: String?,
@@ -5445,9 +5756,9 @@ private fun DesktopSidebar(
     onDestinationSelected: (DesktopDestination) -> Unit,
     onOpenAccountPlaylist: (ShelfItem) -> Unit,
     onOpenLocalPlaylist: (DesktopPlaylist) -> Unit,
+    onCreatePlaylist: () -> Unit = {},
     onOpenSettings: () -> Unit,
 ) {
-    var libraryCollapsed by remember { mutableStateOf(false) }
     var selectedFilter by remember { mutableStateOf<String?>(null) }
     var sidebarSearchOpen by remember { mutableStateOf(false) }
     var sidebarSearchQuery by remember { mutableStateOf("") }
@@ -5473,22 +5784,55 @@ private fun DesktopSidebar(
         q.isBlank() || "local music".contains(q)
     }
 
-    val sidebarShape = RoundedCornerShape(8.dp)
+    val sidebarShape = RoundedCornerShape(16.dp)
+    val sidebarWidth by animateDpAsState(
+        targetValue = if (collapsed) 74.dp else 276.dp,
+        animationSpec = spring(stiffness = 420f, dampingRatio = 0.86f),
+        label = "sidebarWidth",
+    )
+    val haze = LocalDesktopHaze.current
+    val ambientBackdropOn by DesktopAppearanceSettings.ambientBackdrop.collectAsState()
+    val glassEnabled = !DesktopAppearanceSettings.reduceDynamicBlur.collectAsState().value && ambientBackdropOn
 
     Box(
         modifier = Modifier
-            .width(if (libraryCollapsed) 72.dp else 280.dp)
+            .width(sidebarWidth)
             .fillMaxHeight(),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .clip(sidebarShape)
-                .background(Color(0xFF121212))
-                .border(1.dp, Color.White.copy(alpha = 0.08f), sidebarShape),
+                .then(
+                    if (glassEnabled && haze != null) {
+                        Modifier.hazeEffect(
+                            state = haze,
+                            style = HazeStyle(
+                                backgroundColor = Color(0xFF121216),
+                                tint = HazeTint(Color(0xFF121216).copy(alpha = 0.78f)),
+                                blurRadius = 24.dp,
+                            ),
+                        )
+                    } else {
+                        Modifier.background(
+                            Brush.verticalGradient(
+                                listOf(Color(0xFF17171D), Color(0xFF121216)),
+                            ),
+                        )
+                    },
+                )
+                .border(
+                    width = 0.9.dp,
+                    brush = Brush.verticalGradient(
+                        listOf(Color.White.copy(alpha = 0.18f), Color.White.copy(alpha = 0.05f)),
+                    ),
+                    shape = sidebarShape,
+                )
+                .specularRim(sidebarShape, strength = 0.42f)
+                .pointerGlow(sidebarShape, radius = 240.dp, strength = 0.10f),
         ) {
-            if (libraryCollapsed) {
-                // Collapsed Rail (Screenshot 1)
+            if (collapsed) {
+                // Collapsed Rail
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -5500,7 +5844,7 @@ private fun DesktopSidebar(
                             .size(44.dp)
                             .clip(CircleShape)
                             .desktopHoverWash()
-                            .clickable { libraryCollapsed = false },
+                            .clickable(onClick = onToggleCollapsed),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
@@ -5518,7 +5862,7 @@ private fun DesktopSidebar(
                             .size(36.dp)
                             .clip(CircleShape)
                             .desktopHoverWash()
-                            .clickable { /* add */ },
+                            .clickable(onClick = onCreatePlaylist),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
@@ -5852,7 +6196,7 @@ private fun DesktopSidebar(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
                                 .desktopHoverWash()
-                                .clickable { libraryCollapsed = true }
+                                .clickable(onClick = onToggleCollapsed)
                                 .padding(horizontal = 6.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -5876,7 +6220,7 @@ private fun DesktopSidebar(
                                 .size(32.dp)
                                 .clip(CircleShape)
                                 .desktopHoverWash()
-                                .clickable { /* create playlist */ },
+                                .clickable(onClick = onCreatePlaylist),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
@@ -5892,7 +6236,7 @@ private fun DesktopSidebar(
                                 .size(32.dp)
                                 .clip(CircleShape)
                                 .desktopHoverWash()
-                                .clickable { libraryCollapsed = true },
+                                .clickable(onClick = onToggleCollapsed),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
@@ -5973,7 +6317,7 @@ private fun DesktopSidebar(
                             BasicTextField(
                                 value = sidebarSearchQuery,
                                 onValueChange = { sidebarSearchQuery = it },
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.weight(1f).trackTypingFocus(),
                                 singleLine = true,
                                 textStyle = MaterialTheme.typography.bodySmall.copy(
                                     color = Color.White,
@@ -6063,8 +6407,16 @@ private fun DesktopSidebar(
 
                     Spacer(Modifier.height(6.dp))
 
-                    // 4. Scrollable Library List with vertical scrollbar
+                    // 4. Scrollable Library List with spring-animated floating SidebarPlate
                     val expandedScrollState = rememberLazyListState()
+                    val activeSidebarKey = when {
+                        destination == DesktopDestination.LIKED_SONGS -> "liked"
+                        openedCollectionId != null -> "col:$openedCollectionId"
+                        destination == DesktopDestination.LOCAL_MUSIC -> "local_music"
+                        destination == DesktopDestination.DOWNLOADS -> "downloads"
+                        else -> null
+                    }
+                    val sidebarPlate = rememberDesktopSidebarPlate(activeSidebarKey)
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -6072,7 +6424,9 @@ private fun DesktopSidebar(
                     ) {
                         LazyColumn(
                             state = expandedScrollState,
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .drawSidebarPlate(sidebarPlate, cornerRadius = 10.dp),
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
                             // Pinned Liked Songs item
@@ -6082,8 +6436,8 @@ private fun DesktopSidebar(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(if (isLikedSelected) Color.White.copy(alpha = 0.10f) else Color.Transparent)
+                                            .markSidebarPlate(sidebarPlate, "liked")
+                                            .clip(RoundedCornerShape(10.dp))
                                             .desktopHoverWash()
                                             .clickable { onDestinationSelected(DesktopDestination.LIKED_SONGS) }
                                             .padding(horizontal = 2.dp, vertical = 4.dp),
@@ -6152,8 +6506,8 @@ private fun DesktopSidebar(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(if (isSelected) Color.White.copy(alpha = 0.10f) else Color.Transparent)
+                                            .markSidebarPlate(sidebarPlate, "col:${playlist.browseId}")
+                                            .clip(RoundedCornerShape(10.dp))
                                             .desktopHoverWash()
                                             .clickable { onOpenAccountPlaylist(playlist) }
                                             .padding(horizontal = 2.dp, vertical = 4.dp),
@@ -6225,8 +6579,8 @@ private fun DesktopSidebar(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(if (isSelected) Color.White.copy(alpha = 0.10f) else Color.Transparent)
+                                            .markSidebarPlate(sidebarPlate, "col:${playlist.id}")
+                                            .clip(RoundedCornerShape(10.dp))
                                             .desktopHoverWash()
                                             .clickable { onOpenLocalPlaylist(playlist) }
                                             .padding(horizontal = 2.dp, vertical = 4.dp),
@@ -6282,8 +6636,8 @@ private fun DesktopSidebar(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(if (isSelected) Color.White.copy(alpha = 0.10f) else Color.Transparent)
+                                            .markSidebarPlate(sidebarPlate, "local_music")
+                                            .clip(RoundedCornerShape(10.dp))
                                             .desktopHoverWash()
                                             .clickable { onDestinationSelected(DesktopDestination.LOCAL_MUSIC) }
                                             .padding(horizontal = 2.dp, vertical = 4.dp),
@@ -6339,8 +6693,8 @@ private fun DesktopSidebar(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(if (isSelected) Color.White.copy(alpha = 0.10f) else Color.Transparent)
+                                            .markSidebarPlate(sidebarPlate, "downloads")
+                                            .clip(RoundedCornerShape(10.dp))
                                             .desktopHoverWash()
                                             .clickable { onDestinationSelected(DesktopDestination.DOWNLOADS) }
                                             .padding(horizontal = 2.dp, vertical = 4.dp),
@@ -6547,6 +6901,10 @@ private fun DesktopPlayerBar(
     sidePanel: DesktopSidePanel?,
     onToggleSidePanel: (DesktopSidePanel) -> Unit,
     onOpenAudioOutput: () -> Unit,
+    soundOutputOpen: Boolean = false,
+    onOutputButtonPositioned: (Offset) -> Unit = {},
+    immersiveLyricsOpen: Boolean = false,
+    onToggleImmersiveLyrics: () -> Unit = {},
     activeRemoteDevice: String?,
     onOpenNowPlayingSheet: () -> Unit,
     isExpanded: Boolean = false,
@@ -6585,52 +6943,133 @@ private fun DesktopPlayerBar(
         ?: pendingSeekFraction?.let { (it * durationMs.toFloat()).toLong() }
         ?: positionMs
 
-    Box(
+    val pillShape = RoundedCornerShape(20.dp)
+    val haze = LocalDesktopHaze.current
+    val ambientBackdropOn by DesktopAppearanceSettings.ambientBackdrop.collectAsState()
+    val glassEnabled = !DesktopAppearanceSettings.reduceDynamicBlur.collectAsState().value && ambientBackdropOn
+    val hideVolumeBar by DesktopAppearanceSettings.hideVolumeBar.collectAsState()
+
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
-            .height(82.dp)
-            .background(Color.Black)
-            .border(0.5.dp, Color.White.copy(alpha = 0.08f), RectangleShape),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        Row(
+        val barWidth = maxWidth
+        val showInlineVolume = !hideVolumeBar && barWidth >= 900.dp
+        val compactBar = barWidth < 680.dp
+        val controlGap = if (compactBar) 6.dp else 14.dp
+
+        Box(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .widthIn(max = 940.dp)
+                .fillMaxWidth()
+                .height(70.dp)
+                .clip(pillShape)
+                .then(
+                    if (glassEnabled && haze != null) {
+                        Modifier.hazeEffect(
+                            state = haze,
+                            style = HazeStyle(
+                                backgroundColor = Color(0xFF151519),
+                                tint = HazeTint(Color(0xFF151519).copy(alpha = 0.78f)),
+                                blurRadius = 26.dp,
+                            ),
+                        )
+                    } else {
+                        Modifier.background(
+                            Brush.verticalGradient(
+                                listOf(Color(0xF21B1B22), Color(0xEC121217)),
+                            ),
+                        )
+                    },
+                )
+                .border(
+                    width = 0.9.dp,
+                    brush = Brush.verticalGradient(
+                        listOf(Color.White.copy(alpha = 0.22f), Color.White.copy(alpha = 0.06f)),
+                    ),
+                    shape = pillShape,
+                )
+                .specularRim(pillShape, strength = 0.52f)
+                .pointerGlow(pillShape, radius = 220.dp, strength = 0.14f),
         ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = if (compactBar) 12.dp else 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
             // 1. LEFT SECTION: Track Info & Heart Button
             Row(
                 modifier = Modifier
-                    .weight(1f)
-                    .heightIn(max = 56.dp),
+                    .weight(0.95f)
+                    .heightIn(max = 52.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (song != null) {
-                    DesktopArtwork(
-                        url = song.thumbnailUrl,
+                    val isMixingBar by DesktopPlayerSettings.smartMixInProgress.collectAsState()
+                    val reduceMotionBar by DesktopPlayerSettings.reduceAnimation.collectAsState()
+                    val coverHover = remember { MutableInteractionSource() }
+                    val coverHovered by coverHover.collectIsHoveredAsState()
+                    Box(
                         modifier = Modifier
-                            .size(56.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                            .clickable(onClick = onOpenNowPlayingSheet),
-                        px = ROW_ART_PX,
-                    )
-                    Spacer(Modifier.width(12.dp))
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .hoverable(coverHover)
+                            .clickable(onClick = onToggleExpand),
+                    ) {
+                        DesktopArtwork(
+                            url = song.thumbnailUrl,
+                            modifier = Modifier.fillMaxSize(),
+                            px = ROW_ART_PX,
+                        )
+                        DesktopCoverMeltOverlay(
+                            url = song.thumbnailUrl.artworkAt(ROW_ART_PX),
+                            maxPx = ROW_ART_PX,
+                            mixing = isMixingBar,
+                            crossfadeSeconds = DesktopPlayerSettings.crossfadeSeconds,
+                            reducedMotion = reduceMotionBar,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = coverHovered,
+                            enter = fadeIn(tween(140)),
+                            exit = fadeOut(tween(140)),
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(Color.Black.copy(alpha = 0.48f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = if (isExpanded) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                                    contentDescription = if (isExpanded) "Collapse player" else "Expand player",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.width(10.dp))
                     Column(
                         modifier = Modifier
                             .weight(1f)
-                            .padding(end = 8.dp),
+                            .padding(end = 4.dp),
                         verticalArrangement = Arrangement.Center,
                     ) {
                         Text(
                             text = song.title,
                             color = Color.White,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 13.5.sp,
+                            fontSize = 13.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.clickable(onClick = onOpenNowPlayingSheet),
                         )
-                        Spacer(Modifier.height(3.dp))
+                        Spacer(Modifier.height(2.dp))
                         Text(
                             text = song.artist,
                             color = Color.White.copy(alpha = 0.65f),
@@ -6639,22 +7078,41 @@ private fun DesktopPlayerBar(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    IconButton(
-                        onClick = onToggleLike,
-                        modifier = Modifier.size(32.dp),
+                    if (!compactBar) {
+                        IconButton(
+                            onClick = onToggleLike,
+                            modifier = Modifier.size(30.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (isLiked) RaagaIcons.HeartFilled else RaagaIcons.Heart,
+                                contentDescription = if (isLiked) "Liked" else "Like",
+                                tint = if (isLiked) Color(0xFF1DB954) else Color.White.copy(alpha = 0.65f),
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color.White.copy(alpha = 0.06f)),
+                        contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            imageVector = if (isLiked) RaagaIcons.HeartFilled else RaagaIcons.Heart,
-                            contentDescription = if (isLiked) "Liked" else "Like",
-                            tint = if (isLiked) Color(0xFF1DB954) else Color.White.copy(alpha = 0.65f),
+                            painter = painterResource(Res.drawable.ic_logo),
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = 0.62f),
                             modifier = Modifier.size(20.dp),
                         )
                     }
-                } else {
+                    Spacer(Modifier.width(10.dp))
                     Text(
-                        text = "Raaga Desktop",
-                        color = Color.White.copy(alpha = 0.35f),
-                        fontSize = 13.sp,
+                        text = "Pick something to play",
+                        color = Color.White.copy(alpha = 0.45f),
+                        fontSize = 12.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -6662,40 +7120,44 @@ private fun DesktopPlayerBar(
             // 2. CENTER SECTION: Transport Controls & Scrubber
             Column(
                 modifier = Modifier
-                    .widthIn(min = 360.dp, max = 560.dp)
+                    .weight(if (compactBar) 1.0f else 1.15f)
+                    .widthIn(min = if (compactBar) 190.dp else 240.dp, max = 440.dp)
+                    .padding(horizontal = if (compactBar) 6.dp else 10.dp)
                     .fillMaxHeight(),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
                 // Controls Row
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(controlGap),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    // Shuffle Button
-                    IconButton(
-                        onClick = { onShuffleChange(!shuffle) },
-                        modifier = Modifier.size(32.dp),
-                    ) {
-                        Icon(
-                            imageVector = RaagaIcons.Shuffle,
-                            contentDescription = "Shuffle",
-                            tint = if (shuffle) Color(0xFF1DB954) else Color.White.copy(alpha = 0.60f),
-                            modifier = Modifier.size(16.dp),
-                        )
+                    if (!compactBar) {
+                        // Shuffle Button
+                        IconButton(
+                            onClick = { onShuffleChange(!shuffle) },
+                            modifier = Modifier.size(30.dp),
+                        ) {
+                            Icon(
+                                imageVector = RaagaIcons.Shuffle,
+                                contentDescription = "Shuffle",
+                                tint = if (shuffle) Color(0xFF1DB954) else Color.White.copy(alpha = 0.60f),
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
                     }
 
                     // Previous Button
                     IconButton(
                         onClick = onPrevious,
                         enabled = previousEnabled,
-                        modifier = Modifier.size(32.dp),
+                        modifier = Modifier.size(30.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.FastRewind,
                             contentDescription = "Previous",
                             tint = if (previousEnabled) Color.White else Color.White.copy(alpha = 0.30f),
-                            modifier = Modifier.size(20.dp),
+                            modifier = Modifier.size(19.dp),
                         )
                     }
 
@@ -6746,44 +7208,54 @@ private fun DesktopPlayerBar(
                     // Next Button
                     IconButton(
                         onClick = onNext,
-                        modifier = Modifier.size(32.dp),
+                        modifier = Modifier.size(30.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.FastForward,
                             contentDescription = "Next",
                             tint = Color.White,
-                            modifier = Modifier.size(20.dp),
+                            modifier = Modifier.size(19.dp),
                         )
                     }
 
-                    // Repeat Button
-                    IconButton(
-                        onClick = { onRepeatModeChange(repeatMode.next()) },
-                        modifier = Modifier.size(32.dp),
-                    ) {
-                        val isRepeatActive = repeatMode != DesktopRepeatMode.OFF
-                        val tint = if (isRepeatActive) Color(0xFF1DB954) else Color.White.copy(alpha = 0.60f)
-                        if (repeatMode == DesktopRepeatMode.ONE) {
-                            Text(
-                                "1",
-                                color = tint,
-                                fontWeight = FontWeight.Bold,
-                                style = MaterialTheme.typography.labelMedium,
-                            )
-                        } else {
-                            Icon(
-                                imageVector = RaagaIcons.Repeat,
-                                contentDescription = "Repeat",
-                                tint = tint,
-                                modifier = Modifier.size(16.dp),
-                            )
+                    if (!compactBar) {
+                        // Repeat Button
+                        IconButton(
+                            onClick = { onRepeatModeChange(repeatMode.next()) },
+                            modifier = Modifier.size(30.dp),
+                        ) {
+                            val isRepeatActive = repeatMode != DesktopRepeatMode.OFF
+                            val tint = if (isRepeatActive) Color(0xFF1DB954) else Color.White.copy(alpha = 0.60f)
+                            if (repeatMode == DesktopRepeatMode.ONE) {
+                                Text(
+                                    "1",
+                                    color = tint,
+                                    fontWeight = FontWeight.Bold,
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = RaagaIcons.Repeat,
+                                    contentDescription = "Repeat",
+                                    tint = tint,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            }
                         }
                     }
                 }
 
                 Spacer(Modifier.height(4.dp))
 
-                // Scrubber Row with elapsed time, Spotify green progress slider, and total duration
+                // Scrubber Row with cover-colored gradient (or fallback accent) and total duration
+                val gradientProgress by DesktopAppearanceSettings.gradientProgress.collectAsState()
+                val disableBlendEffects by DesktopAppearanceSettings.disableBlendEffects.collectAsState()
+                val coverInk = rememberCoverInk(
+                    imageUrl = song?.thumbnailUrl,
+                    plain = Color(0xFF1DB954),
+                    enabled = gradientProgress && !disableBlendEffects && song != null,
+                    onDark = true,
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -6807,6 +7279,7 @@ private fun DesktopPlayerBar(
                             onSeek(target)
                         },
                         activeColor = Color(0xFF1DB954),
+                        activeBrush = coverInk?.let { ink -> { width -> ink.brush(width) } },
                         inactiveColor = Color(0xFF4D4D4D),
                         idleHeight = 4.dp,
                         activeHeight = 6.dp,
@@ -6823,37 +7296,57 @@ private fun DesktopPlayerBar(
                 }
             }
 
-            // 3. RIGHT SECTION: Utility Buttons & Volume Slider
+            // 3. RIGHT SECTION: Utility Buttons & Volume Slider (wrapContentWidth keeps Fullscreen visible at all sizes)
             Row(
-                modifier = Modifier.weight(1f),
-                horizontalArrangement = Arrangement.End,
+                modifier = Modifier.wrapContentWidth(),
+                horizontalArrangement = Arrangement.spacedBy(if (compactBar) 2.dp else 1.dp, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                // Now Playing View Toggle
-                val isNowPlayingOpen = sidePanel == DesktopSidePanel.NOW_PLAYING
-                IconButton(
-                    onClick = { onToggleSidePanel(DesktopSidePanel.NOW_PLAYING) },
-                    modifier = Modifier.size(32.dp),
-                ) {
-                    Icon(
-                        imageVector = RaagaIcons.MusicNote,
-                        contentDescription = "Now playing view",
-                        tint = if (isNowPlayingOpen) Color(0xFF1DB954) else Color.White.copy(alpha = 0.65f),
-                        modifier = Modifier.size(18.dp),
-                    )
+                if (!compactBar) {
+                    // Immersive Stage Toggle (sparkles)
+                    IconButton(
+                        onClick = onToggleImmersiveLyrics,
+                        enabled = song != null,
+                        modifier = Modifier.size(30.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = "Immersive lyrics stage",
+                            tint = when {
+                                immersiveLyricsOpen -> Color(0xFF1DB954)
+                                song != null -> Color.White.copy(alpha = 0.72f)
+                                else -> Color.White.copy(alpha = 0.28f)
+                            },
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
+
+                    // Now Playing View Toggle
+                    val isNowPlayingOpen = sidePanel == DesktopSidePanel.NOW_PLAYING
+                    IconButton(
+                        onClick = { onToggleSidePanel(DesktopSidePanel.NOW_PLAYING) },
+                        modifier = Modifier.size(30.dp),
+                    ) {
+                        Icon(
+                            imageVector = RaagaIcons.MusicNote,
+                            contentDescription = "Now playing view",
+                            tint = if (isNowPlayingOpen) Color(0xFF1DB954) else Color.White.copy(alpha = 0.65f),
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
                 }
 
                 // Lyrics Toggle
                 val isLyricsOpen = sidePanel == DesktopSidePanel.LYRICS
                 IconButton(
                     onClick = { onToggleSidePanel(DesktopSidePanel.LYRICS) },
-                    modifier = Modifier.size(32.dp),
+                    modifier = Modifier.size(30.dp),
                 ) {
                     Icon(
                         imageVector = RaagaIcons.LyricsQuote,
                         contentDescription = "Lyrics",
                         tint = if (isLyricsOpen) Color(0xFF1DB954) else Color.White.copy(alpha = 0.65f),
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(17.dp),
                     )
                 }
 
@@ -6861,111 +7354,121 @@ private fun DesktopPlayerBar(
                 val isQueueOpen = sidePanel == DesktopSidePanel.QUEUE
                 IconButton(
                     onClick = { onToggleSidePanel(DesktopSidePanel.QUEUE) },
-                    modifier = Modifier.size(32.dp),
+                    modifier = Modifier.size(30.dp),
                 ) {
                     Icon(
                         imageVector = RaagaIcons.Queue,
                         contentDescription = "Queue",
                         tint = if (isQueueOpen) Color(0xFF1DB954) else Color.White.copy(alpha = 0.65f),
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(17.dp),
                     )
                 }
 
-                // Audio Output Button (Headphones)
-                val isAudioOutputOpen = sidePanel == DesktopSidePanel.AUDIO_OUTPUT
+                // Audio Output Button (Headphones — toggles right-hand Audio Output side panel)
+                val isAudioOutputOpen = soundOutputOpen || sidePanel == DesktopSidePanel.AUDIO_OUTPUT
                 IconButton(
                     onClick = onOpenAudioOutput,
-                    modifier = Modifier.size(32.dp),
+                    modifier = Modifier
+                        .size(30.dp)
+                        .onGloballyPositioned { coords ->
+                            onOutputButtonPositioned(
+                                coords.positionInRoot() + Offset(coords.size.width / 2f, 0f),
+                            )
+                        },
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Headphones,
                         contentDescription = "Audio output",
                         tint = if (isAudioOutputOpen) Color(0xFF1DB954) else Color.White.copy(alpha = 0.65f),
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(17.dp),
                     )
                 }
 
-                // Connect to a device Toggle
-                val isConnectOpen = sidePanel == DesktopSidePanel.CONNECT
-                IconButton(
-                    onClick = { onToggleSidePanel(DesktopSidePanel.CONNECT) },
-                    modifier = Modifier.size(32.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Devices,
-                        contentDescription = DesktopStrings["connect_to_device", "Connect to a device"],
-                        tint = if (isConnectOpen || activeRemoteDevice != null) Color(0xFF1DB954) else Color.White.copy(alpha = 0.65f),
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-
-                // Jam (Listen Together) Toggle
-                val isJamOpen = sidePanel == DesktopSidePanel.JAM
-                IconButton(
-                    onClick = { onToggleSidePanel(DesktopSidePanel.JAM) },
-                    modifier = Modifier.size(32.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Groups,
-                        contentDescription = "Raaga Jam",
-                        tint = if (isJamOpen) Color(0xFF1DB954) else Color.White.copy(alpha = 0.65f),
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-
-                Spacer(Modifier.width(4.dp))
-
-                // Volume Slider
-                var lastNonZeroVolume by remember { mutableFloatStateOf(0.7f) }
-                if (volume > 0f) lastNonZeroVolume = volume
-
-                val volIcon = when {
-                    volume <= 0.001f -> Icons.AutoMirrored.Rounded.VolumeOff
-                    volume < 0.5f -> Icons.AutoMirrored.Rounded.VolumeDown
-                    else -> Icons.AutoMirrored.Rounded.VolumeUp
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.onMouseWheelVolume { delta ->
-                        onVolumeChange((volume + delta).coerceIn(0f, 1f))
-                    },
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(24.dp)
-                            .clip(CircleShape)
-                            .clickable {
-                                if (volume > 0f) {
-                                    lastNonZeroVolume = volume
-                                    onVolumeChange(0f)
-                                } else {
-                                    onVolumeChange(if (lastNonZeroVolume > 0f) lastNonZeroVolume else 0.7f)
-                                }
-                            },
-                        contentAlignment = Alignment.Center,
+                if (!compactBar) {
+                    // Connect to a device Toggle
+                    val isConnectOpen = sidePanel == DesktopSidePanel.CONNECT
+                    IconButton(
+                        onClick = { onToggleSidePanel(DesktopSidePanel.CONNECT) },
+                        modifier = Modifier.size(30.dp),
                     ) {
                         Icon(
-                            imageVector = volIcon,
-                            contentDescription = "Volume",
-                            tint = Color.White.copy(alpha = 0.70f),
-                            modifier = Modifier.size(18.dp),
+                            imageVector = Icons.Rounded.Devices,
+                            contentDescription = DesktopStrings["connect_to_device", "Connect to a device"],
+                            tint = if (isConnectOpen || activeRemoteDevice != null) Color(0xFF1DB954) else Color.White.copy(alpha = 0.65f),
+                            modifier = Modifier.size(17.dp),
                         )
                     }
 
-                    Spacer(Modifier.width(6.dp))
+                    // Jam (Listen Together) Toggle
+                    val isJamOpen = sidePanel == DesktopSidePanel.JAM
+                    IconButton(
+                        onClick = { onToggleSidePanel(DesktopSidePanel.JAM) },
+                        modifier = Modifier.size(30.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Groups,
+                            contentDescription = "Raaga Jam",
+                            tint = if (isJamOpen) Color(0xFF1DB954) else Color.White.copy(alpha = 0.65f),
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
 
-                    DesktopThinSlider(
-                        value = volume,
-                        onValueChange = onVolumeChange,
-                        activeColor = Color.White,
-                        inactiveColor = Color(0xFF4D4D4D),
-                        idleHeight = 4.dp,
-                        activeHeight = 6.dp,
-                        drawThumb = true,
-                        thumbRadius = 5.dp,
-                        modifier = Modifier.width(88.dp),
-                    )
+                // Volume Slider (hidden automatically when panel width is tight; output popup retains full slider)
+                if (showInlineVolume) {
+                    Spacer(Modifier.width(4.dp))
+
+                    var lastNonZeroVolume by remember { mutableFloatStateOf(0.7f) }
+                    if (volume > 0f) lastNonZeroVolume = volume
+
+                    val volIcon = when {
+                        volume <= 0.001f -> Icons.AutoMirrored.Rounded.VolumeOff
+                        volume < 0.5f -> Icons.AutoMirrored.Rounded.VolumeDown
+                        else -> Icons.AutoMirrored.Rounded.VolumeUp
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.onMouseWheelVolume { delta ->
+                            onVolumeChange((volume + delta).coerceIn(0f, 1f))
+                        },
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .clickable {
+                                    if (volume > 0f) {
+                                        lastNonZeroVolume = volume
+                                        onVolumeChange(0f)
+                                    } else {
+                                        onVolumeChange(if (lastNonZeroVolume > 0f) lastNonZeroVolume else 0.7f)
+                                    }
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = volIcon,
+                                contentDescription = "Volume",
+                                tint = Color.White.copy(alpha = 0.70f),
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+
+                        Spacer(Modifier.width(6.dp))
+
+                        DesktopThinSlider(
+                            value = volume,
+                            onValueChange = onVolumeChange,
+                            activeColor = Color.White,
+                            inactiveColor = Color(0xFF4D4D4D),
+                            idleHeight = 4.dp,
+                            activeHeight = 6.dp,
+                            drawThumb = true,
+                            thumbRadius = 5.dp,
+                            modifier = Modifier.width(68.dp),
+                        )
+                    }
                 }
 
                 Spacer(Modifier.width(6.dp))
@@ -6985,6 +7488,7 @@ private fun DesktopPlayerBar(
                 }
             }
         }
+    }
     }
 }
 
@@ -7122,35 +7626,40 @@ private fun DesktopFrame(
                         Row(
                             Modifier
                                 .fillMaxSize()
-                                .padding(horizontal = 8.dp, vertical = 2.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                .padding(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             if (!compact) sidebar()
                             Box(
                                 Modifier
                                     .weight(1f)
                                     .fillMaxHeight()
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .clip(RoundedCornerShape(16.dp))
                                     .background(Color(0xFF121212)),
                             ) {
                                 content(
                                     PaddingValues(
                                         start = 0.dp,
                                         end = 0.dp,
-                                        bottom = 16.dp,
+                                        bottom = 92.dp,
                                     ),
                                 )
+                                BoxWithConstraints(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .fillMaxWidth(),
+                                ) {
+                                    val barCompact = maxWidth < 680.dp
+                                    bottomBar(barCompact)
+                                }
                             }
                             trailing()
                         }
                     }
                 }
-                BoxWithConstraints(Modifier.fillMaxWidth()) {
-                    val compact = maxWidth < 980.dp
-                    bottomBar(compact)
-                }
             }
             overlay()
+            DesktopLaunchSplash()
         }
     }
 }
@@ -7227,8 +7736,18 @@ private fun DesktopArtistPage(
                 // Android caps the top-songs block and pages it sideways so the release shelves are
                 // not buried under a hundred rows.
                 val top = artist.songs.take(MAX_ARTIST_SONGS)
+                val artistListState = rememberLazyListState()
+                val pastArtistBanner by remember {
+                    derivedStateOf {
+                        artistListState.firstVisibleItemIndex > 0 ||
+                            artistListState.firstVisibleItemScrollOffset > 230
+                    }
+                }
+                val haze = LocalDesktopHaze.current
+                val glassEnabled = !DesktopAppearanceSettings.reduceDynamicBlur.collectAsState().value
                 Box(Modifier.fillMaxSize()) {
                     LazyColumn(
+                        state = artistListState,
                         contentPadding = pagePadding(bottom = 32.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
@@ -7342,7 +7861,109 @@ private fun DesktopArtistPage(
                             }
                         }
                     }
+                    AnimatedVisibility(
+                        visible = pastArtistBanner,
+                        enter = fadeIn(tween(180)) + slideInVertically { -it / 2 },
+                        exit = fadeOut(tween(140)) + slideOutVertically { -it / 2 },
+                        modifier = Modifier.align(Alignment.TopCenter),
+                    ) {
+                        StickyArtistBar(
+                            name = name,
+                            artworkUrl = artist.thumbnailUrl,
+                            accent = palette.primary,
+                            canPlay = top.isNotEmpty(),
+                            haze = haze,
+                            glassEnabled = glassEnabled,
+                            onPlay = { if (top.isNotEmpty()) onPlaySongs(top, 0) },
+                            onShuffle = { onShuffle(top) },
+                        )
+                    }
                 }
+            }
+        }
+    }
+}
+
+/** Sticky glass bar that drops in when scrolling past an artist's hero banner. */
+@Composable
+private fun StickyArtistBar(
+    name: String,
+    artworkUrl: String?,
+    accent: Color,
+    canPlay: Boolean,
+    haze: dev.chrisbanes.haze.HazeState?,
+    glassEnabled: Boolean,
+    onPlay: () -> Unit,
+    onShuffle: () -> Unit,
+) {
+    val barShape = RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(62.dp)
+            .clip(barShape)
+            .then(
+                if (glassEnabled && haze != null) {
+                    Modifier.hazeEffect(
+                        state = haze,
+                        style = HazeStyle(
+                            backgroundColor = Color(0xFF141418),
+                            tint = HazeTint(Color(0xFF141418).copy(alpha = 0.80f)),
+                            blurRadius = 22.dp,
+                        ),
+                    )
+                } else {
+                    Modifier.background(Color(0xEE141418))
+                },
+            )
+            .border(0.75.dp, Color.White.copy(alpha = 0.12f), barShape)
+            .specularRim(barShape, strength = 0.35f)
+            .padding(horizontal = DesktopPageGutter),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f).padding(end = 12.dp),
+            ) {
+                DesktopArtwork(
+                    url = artworkUrl,
+                    modifier = Modifier.size(34.dp).clip(CircleShape),
+                    px = ROW_ART_PX,
+                )
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    text = name,
+                    color = Color.White,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (canPlay) {
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (accent != Color.Transparent) Color(0xFF1DB954) else Color.White)
+                            .clickable(onClick = onPlay)
+                            .padding(horizontal = 14.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = "Play", tint = Color.Black, modifier = Modifier.size(18.dp))
+                        Text("Play", color = Color.Black, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                DesktopCircleButton(RaagaIcons.Shuffle, DesktopStrings["shuffle", "Shuffle"], onClick = onShuffle)
             }
         }
     }
@@ -7842,9 +8463,75 @@ private enum class DesktopSettingsSection {
     APPEARANCE,
     LYRICS,
     LOCAL_MUSIC,
+    SHORTCUTS,
     STORAGE,
-    MISCELLANEOUS,
     LANGUAGE,
+    MISCELLANEOUS,
+}
+
+private data class SettingsCategoryMeta(
+    val title: String,
+    val subtitle: String,
+    val icon: androidx.compose.ui.graphics.vector.ImageVector,
+    val badgeColor: Color,
+)
+
+private fun DesktopSettingsSection.meta(): SettingsCategoryMeta = when (this) {
+    DesktopSettingsSection.ACCOUNT -> SettingsCategoryMeta("Account", "YouTube Music, Spotify & integrations", Icons.Rounded.Person, Color(0xFF34C759))
+    DesktopSettingsSection.LISTEN_TOGETHER -> SettingsCategoryMeta("Listen Together", "Jam rooms & remote sync", Icons.Rounded.Groups, Color(0xFF0A84FF))
+    DesktopSettingsSection.SOURCES -> SettingsCategoryMeta("Music Sources", "Addons, Tidal, Qobuz & priority", Icons.Rounded.Cloud, Color(0xFF30B0C7))
+    DesktopSettingsSection.AUDIO_QUALITY -> SettingsCategoryMeta("Audio Quality", "Bitrate, stream ceiling & codecs", Icons.Rounded.GraphicEq, Color(0xFFFF9F0A))
+    DesktopSettingsSection.DOWNLOADS -> SettingsCategoryMeta("Downloads", "Offline tracks & download quality", Icons.Rounded.Download, Color(0xFF32D74B))
+    DesktopSettingsSection.AUDIO_OUTPUT -> SettingsCategoryMeta("Audio Output", "WASAPI device, EQ, reverb & spatial", Icons.Rounded.Headphones, Color(0xFF5E5CE6))
+    DesktopSettingsSection.PLAYBACK -> SettingsCategoryMeta("Playback", "Autoplay, Automix & crossfade", Icons.Rounded.PlayArrow, Color(0xFF1DB954))
+    DesktopSettingsSection.APPEARANCE -> SettingsCategoryMeta("Appearance", "Glass, player theme, stage & cover art", Icons.Rounded.Palette, Color(0xFFFF375F))
+    DesktopSettingsSection.LYRICS -> SettingsCategoryMeta("Lyrics", "Providers, sync & translation", Icons.Rounded.Translate, Color(0xFFBF5AF2))
+    DesktopSettingsSection.LOCAL_MUSIC -> SettingsCategoryMeta("Local Music", "Library folders & scanner filters", Icons.Rounded.Folder, Color(0xFFFFCC00))
+    DesktopSettingsSection.SHORTCUTS -> SettingsCategoryMeta("Shortcuts", "Rebind hotkeys & QuickSearch keys", Icons.Rounded.Keyboard, Color(0xFF64D2FF))
+    DesktopSettingsSection.STORAGE -> SettingsCategoryMeta("Storage", "Caches, downloads & disk usage", Icons.Rounded.Storage, Color(0xFFAC8E68))
+    DesktopSettingsSection.LANGUAGE -> SettingsCategoryMeta("Language", "App & catalogue region", Icons.Rounded.Language, Color(0xFF64D2FF))
+    DesktopSettingsSection.MISCELLANEOUS -> SettingsCategoryMeta("About & System", "Tray behavior, community & updates", Icons.Rounded.Info, Color(0xFF8E8E93))
+}
+
+@Composable
+private fun DesktopSettingsBreadcrumb(
+    page: DesktopSettingsPage,
+    onBackToSettings: () -> Unit,
+) {
+    val label = when (page) {
+        DesktopSettingsPage.MAIN -> "Settings"
+        DesktopSettingsPage.EQUALIZER -> DesktopStrings["equalizer", "Equalizer"]
+        DesktopSettingsPage.REVERB -> DesktopStrings["reverb", "Reverb"]
+        DesktopSettingsPage.AUDIO_OUTPUT -> DesktopStrings["d_audio_output", "Audio output"]
+        DesktopSettingsPage.LISTEN_TOGETHER -> DesktopStrings["listen_together", "Listen together"]
+        DesktopSettingsPage.LYRICS_SOURCES -> DesktopStrings["lyrics_sources", "Lyrics sources"]
+        DesktopSettingsPage.TRANSLATION_LANGUAGE -> DesktopStrings["translation_language", "Translation language"]
+        DesktopSettingsPage.SPOTIFY_CANVAS -> "Spotify Canvas"
+        DesktopSettingsPage.INTEGRATIONS -> "Integrations"
+        DesktopSettingsPage.LICENSES -> DesktopStrings["d_third_party_licenses", "Third-party licenses"]
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .desktopHoverWash()
+                .clickable(onClick = onBackToSettings)
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back to Settings", tint = Color.White.copy(alpha = 0.80f), modifier = Modifier.size(16.dp))
+            Text("Settings", color = Color.White.copy(alpha = 0.72f), fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        }
+        Text("›", color = Color.White.copy(alpha = 0.40f), fontSize = 14.sp)
+        Text(label, color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+    }
 }
 
 /**
@@ -8019,49 +8706,216 @@ private fun DesktopSettingsScreen(
             .filter { it.kind.needsServer && it.isComplete }
             .forEach(onTestSource)
     }
-    DesktopSettingsPageFrame {
-            Column(Modifier.fillMaxSize()) {
-                val settingsQuery = query
-                Row(
-                    Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(
-                            onClick = onClose,
-                            modifier = Modifier.size(36.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = "Back",
-                                tint = Color.White,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            DesktopStrings["settings", "Settings"],
-                            style = MaterialTheme.typography.headlineMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White,
+    var selectedSection by remember { mutableStateOf(DesktopSettingsSection.ACCOUNT) }
+    val splitScope = rememberCoroutineScope()
+    val haze = LocalDesktopHaze.current
+    val ambientBackdropOn by DesktopAppearanceSettings.ambientBackdrop.collectAsState()
+    val glassEnabled = !DesktopAppearanceSettings.reduceDynamicBlur.collectAsState().value && ambientBackdropOn
+    val settingsQuery = query
+    val railShape = RoundedCornerShape(16.dp)
+    val railPlate = rememberDesktopSidebarPlate(if (settingsQuery.isBlank()) selectedSection.name else null)
+
+    Row(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(20.dp),
+    ) {
+        // Left Glass Category Rail
+        Column(
+            modifier = Modifier
+                .width(248.dp)
+                .fillMaxHeight()
+                .clip(railShape)
+                .then(
+                    if (glassEnabled && haze != null) {
+                        Modifier.hazeEffect(
+                            state = haze,
+                            style = HazeStyle(
+                                backgroundColor = Color(0xFF131318),
+                                tint = HazeTint(Color(0xFF131318).copy(alpha = 0.80f)),
+                                blurRadius = 24.dp,
+                            ),
                         )
-                    }
-                    DesktopSearchField(
-                        query = settingsQuery,
-                        onQueryChange = onQueryChange,
-                        onSearch = {},
-                        placeholder = DesktopStrings["settings_search_hint", "Search settings"],
-                        modifier = Modifier.padding(start = 16.dp).width(240.dp),
+                    } else {
+                        Modifier.background(Color(0xFF141419))
+                    },
+                )
+                .border(0.85.dp, Color.White.copy(alpha = 0.10f), railShape)
+                .specularRim(railShape, strength = 0.36f)
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = onClose,
+                    modifier = Modifier.size(34.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Back",
+                        tint = Color.White,
+                        modifier = Modifier.size(19.dp),
                     )
                 }
-                CompositionLocalProvider(LocalSettingsQuery provides settingsQuery.trim()) {
-                LazyColumn(
-                    modifier = Modifier.weight(1f),
-                    state = listState,
-                    contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    DesktopStrings["settings", "Settings"],
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                )
+            }
+
+            DesktopSearchField(
+                query = settingsQuery,
+                onQueryChange = onQueryChange,
+                onSearch = {},
+                placeholder = DesktopStrings["settings_search_hint", "Search settings"],
+                modifier = Modifier.fillMaxWidth().trackTypingFocus(),
+            )
+
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .drawSidebarPlate(railPlate, cornerRadius = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                items(DesktopSettingsSection.entries, key = { it.name }) { section ->
+                    val meta = remember(section) { section.meta() }
+                    val isSelected = settingsQuery.isBlank() && selectedSection == section
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .markSidebarPlate(railPlate, section.name)
+                            .clip(RoundedCornerShape(10.dp))
+                            .desktopHoverWash()
+                            .clickable {
+                                selectedSection = section
+                                if (settingsQuery.isNotBlank()) onQueryChange("")
+                                splitScope.launch { listState.scrollToItem(0) }
+                            }
+                            .padding(horizontal = 8.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(meta.badgeColor.copy(alpha = if (isSelected) 0.95f else 0.78f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = meta.icon,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+                        Text(
+                            text = meta.title,
+                            color = if (isSelected) Color.White else Color.White.copy(alpha = 0.78f),
+                            fontSize = 13.sp,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+        }
+
+        // Right Detail Pane
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 760.dp)
+                    .fillMaxWidth()
+                    .fillMaxHeight(),
+            ) {
+                val activeMeta = remember(selectedSection) { selectedSection.meta() }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp, bottom = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-            DesktopSettingsSection.entries.forEach { section ->
+                    if (settingsQuery.isNotBlank()) {
+                        Column {
+                            Text(
+                                text = "Search results",
+                                color = Color.White,
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = "Showing matches for \"$settingsQuery\" across all categories",
+                                color = DesktopSecondary,
+                                fontSize = 12.5.sp,
+                            )
+                        }
+                        TextButton(onClick = { onQueryChange("") }) {
+                            Text("Clear filter", color = DesktopAccent)
+                        }
+                    } else {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(activeMeta.badgeColor),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = activeMeta.icon,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(19.dp),
+                                )
+                            }
+                            Column {
+                                Text(
+                                    text = activeMeta.title,
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    text = activeMeta.subtitle,
+                                    color = DesktopSecondary,
+                                    fontSize = 12.5.sp,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+
+                CompositionLocalProvider(LocalSettingsQuery provides settingsQuery.trim()) {
+                val displayedSections = if (settingsQuery.isNotBlank()) {
+                    DesktopSettingsSection.entries
+                } else {
+                    listOf(selectedSection)
+                }
+                LazyColumn(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    state = listState,
+                    contentPadding = PaddingValues(top = 14.dp, bottom = 32.dp),
+                ) {
+            displayedSections.forEach { section ->
             if (section == DesktopSettingsSection.PLAYBACK) item {
                 SettingsGroup(DesktopStrings["playback", "Playback"]) {
                     SettingsToggle(
@@ -8472,6 +9326,19 @@ private fun DesktopSettingsScreen(
                         )
                     }
                     SettingsDivider()
+                    val gradientProgress by DesktopAppearanceSettings.gradientProgress.collectAsState()
+                    SettingsToggle(
+                        glyphIcon = RaagaIcons.MusicNote,
+                        glyphColor = Color(0xFF22D36B),
+                        title = DesktopStrings["d_gradient_progress", "Gradient progress bars"],
+                        subtitle = DesktopStrings[
+                            "d_gradient_progress_subtitle",
+                            "Fills playback bars with colors from the active cover",
+                        ],
+                        checked = gradientProgress,
+                        onCheckedChange = DesktopAppearanceSettings::setGradientProgress,
+                    )
+                    SettingsDivider()
                     SettingsToggle(
                         glyphIcon = Icons.Rounded.Fullscreen,
                         glyphColor = Color(0xFFFF375F),
@@ -8479,6 +9346,26 @@ private fun DesktopSettingsScreen(
                         subtitle = DesktopStrings["full_screen_cover_art_subtitle", "Runs the cover to the edges of the player instead of a square sleeve"],
                         checked = fullBleedArtwork,
                         onCheckedChange = onFullBleedArtworkChange,
+                    )
+                    SettingsDivider()
+                    val stageBeamsSetting by DesktopAppearanceSettings.stageBeams.collectAsState()
+                    SettingsToggle(
+                        glyphIcon = Icons.Rounded.AutoAwesome,
+                        glyphColor = Color(0xFF64D2FF),
+                        title = "Immersive stage edge beams",
+                        subtitle = "Soft perimeter light and drifting specks around the Immersive Lyrics stage",
+                        checked = stageBeamsSetting,
+                        onCheckedChange = DesktopAppearanceSettings::setStageBeams,
+                    )
+                    SettingsDivider()
+                    val stageClockSetting by DesktopAppearanceSettings.stageClock.collectAsState()
+                    SettingsToggle(
+                        glyphIcon = Icons.Rounded.Tune,
+                        glyphColor = Color(0xFFFF9F0A),
+                        title = "Immersive stage timepiece",
+                        subtitle = "Cut-glass serif clock above the stage lyrics",
+                        checked = stageClockSetting,
+                        onCheckedChange = DesktopAppearanceSettings::setStageClock,
                     )
                     SettingsDivider()
                     SettingsToggle(
@@ -8796,6 +9683,9 @@ private fun DesktopSettingsScreen(
                     )
                 }
             }
+            if (section == DesktopSettingsSection.SHORTCUTS) item {
+                DesktopShortcutsEditor(filterQuery = settingsQuery)
+            }
             if (section == DesktopSettingsSection.MISCELLANEOUS) item {
                 SettingsGroup("Community & Links") {
                     SettingsRow(
@@ -8824,7 +9714,8 @@ private fun DesktopSettingsScreen(
             }
         }
         }
-            }
+        }
+        }
     }
 
     editingSource?.let { config ->
@@ -8881,1702 +9772,3 @@ private fun DesktopSettingsFooter(
 }
 
 /** Everything this build is assembled from, and the terms each part came under. A page of Settings. */
-@Composable
-private fun DesktopLicensesPage(onDismiss: () -> Unit) {
-    DesktopSettingsPageFrame {
-        Text(
-            DesktopStrings["d_third_party_licenses", "Third-party licenses"],
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(top = 20.dp, bottom = 4.dp),
-        )
-        Text(
-            DesktopStrings["d_raaga_is_free_software_and_so_is_everything_it_is_bui", "Raaga is free software, and so is everything it is built on."],
-            color = DesktopSecondary,
-            style = MaterialTheme.typography.bodySmall,
-        )
-        LazyColumn(
-            modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            DesktopLicenses.groups.forEach { group ->
-                item(key = group.title) {
-                    SettingsGroup(group.title) {
-                        group.entries.forEach { entry ->
-                            Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(entry.name, fontWeight = FontWeight.Medium)
-                                    Spacer(Modifier.width(10.dp))
-                                    Text(
-                                        entry.license,
-                                        color = DesktopAccent,
-                                        style = MaterialTheme.typography.labelMedium,
-                                    )
-                                }
-                                if (entry.note.isNotBlank()) {
-                                    Text(
-                                        entry.note,
-                                        color = DesktopSecondary,
-                                        style = MaterialTheme.typography.bodySmall,
-                                    )
-                                }
-                                Text(
-                                    entry.url,
-                                    color = DesktopSecondary.copy(alpha = 0.7f),
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        Row(
-            Modifier.fillMaxWidth().padding(vertical = 18.dp),
-            horizontalArrangement = Arrangement.End,
-        ) {
-            Button(
-                onClick = onDismiss,
-                shape = RoundedCornerShape(50),
-                colors = ButtonDefaults.buttonColors(containerColor = DesktopAccent, contentColor = Color.Black),
-            ) { Text(DesktopStrings["done", "Done"]) }
-        }
-    }
-}
-
-@Composable
-private fun DesktopSourceSettingsRow(
-    position: Int,
-    config: DesktopSourceConfig,
-    status: String?,
-    skippedByQuality: Boolean = false,
-    onEdit: (() -> Unit)?,
-    onToggle: ((Boolean) -> Unit)?,
-    onMoveUp: (() -> Unit)? = null,
-    onMoveDown: (() -> Unit)? = null,
-) {
-    val enabledAlpha = if (config.enabled) 1f else 0.45f
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .desktopRowClickable(enabled = onEdit != null) { onEdit?.invoke() }
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            "$position",
-            color = DesktopSecondary,
-            style = MaterialTheme.typography.bodySmall,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.width(18.dp).alpha(enabledAlpha),
-        )
-        val sourceIcon = when (config.kind) {
-            DesktopSourceKind.ADDON, DesktopSourceKind.CUSTOM_MODULE, DesktopSourceKind.MODULE -> Icons.Rounded.Extension
-            DesktopSourceKind.TIDAL, DesktopSourceKind.QOBUZ, DesktopSourceKind.JIOSAAVN -> Icons.Rounded.GraphicEq
-            DesktopSourceKind.YOUTUBE -> RaagaIcons.YouTube
-        }
-        val sourceColor = when (config.kind) {
-            DesktopSourceKind.ADDON, DesktopSourceKind.CUSTOM_MODULE, DesktopSourceKind.MODULE -> Color(0xFF636366)
-            DesktopSourceKind.TIDAL -> Color(0xFF00C2B8)
-            DesktopSourceKind.QOBUZ -> Color(0xFF2B6EF3)
-            DesktopSourceKind.JIOSAAVN -> Color(0xFF00B894)
-            DesktopSourceKind.YOUTUBE -> Color(0xFFFF0033)
-        }
-        DesktopGlyph(
-            icon = sourceIcon,
-            color = sourceColor,
-            modifier = Modifier.alpha(enabledAlpha),
-        )
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f).alpha(enabledAlpha)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    config.displayName,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Normal,
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Text(
-                when {
-                    config.kind == DesktopSourceKind.JIOSAAVN && status == null -> "High Quality · 320kbps"
-                    skippedByQuality -> "Skipped at this audio quality"
-                    status != null -> status
-                    !config.isComplete -> "Setup required"
-                    config.kind.needsServer -> "Checking…"
-                    else -> config.kind.detail
-                } + if (!config.allowDownloads) {
-                    " · " + DesktopStrings["source_downloads_off", "Streaming only"]
-                } else {
-                    ""
-                },
-                color = if (skippedByQuality) DesktopAccent else DesktopSecondary,
-                style = MaterialTheme.typography.bodySmall,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        Spacer(Modifier.width(8.dp))
-        if (onMoveUp != null) {
-            IconButton(onClick = onMoveUp, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Rounded.KeyboardArrowUp, "Move source earlier")
-            }
-        }
-        if (onMoveDown != null) {
-            IconButton(onClick = onMoveDown, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Rounded.KeyboardArrowDown, "Move source later")
-            }
-        }
-        if (onToggle == null) {
-            Text(DesktopStrings["always_on", "Always on"], color = DesktopSecondary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(end = 4.dp))
-        } else {
-            Switch(checked = config.enabled, onCheckedChange = onToggle, colors = desktopSwitchColors())
-        }
-    }
-}
-
-@Composable
-private fun DesktopSourceEditorDialog(
-    config: DesktopSourceConfig,
-    configuredSources: List<DesktopSourceConfig>,
-    isNew: Boolean,
-    status: String?,
-    onDismiss: () -> Unit,
-    onSave: (DesktopSourceConfig) -> Unit,
-    onRemove: () -> Unit,
-    onTest: (DesktopSourceConfig) -> Unit,
-) {
-    var label by remember(config.id) { mutableStateOf(config.label) }
-    var baseUrl by remember(config.id) { mutableStateOf(config.baseUrl) }
-    var checking by remember(config.id) { mutableStateOf(false) }
-    var message by remember(config.id) { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
-    val candidate = config.copy(label = label.trim(), baseUrl = baseUrl.trim())
-
-    /** Works out what is actually on the end of the URL before storing it. */
-    fun identify(thenSave: Boolean) {
-        if (candidate.baseUrl.isBlank() || checking) return
-        checking = true
-        message = null
-        scope.launch {
-            val outcome = DesktopSourceFormats.identify(candidate.baseUrl)
-            checking = false
-            outcome.fold(
-                onSuccess = { detected ->
-                    when (detected) {
-                        is DesktopDetectedFormat.Addon -> {
-                            val named = candidate.copy(
-                                kind = DesktopSourceKind.ADDON,
-                                baseUrl = detected.baseUrl,
-                                label = candidate.label.ifBlank { detected.manifest.displayName },
-                                allowDownloads = detected.manifest.downloadsAllowed,
-                            )
-                            val duplicate = configuredSources.duplicateOf(named.baseUrl, exceptId = named.id)
-                            if (duplicate != null) {
-                                message = "Already added as ${duplicate.displayName}"
-                            } else {
-                                message = "Addon · ${detected.manifest.displayName}"
-                                if (thenSave) onSave(named)
-                            }
-                        }
-                        is DesktopDetectedFormat.ModuleIndex -> {
-                            val asIndex = candidate.copy(
-                                kind = DesktopSourceKind.CUSTOM_MODULE,
-                                baseUrl = detected.url.ifBlank { candidate.baseUrl },
-                            )
-                            message = "Module index · ${detected.moduleCount} modules"
-                            if (thenSave) onSave(asIndex)
-                        }
-                        is DesktopDetectedFormat.Unsupported -> message = detected.reason
-                    }
-                },
-                onFailure = { message = it.message ?: "Nothing answered at that address" },
-            )
-        }
-    }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (isNew) "Add a source" else config.displayName) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = baseUrl,
-                    onValueChange = {
-                        baseUrl = it
-                        message = null
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text(DesktopStrings["d_addon_url", "Addon URL"]) },
-                    placeholder = { Text("https://example.com/addon") },
-                    singleLine = true,
-                )
-                Text(
-                    DesktopStrings[
-                        "d_an_addon_server",
-                        "An addon server — Raaga asks it over plain HTTP and runs no code from it. " +
-                            "A compatible module index also works and is stored as one.",
-                    ],
-                    color = DesktopSecondary,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                OutlinedTextField(
-                    value = label,
-                    onValueChange = { label = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text(DesktopStrings["d_name_optional", "Name (optional)"]) },
-                    placeholder = { Text(DesktopStrings["d_my_music_source", "My music source"]) },
-                    singleLine = true,
-                )
-                (message ?: status)?.let {
-                    Text(it, color = DesktopSecondary, style = MaterialTheme.typography.bodySmall)
-                }
-            }
-        },
-        dismissButton = {
-            Row {
-                if (!isNew) TextButton(onClick = onRemove) { Text(DesktopStrings["remove", "Remove"]) }
-                TextButton(onClick = onDismiss) { Text(DesktopStrings["cancel", "Cancel"]) }
-            }
-        },
-        confirmButton = {
-            Row {
-                TextButton(
-                    onClick = {
-                        onTest(candidate)
-                        identify(thenSave = false)
-                    },
-                    enabled = candidate.baseUrl.isNotBlank() && !checking,
-                ) {
-                    Text(if (checking) "Checking…" else "Test")
-                }
-                TextButton(
-                    onClick = { identify(thenSave = true) },
-                    enabled = candidate.baseUrl.isNotBlank() && !checking,
-                ) {
-                    Text(DesktopStrings["save", "Save"])
-                }
-            }
-        },
-    )
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun DesktopCollectionPage(
-    collection: DesktopCollection,
-    loadingMore: Boolean,
-    onLoadMore: () -> Unit,
-    /** The edits only a playlist's owner is offered. */
-    onRename: (() -> Unit)?,
-    onDelete: (() -> Unit)?,
-    /** Copies the release's own link; null for anything with no link to share. */
-    onShare: (() -> Unit)?,
-    onRemoveFromPlaylist: ((Song) -> Unit)?,
-    onAddSongs: (() -> Unit)? = null,
-    pinId: String? = null,
-    likedIds: Set<String>,
-    onPlaySongs: (List<Song>, Int) -> Unit,
-    onShuffle: (List<Song>) -> Unit,
-    onDownloadAll: (List<Song>) -> Unit,
-    animatedCanvas: Boolean,
-    onToggleLike: (Song) -> Unit,
-    onDownload: (Song) -> Unit,
-    onAddToPlaylist: (Song) -> Unit,
-    downloadedIds: Set<String>,
-    downloadInProgress: Set<String>,
-    contentPadding: PaddingValues,
-) {
-    val songs = collection.songs
-    val songSorts by DesktopAppUiHost.detailSongSorts.collectAsState()
-    val songSort = songSorts[collection.browseId] ?: SongSort.DEFAULT
-    val order = remember(collection.songs, songSort) { collection.songs.detailOrder(songSort) }
-    val sortedSongs = remember(collection.songs, order) { order.map { collection.songs[it] } }
-    // The in-playlist search query matching the web app UX.
-    var listQuery by remember(collection.browseId) { mutableStateOf("") }
-    // Published for the Spotify matcher, which resolves visible/nearby rows first (see DetailFilter).
-    val listState = remember(collection.browseId) { LazyListState() }
-    LaunchedEffect(collection.browseId, listQuery) { DetailFilter.set(collection.browseId, listQuery) }
-    LaunchedEffect(collection.browseId, listState) {
-        snapshotFlow { (listState.firstVisibleItemIndex - 2).coerceAtLeast(0) }
-            .collect { DetailFilter.setScrollPosition(collection.browseId, it) }
-    }
-    DisposableEffect(collection.browseId) { onDispose { DetailFilter.clear(collection.browseId) } }
-    val shownSongs = remember(sortedSongs, listQuery) {
-        val needle = listQuery.trim()
-        sortedSongs.withIndex().filter { (_, song) ->
-            needle.isBlank() || song.title.contains(needle, ignoreCase = true) ||
-                song.artist.contains(needle, ignoreCase = true) ||
-                song.albumName.orEmpty().contains(needle, ignoreCase = true)
-        }
-    }
-    var moreOpen by remember(collection.browseId) { mutableStateOf(false) }
-    val pinnedPlaylists by DesktopAppUiHost.pinnedPlaylists.collectAsState()
-    val isPinned = pinId != null && pinId in pinnedPlaylists
-    val subtitleParts = collection.subtitle
-        .split(" • ", " · ", " | ")
-        .map(String::trim)
-        .filter(String::isNotBlank)
-    val credit = subtitleParts.firstOrNull {
-        it.lowercase() !in setOf("album", "single", "ep", "playlist", "artist") &&
-            !it.matches(Regex("\\d{4}")) &&
-            !it.matches(Regex("\\d{1,2}:\\d{2}(?::\\d{2})?")) &&
-            !it.matches(Regex("[0-9,.]+\\s*(?:songs?|tracks?)", RegexOption.IGNORE_CASE))
-    }.orEmpty()
-    val typeLabel = when (collection.type) {
-        BrowseType.ALBUM -> "Album"
-        BrowseType.PLAYLIST -> "Playlist"
-        BrowseType.ARTIST -> "Artist"
-        BrowseType.OTHER -> "Collection"
-    }
-    val metadata = buildList {
-        add(typeLabel.uppercase())
-        subtitleParts.firstOrNull { it.matches(Regex("\\d{4}")) }?.let(::add)
-        if (songs.isNotEmpty()) add("${songs.size} songs")
-        val seconds = songs.sumOf { it.durationText.durationMillis() / 1_000L }
-        if (seconds > 0) add(formatCollectionDuration(seconds))
-    }.joinToString(" • ").uppercase()
-    DesktopPageScaffold(contentPadding) {
-        LazyColumn(
-            state = listState,
-            contentPadding = pagePadding(
-                start = DesktopPageGutter,
-                top = DesktopPageGutter,
-                end = DesktopPageGutter,
-                bottom = 32.dp,
-            ),
-            verticalArrangement = Arrangement.spacedBy(0.dp),
-        ) {
-            item {
-                Row(
-                    Modifier.fillMaxWidth().padding(bottom = 36.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    // The services hang motion artwork off the release, so a page for one asks for
-                    // it directly rather than picking a track and hoping it sits on the right
-                    // edition.
-                    val albumCanvas by produceState<DesktopCanvasArtwork?>(null, collection.title, animatedCanvas) {
-                        value = if (!animatedCanvas) {
-                            null
-                        } else {
-                            withContext(Dispatchers.IO) {
-                                DesktopCanvasClient.lookupAlbum(
-                                    collection.title,
-                                    songs.firstOrNull()?.artist.orEmpty(),
-                                )
-                            }
-                        }
-                    }
-                    Box(Modifier.size(286.dp)) {
-                        val coverUrl = collection.thumbnailUrl ?: songs.firstOrNull()?.thumbnailUrl
-                        val haloBlur = rememberFullArtworkBlurImage(coverUrl, artPx = CARD_ART_PX)
-                        if (haloBlur != null) {
-                            Image(
-                                painter = BitmapPainter(haloBlur, filterQuality = FilterQuality.Low),
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .size(260.dp)
-                                    .align(Alignment.Center)
-                                    .graphicsLayer {
-                                        alpha = 0.35f
-                                        scaleX = 0.92f
-                                        scaleY = 0.92f
-                                    }
-                                    .clip(RoundedCornerShape(14.dp)),
-                            )
-                        }
-                        Box(Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp))) {
-                            DesktopArtwork(coverUrl, Modifier.fillMaxSize(), px = CARD_ART_PX)
-                            albumCanvas?.let {
-                                DesktopCanvasView(it.url, Modifier.fillMaxSize(), fallbackUrl = it.fallbackUrl)
-                            }
-                        }
-                    }
-                    Spacer(Modifier.width(30.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            typeLabel.uppercase(),
-                            color = DesktopSecondary,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 1.2.sp,
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            collection.title,
-                            style = MaterialTheme.typography.displaySmall,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (credit.isNotBlank()) {
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                credit,
-                                color = DesktopAccent,
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        if (metadata.isNotBlank()) {
-                            Spacer(Modifier.height(8.dp))
-                            Text(metadata, color = DesktopSecondary, style = MaterialTheme.typography.bodySmall)
-                        }
-                        Spacer(Modifier.height(24.dp))
-                        // The phone's release controls, in its order: Shuffle, Play, search this
-                        // list, and everything else behind the overflow — downloading a release is
-                        // done once, finding a track on it is done while reading the page.
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            DesktopCircleButton(
-                                RaagaIcons.Shuffle,
-                                DesktopStrings["shuffle", "Shuffle"],
-                                onClick = {
-                                    val toPlay = (if (listQuery.isNotBlank()) shownSongs.map { it.value } else sortedSongs)
-                                        .filterNot { it.isUnresolvedSpotify }
-                                    onShuffle(toPlay)
-                                },
-                            )
-                            DesktopPlayPill(
-                                label = DesktopStrings["play", "Play"],
-                                onClick = {
-                                    val toPlay = (if (listQuery.isNotBlank()) shownSongs.map { it.value } else sortedSongs)
-                                        .filterNot { it.isUnresolvedSpotify }
-                                    if (toPlay.isNotEmpty()) onPlaySongs(toPlay, 0)
-                                },
-                                iconOnly = true,
-                            )
-                            if (songs.isEmpty() && onAddSongs != null) {
-                                DesktopCircleButton(Icons.Rounded.Add, DesktopStrings["add_songs", "Add songs"], onClick = onAddSongs)
-                            }
-                            if (collection.type != BrowseType.ARTIST) DesktopSongSortButton(collection.browseId, songSort)
-                            Box {
-                                DesktopCircleButton(Icons.Rounded.MoreHoriz, DesktopStrings["more", "More"], onClick = { moreOpen = true })
-                                DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
-                                    onAddSongs?.let { addSongs ->
-                                        DropdownMenuItem(
-                                            text = { Text(DesktopStrings["add_songs", "Add songs"]) },
-                                            leadingIcon = { Icon(Icons.Rounded.Add, null) },
-                                            onClick = {
-                                                moreOpen = false
-                                                addSongs()
-                                            },
-                                        )
-                                    }
-                                    pinId?.let { id ->
-                                        DropdownMenuItem(
-                                            text = {
-                                                Text(
-                                                    if (isPinned) DesktopStrings["unpin", "Unpin"] else DesktopStrings["pin", "Pin"],
-                                                )
-                                            },
-                                            leadingIcon = { Icon(Icons.Rounded.PushPin, null) },
-                                            onClick = {
-                                                moreOpen = false
-                                                if (!DesktopAppUiHost.togglePinnedPlaylist(id)) {
-                                                    DesktopPlayerHost.showMessage(
-                                                        DesktopStrings.format(
-                                                            "pinned_limit",
-                                                            DesktopAppUiHost.MAX_PINNED_PLAYLISTS,
-                                                            fallback = "Unpin a playlist first (${DesktopAppUiHost.MAX_PINNED_PLAYLISTS} max)",
-                                                        ),
-                                                    )
-                                                }
-                                            },
-                                        )
-                                    }
-                                    DropdownMenuItem(
-                                        text = { Text(DesktopStrings["download_all", "Download all"]) },
-                                        leadingIcon = { Icon(RaagaIcons.Download, null) },
-                                        onClick = {
-                                            moreOpen = false
-                                            onDownloadAll(sortedSongs)
-                                        },
-                                    )
-                                    onShare?.let { share ->
-                                        DropdownMenuItem(
-                                            text = { Text(DesktopStrings["share", "Share"]) },
-                                            leadingIcon = { Icon(Icons.Rounded.Share, null) },
-                                            onClick = {
-                                                moreOpen = false
-                                                share()
-                                            },
-                                        )
-                                    }
-                                    onRename?.let { rename ->
-                                        DropdownMenuItem(
-                                            text = { Text(DesktopStrings["rename", "Rename"]) },
-                                            leadingIcon = { Icon(Icons.Rounded.Edit, null) },
-                                            onClick = {
-                                                moreOpen = false
-                                                rename()
-                                            },
-                                        )
-                                    }
-                                    onDelete?.let { delete ->
-                                        DropdownMenuItem(
-                                            text = { Text(DesktopStrings["delete", "Delete"]) },
-                                            leadingIcon = { Icon(Icons.Rounded.Delete, null) },
-                                            onClick = {
-                                                moreOpen = false
-                                                delete()
-                                            },
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            if (songs.isNotEmpty()) {
-                item(key = "collection-search-bar") {
-                    DesktopPlaylistSearchBar(
-                        query = listQuery,
-                        onQueryChange = { listQuery = it },
-                        totalCount = songs.size,
-                        filteredCount = shownSongs.size,
-                        modifier = Modifier.padding(bottom = 16.dp),
-                        placeholder = "Search in playlist…",
-                    )
-                }
-            }
-            if (listQuery.isNotBlank() && shownSongs.isEmpty()) {
-                item(key = "collection-empty-search") {
-                    DesktopPlaylistEmptySearch(query = listQuery)
-                }
-            } else {
-                itemsIndexed(shownSongs, key = { _, (index, song) -> "${song.videoId}-$index" }) { position, (index, song) ->
-                    DesktopCollectionSongRow(
-                        // Striped by place on screen, not track number, so a filtered list still
-                        // alternates.
-                        striped = position % 2 == 1,
-                        song = song,
-                        collectionType = collection.type,
-                        liked = song.videoId in likedIds,
-                        onClick = { _ ->
-                            val toPlay = (if (listQuery.isNotBlank()) shownSongs.map { it.value } else sortedSongs)
-                                .filterNot { it.isUnresolvedSpotify }
-                            val indexInPlayable = toPlay.indexOf(song).coerceAtLeast(0)
-                            if (toPlay.isNotEmpty()) onPlaySongs(toPlay, indexInPlayable)
-                        },
-                        onToggleLike = onToggleLike,
-                        onDownload = onDownload,
-                        onAddToPlaylist = onAddToPlaylist,
-                        downloaded = song.videoId in downloadedIds,
-                        downloadInProgress = song.videoId in downloadInProgress,
-                        number = index + 1,
-                        onRemove = onRemoveFromPlaylist?.takeIf { song.setVideoId != null },
-                    )
-                }
-            }
-            if (collection.continuation != null && listQuery.isBlank()) {
-                // Reaching this row is what asks for the next page, the way the home feed pages.
-                item(key = "collection-more") {
-                    LaunchedEffect(songs.size) { onLoadMore() }
-                    Box(
-                        Modifier.fillMaxWidth().height(72.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (loadingMore) {
-                            CircularProgressIndicator(
-                                color = DesktopAccent,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(22.dp),
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/**
- * The width of a collection row's action cluster, fixed so the duration column lines up down the
- * table whichever rows can be removed.
- */
-private fun collectionActionsWidth(hasRemove: Boolean): Dp =
-    if (hasRemove) 136.dp else 102.dp
-
-@Composable
-private fun DesktopCollectionSongRow(
-    song: Song,
-    collectionType: BrowseType,
-    liked: Boolean,
-    onClick: (Song) -> Unit,
-    onToggleLike: ((Song) -> Unit)?,
-    onDownload: ((Song) -> Unit)?,
-    onAddToPlaylist: ((Song) -> Unit)?,
-    downloaded: Boolean,
-    downloadInProgress: Boolean,
-    number: Int,
-    /** Every other row is shaded, so a wide row can be followed across to its buttons. */
-    striped: Boolean,
-    /** Takes this row out of the playlist being read. */
-    onRemove: ((Song) -> Unit)? = null,
-) {
-    val unresolved = song.isUnresolvedSpotify
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .alpha(if (song.isMatchMissing) 0.45f else 1f)
-            .clip(RoundedCornerShape(6.dp))
-            .background(if (striped) Color.White.copy(alpha = 0.04f) else Color.Transparent)
-            .clickable(enabled = !unresolved) { onClick(song) }
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        val nowPlaying = song.isNowPlaying()
-        Box(Modifier.width(28.dp), contentAlignment = Alignment.Center) {
-            if (song.isMatchPending) {
-                CircularProgressIndicator(color = DesktopSecondary, strokeWidth = 1.5.dp, modifier = Modifier.size(12.dp))
-            } else {
-                Text(
-                    number.toString(),
-                    color = DesktopSecondary,
-                    textAlign = TextAlign.Center,
-                    style = MaterialTheme.typography.labelSmall,
-                )
-            }
-        }
-        Spacer(Modifier.width(12.dp))
-        // No sleeve on an album's rows.
-        if (collectionType != BrowseType.ALBUM) {
-            DesktopArtwork(song.thumbnailUrl, Modifier.size(44.dp).clip(RoundedCornerShape(6.dp)), px = ROW_ART_PX)
-            Spacer(Modifier.width(12.dp))
-        }
-        Text(
-            song.title,
-            Modifier.weight(0.42f),
-            color = if (nowPlaying) Color.White else Color.White.copy(alpha = 0.75f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            fontWeight = FontWeight.Medium,
-        )
-        Text(
-            song.artist,
-            Modifier.weight(0.20f).padding(horizontal = 8.dp),
-            color = DesktopSecondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        // Every row of an album is on that album; the column would only repeat the page's title.
-        if (collectionType != BrowseType.ALBUM) {
-            Text(
-                song.albumName ?: "—",
-                Modifier.weight(0.25f).padding(horizontal = 8.dp),
-                color = DesktopSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        Text(
-            song.durationText ?: "—",
-            Modifier.width(58.dp),
-            color = DesktopSecondary,
-            textAlign = TextAlign.End,
-            style = MaterialTheme.typography.bodySmall,
-        )
-        Row(
-            Modifier.width(collectionActionsWidth(onRemove != null)),
-            horizontalArrangement = Arrangement.End,
-        ) {
-            if (unresolved) return@Row
-            onRemove?.let { remove ->
-                IconButton(onClick = { remove(song) }, modifier = Modifier.size(34.dp)) {
-                    Icon(
-                        Icons.Rounded.RemoveCircleOutline,
-                        DesktopStrings["d_remove_from_playlist", "Remove from playlist"],
-                        tint = DesktopSecondary,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
-            onToggleLike?.let { onLike ->
-                IconButton(onClick = { onLike(song) }, modifier = Modifier.size(34.dp)) {
-                    Icon(
-                        if (liked) RaagaIcons.HeartFilled else RaagaIcons.Heart,
-                        "Favorite",
-                        tint = if (liked) DesktopAccent else DesktopSecondary,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
-            onDownload?.let { onSave ->
-                IconButton(onClick = { if (!downloaded) onSave(song) }, modifier = Modifier.size(34.dp)) {
-                    if (downloadInProgress) {
-                        CircularProgressIndicator(Modifier.size(16.dp), color = DesktopAccent, strokeWidth = 2.dp)
-                    } else {
-                        Icon(
-                            if (downloaded) RaagaIcons.Download else RaagaIcons.Download,
-                            if (downloaded) "Downloaded" else "Download",
-                            tint = if (downloaded) DesktopAccent else DesktopSecondary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
-            }
-            onAddToPlaylist?.let { onAdd ->
-                IconButton(onClick = { onAdd(song) }, modifier = Modifier.size(34.dp)) {
-                    Icon(RaagaIcons.Plus, DesktopStrings["add_to_playlist", "Add to playlist"], tint = DesktopSecondary, modifier = Modifier.size(18.dp))
-                }
-            }
-        }
-    }
-}
-
-
-/** The track playing, for rows that want to say so. */
-private val LocalNowPlaying = compositionLocalOf<Song?> { null }
-
-/** Whether this row is the track being played, for the now-playing highlight. */
-@Composable
-private fun Song.isNowPlaying(): Boolean = isSameTrackAs(LocalNowPlaying.current)
-
-/** The frosted pane the floating bars are made of. */
-@Composable
-internal fun Modifier.desktopBarGlass(shape: Shape): Modifier =
-    desktopFrosted(DesktopBarGlass, tintAlpha = 0.55f).border(0.5.dp, DesktopBarEdge, shape)
-
-/** The edge of a chrome pane that meets the page, and so has to dissolve into it. */
-internal enum class DesktopChromeEdge { NONE, BOTTOM, END }
-
-/**
- * The same pane for the window's own chrome — square-edged, and a shade denser, because the sidebar
- * and top bar carry far more text than a floating bar does.
- *
- * [edge] names the side the page is on. The pane's tint is dissolved across the last [fade] of it so
- * the two meet in a gradient rather than on a line.
- */
-@Composable
-internal fun Modifier.desktopChromeGlass(
-    edge: DesktopChromeEdge = DesktopChromeEdge.NONE,
-    fade: Float = 0.2f,
-): Modifier = desktopFrosted(
-    opaque = DesktopSurface.copy(alpha = 0.88f),
-    tintAlpha = 0.46f,
-    edge = edge,
-    fade = fade,
-)
-
-/**
- * The window's own chrome — title bar, top bar, sidebar. Over Windows 11's Mica or Acrylic
- * ([DesktopWindowBackdrop]) it is a light dark tint and nothing else, so DWM's material shows
- * through; the in-app blur would paint the page's backdrop over it. Otherwise the in-app glass.
- *
- * No dissolve over the material: it would fade the tint out into bare material right where the
- * opaque page begins, a lighter stripe along the seam rather than a softer one.
- */
-@Composable
-internal fun Modifier.desktopWindowGlass(
-    edge: DesktopChromeEdge = DesktopChromeEdge.NONE,
-    fade: Float = 0.2f,
-): Modifier {
-    val backdrop by DesktopWindowBackdrop.active.collectAsState()
-    return if (backdrop == DesktopBackdrop.OFF) {
-        desktopChromeGlass(edge, fade)
-    } else {
-        val base = background(Color.Black.copy(alpha = WINDOW_GLASS_TINT))
-        if (DesktopPlatform.isMac && edge == DesktopChromeEdge.BOTTOM) {
-            base.drawBehind {
-                // Subtle liquid glass specular highlight along the top edge
-                drawLine(
-                    color = Color.White.copy(alpha = 0.08f),
-                    start = Offset(0f, 0f),
-                    end = Offset(size.width, 0f),
-                    strokeWidth = 1f,
-                )
-            }
-        } else {
-            base
-        }
-    }
-}
-
-/** Enough to keep white text readable over a bright wallpaper, little enough to let it through. */
-private const val WINDOW_GLASS_TINT = 0.28f
-
-/**
- * The separators in the window's chrome. Acrylic lets the wallpaper through bright, and the solid
- * dark divider cut across it as a black line; a faint white one reads as an edge in the glass
- * instead. Mica is dark enough for the usual one.
- */
-@Composable
-internal fun desktopChromeDivider(): Color {
-    val backdrop by DesktopWindowBackdrop.active.collectAsState()
-    return when {
-        backdrop == DesktopBackdrop.ACRYLIC -> Color.White.copy(alpha = 0.14f)
-        DesktopPlatform.isMac && backdrop != DesktopBackdrop.OFF -> Color.White.copy(alpha = 0.10f)
-        else -> DesktopDivider
-    }
-}
-
-@Composable
-private fun Modifier.desktopFrosted(
-    opaque: Color,
-    tintAlpha: Float,
-    edge: DesktopChromeEdge = DesktopChromeEdge.NONE,
-    fade: Float = 0f,
-): Modifier {
-    val haze = LocalDesktopHaze.current
-    val reduceDynamicBlur by DesktopAppearanceSettings.reduceDynamicBlur.collectAsState()
-    if (haze == null || reduceDynamicBlur) {
-        return this.background(edge.dissolve(opaque, fade) ?: SolidColor(opaque))
-    }
-    val dissolve = edge.dissolve(Color.Black, fade)
-    return this.optimizedHazeEffect(state = haze) {
-        // Spelled out rather than taken from a preset.
-        blurEnabled = true
-        backgroundColor = DesktopSurface
-        blurRadius = 30.dp
-        // Dark enough that white text on the pane always wins, translucent enough that the
-        // colour of what is behind it still comes through.
-        tints = listOf(HazeTint(DesktopSurface.copy(alpha = tintAlpha)))
-        noiseFactor = 0.04f
-        // Assigned either way: the scope belongs to the node and outlives the draw, so a pane that
-        // stops dissolving — the leading stretch of the top bar, when the window grows back out of
-        // compact — would otherwise keep the mask it was given in the other layout.
-        mask = dissolve
-    }
-}
-
-/** The gradient that takes [colour] to nothing across the pane's last [fade]. */
-private fun DesktopChromeEdge.dissolve(colour: Color, fade: Float): Brush? {
-    if (this == DesktopChromeEdge.NONE || fade <= 0f) return null
-    val stops = arrayOf(
-        0f to colour,
-        (1f - fade).coerceIn(0f, 1f) to colour,
-        1f to Color.Transparent,
-    )
-    return if (this == DesktopChromeEdge.BOTTOM) {
-        Brush.verticalGradient(*stops)
-    } else {
-        Brush.horizontalGradient(*stops)
-    }
-}
-
-private fun AutomixPerformanceMode.label(): String = when (this) {
-    AutomixPerformanceMode.EFFICIENT -> "Efficient"
-    AutomixPerformanceMode.BALANCED -> "Balanced"
-    AutomixPerformanceMode.PERFORMANCE -> "Performance"
-}
-
-/** Android's description of each rung. */
-private fun AutomixPerformanceMode.detail(): String = when (this) {
-    AutomixPerformanceMode.EFFICIENT ->
-        "1 thread · lowest heat and battery use · analysis may take longer"
-    AutomixPerformanceMode.BALANCED ->
-        "2 threads · recommended balance of speed, heat and battery"
-    AutomixPerformanceMode.PERFORMANCE ->
-        "4 threads · fastest analysis · higher heat and battery use"
-}
-
-/** Android's wording for the Automix line, so both players read alike. */
-private fun TrackAnalysisState.label(): String = when (this) {
-    TrackAnalysisState.ANALYSED -> "analysed"
-    TrackAnalysisState.REFINING -> "analysed, refining…"
-    TrackAnalysisState.ANALYSING -> "analysing…"
-    TrackAnalysisState.WAITING -> "waiting"
-    TrackAnalysisState.FAILED -> "failed"
-}
-
-@Composable
-private fun DesktopShelf(
-    shelf: HomeShelf,
-    onItemClick: (ShelfItem, String?) -> Unit,
-    gutter: Dp = DesktopPageGutter,
-) {
-    Column {
-        SectionTitle(shelf.title, shelf.subtitle, gutter)
-        DesktopScrollableRow(gutter = gutter) {
-            items(shelf.items, key = { it.videoId ?: it.browseId ?: it.title }) { item ->
-                DesktopShelfCard(item) { onItemClick(it, shelf.title) }
-            }
-        }
-    }
-}
-
-/**
- * A sideways row with the affordances a desktop needs to move it.
- *
- * A carousel longer than the window has no way to be scrolled with a mouse — the wheel belongs to
- * the page underneath — so this adds the three that work: dragging it, the pointer's horizontal
- * ticks while it is hovered, and a paging arrow at whichever end still has more.
- *
- * Shared rather than repeated: every shelf-shaped row in the app wants the same three.
- */
-@Composable
-internal fun DesktopScrollableRow(
-    gutter: Dp = DesktopPageGutter,
-    spacing: Dp = 14.dp,
-    content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit,
-) {
-    val rowState = rememberLazyListState()
-    DesktopShelfRowChrome.Wrap(rowState) {
-        LazyRow(
-            state = rowState,
-            contentPadding = PaddingValues(horizontal = gutter),
-            horizontalArrangement = Arrangement.spacedBy(spacing),
-            content = content,
-        )
-    }
-}
-
-/**
- * What every sideways shelf is wrapped in on the desktop — the shared pages' rows too, through
- * [LocalShelfRowChrome]. A mouse cannot swipe a row, so it gets the arrows it pages with, a drag
- * to pull it by, and the horizontal wheel while the pointer is over it.
- */
-internal object DesktopShelfRowChrome : ShelfRowChrome {
-    @Composable
-    override fun Wrap(state: LazyListState, row: @Composable () -> Unit) {
-        val scope = rememberCoroutineScope()
-        val interaction = remember { MutableInteractionSource() }
-        val hovered by interaction.collectIsHoveredAsState()
-
-        /** One screenful, less a sliver so the card at the edge stays in view. */
-        fun page(forward: Boolean) {
-            val viewport = state.layoutInfo.let { it.viewportEndOffset - it.viewportStartOffset }
-            val distance = (viewport - SHELF_PAGE_OVERLAP_PX).coerceAtLeast(SHELF_PAGE_OVERLAP_PX)
-            scope.launch { state.animateScrollBy(if (forward) distance.toFloat() else -distance.toFloat()) }
-        }
-
-        // Whichever row the pointer is in takes the horizontal ticks; the page underneath keeps the
-        // wheel, as it does everywhere else.
-        LaunchedEffect(hovered) {
-            if (!hovered) return@LaunchedEffect
-            DesktopHorizontalScroll.ticks.collect { tick -> state.scrollBy(tick * SHELF_WHEEL_STEP) }
-        }
-
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .hoverable(interaction)
-                // A row can be taken hold of and pulled, which is the first thing anyone tries.
-                .draggable(
-                    state = rememberDraggableState { delta -> scope.launch { state.scrollBy(-delta) } },
-                    orientation = Orientation.Horizontal,
-                ),
-        ) {
-            row()
-            DesktopShelfArrow(
-                alignment = Alignment.CenterStart,
-                icon = Icons.Rounded.ChevronLeft,
-                description = DesktopStrings["d_scroll_left", "Scroll left"],
-                visible = hovered && state.canScrollBackward,
-                onClick = { page(forward = false) },
-            )
-            DesktopShelfArrow(
-                alignment = Alignment.CenterEnd,
-                icon = RaagaIcons.ChevronRight,
-                description = DesktopStrings["d_scroll_right", "Scroll right"],
-                visible = hovered && state.canScrollForward,
-                onClick = { page(forward = true) },
-            )
-        }
-    }
-}
-
-/** How much of the outgoing card stays visible after a paged scroll. */
-internal const val SHELF_PAGE_OVERLAP_PX = 120
-
-/** How far one notch of a horizontal scroll moves a shelf. */
-internal const val SHELF_WHEEL_STEP = 90f
-
-@Composable
-internal fun BoxScope.DesktopShelfArrow(
-    alignment: Alignment,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    description: String,
-    visible: Boolean,
-    onClick: () -> Unit,
-) {
-    AnimatedVisibility(
-        visible = visible,
-        enter = fadeIn(),
-        exit = fadeOut(),
-        modifier = Modifier.align(alignment).padding(horizontal = 6.dp),
-    ) {
-        Box(
-            Modifier
-                .size(34.dp)
-                .clip(CircleShape)
-                .background(Color.Black.copy(alpha = 0.55f))
-                .clickable(onClick = onClick),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(icon, description, tint = Color.White, modifier = Modifier.size(22.dp))
-        }
-    }
-}
-
-@Composable
-private fun DesktopShelfCard(item: ShelfItem, onClick: (ShelfItem) -> Unit) {
-    val width = 158.dp
-    val shape = RoundedCornerShape(10.dp)
-    val interaction = remember { MutableInteractionSource() }
-    val hovered by interaction.collectIsHoveredAsState()
-    val focused by interaction.collectIsFocusedAsState()
-    val lift by animateFloatAsState(
-        targetValue = if (hovered) 1f else 0f,
-        animationSpec = tween(durationMillis = 200, easing = androidx.compose.animation.core.FastOutSlowInEasing),
-        label = "desktopShelfCardHover",
-    )
-    Column(
-        Modifier
-            .width(width)
-            .hoverable(interaction)
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                onClick = { onClick(item) },
-            ),
-    ) {
-        Box(
-            Modifier
-                .size(width)
-                .graphicsLayer {
-                    val grown = 1f + 0.03f * lift
-                    scaleX = grown
-                    scaleY = grown
-                }
-                .shadow(
-                    elevation = 10.dp * lift,
-                    shape = shape,
-                    clip = false,
-                )
-                .clip(shape)
-                .background(DesktopGlass)
-                .border(
-                    width = if (focused) 1.5.dp else 1.dp,
-                    color = if (focused) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.12f),
-                    shape = shape,
-                ),
-        ) {
-            DesktopArtwork(item.thumbnailUrl, Modifier.fillMaxSize(), px = CARD_ART_PX)
-        }
-        Spacer(Modifier.height(8.dp))
-        Text(item.title, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(item.subtitle, color = DesktopSecondary, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
-}
-
-@Composable
-private fun DesktopSongRow(
-    song: Song,
-    liked: Boolean,
-    onClick: (Song) -> Unit,
-    onToggleLike: ((Song) -> Unit)?,
-    onDownload: ((Song) -> Unit)? = null,
-    onAddToPlaylist: ((Song) -> Unit)? = null,
-    downloaded: Boolean = false,
-    downloadInProgress: Boolean = false,
-    number: Int? = null,
-    /** The row's own "…", when the page has a menu to give it. */
-    menu: (@Composable (Song) -> Unit)? = null,
-) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(DesktopGlass.copy(alpha = 0.38f))
-            .clickable { onClick(song) }
-            .padding(horizontal = 10.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (number != null) {
-            Text(
-                "$number",
-                Modifier.width(28.dp),
-                color = DesktopSecondary,
-                textAlign = TextAlign.Center,
-                style = MaterialTheme.typography.labelSmall,
-            )
-            Spacer(Modifier.width(12.dp))
-        }
-        DesktopArtwork(
-            song.thumbnailUrl,
-            Modifier.size(52.dp).clip(RoundedCornerShape(8.dp)),
-            px = ROW_ART_PX,
-        )
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                song.title,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                fontWeight = FontWeight.Medium,
-                color = if (song.isNowPlaying()) Color.White else Color.White.copy(alpha = 0.75f),
-            )
-            Text(listOfNotNull(song.artist.takeIf(String::isNotBlank), song.durationText).joinToString(" · "), color = DesktopSecondary, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        song.sourceQuality?.let { quality ->
-            val badge = quality.uppercase().takeIf { value ->
-                value in setOf("LOSSLESS", "FLAC", "HI-RES", "HIRES", "HIGH", "320")
-            }
-            if (badge != null) {
-                Text(
-                    badge,
-                    color = DesktopAccent,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 8.dp),
-                )
-            }
-        }
-        if (onToggleLike != null) {
-            IconButton(onClick = { onToggleLike(song) }) { Icon(if (liked) RaagaIcons.HeartFilled else RaagaIcons.Heart, "Favorite", tint = if (liked) DesktopAccent else DesktopSecondary) }
-        }
-        if (onDownload != null) {
-            if (downloadInProgress) {
-                IconButton(onClick = { onDownload(song) }) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(20.dp),
-                        color = DesktopAccent,
-                        strokeWidth = 2.dp,
-                    )
-                }
-            } else {
-                IconButton(onClick = { if (!downloaded) onDownload(song) }) {
-                    Icon(
-                        imageVector = if (downloaded) RaagaIcons.Download else RaagaIcons.Download,
-                        contentDescription = if (downloaded) "Downloaded" else "Download",
-                        tint = if (downloaded) DesktopAccent else DesktopSecondary,
-                    )
-                }
-            }
-        }
-        if (onAddToPlaylist != null) {
-            IconButton(onClick = { onAddToPlaylist(song) }) {
-                Icon(RaagaIcons.Plus, DesktopStrings["add_to_playlist", "Add to playlist"], tint = DesktopSecondary)
-            }
-        }
-        // The same menu every other surface opens, so a row on a list page offers what a row on
-        // the player does; the row itself plays.
-        menu?.invoke(song)
-    }
-}
-
-/** A page's box, inset from the shell's chrome. */
-@Composable
-private fun DesktopPageScaffold(contentPadding: PaddingValues, content: @Composable () -> Unit) {
-    val direction = LocalLayoutDirection.current
-    Box(
-        Modifier.fillMaxSize().padding(
-            start = contentPadding.calculateStartPadding(direction),
-            end = contentPadding.calculateEndPadding(direction),
-            top = contentPadding.calculateTopPadding(),
-        ),
-    ) {
-        CompositionLocalProvider(
-            LocalDesktopBottomInset provides contentPadding.calculateBottomPadding(),
-        ) {
-            content()
-        }
-    }
-}
-
-/** A scrollable's own padding, plus room to clear whatever floats over the page. */
-@Composable
-private fun pagePadding(
-    start: Dp = 0.dp,
-    top: Dp = 0.dp,
-    end: Dp = 0.dp,
-    bottom: Dp = 0.dp,
-): PaddingValues = PaddingValues(
-    start = start,
-    top = top,
-    end = end,
-    bottom = bottom + LocalDesktopBottomInset.current,
-)
-
-@Composable
-private fun SectionTitle(
-    title: String,
-    subtitle: String = "",
-    gutter: Dp = DesktopPageGutter,
-    /** An action belonging to this heading, drawn at the far end of it. */
-    trailing: (@Composable () -> Unit)? = null,
-) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = gutter), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-            if (subtitle.isNotBlank()) Text(subtitle, color = DesktopSecondary, style = MaterialTheme.typography.bodyMedium)
-        }
-        trailing?.invoke()
-    }
-}
-
-@Composable
-private fun DesktopLoadingPage(label: String) {
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            CircularProgressIndicator(color = DesktopAccent)
-            Spacer(Modifier.height(14.dp))
-            Text(label, color = DesktopSecondary)
-        }
-    }
-}
-
-@Composable
-private fun DesktopErrorPage(message: String, onRetry: () -> Unit) {
-    DesktopEmptyPage(Icons.Rounded.Tune, "Something went wrong", message, onRetry, "Try again")
-}
-
-@Composable
-private fun DesktopEmptyPage(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, message: String, onAction: (() -> Unit)? = null, actionLabel: String? = null) {
-    Column(Modifier.fillMaxWidth().padding(56.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Icon(icon, null, tint = DesktopAccent, modifier = Modifier.size(42.dp))
-        Spacer(Modifier.height(14.dp))
-        Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(6.dp))
-        Text(message, color = DesktopSecondary, textAlign = TextAlign.Center)
-        if (onAction != null && actionLabel != null) TextButton(onClick = onAction) { Text(actionLabel) }
-    }
-}
-
-/**
- * An integration's or category's colored glyph icon, matching Raaga Web's `settingsUi.integrationIcon`.
- * 28x28dp with 7dp rounded corners, filled with vibrant brand/category background color.
- */
-@Composable
-internal fun DesktopGlyph(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    color: Color,
-    tint: Color = Color.White,
-    modifier: Modifier = Modifier,
-) {
-    Box(
-        modifier = modifier
-            .size(28.dp)
-            .clip(RoundedCornerShape(7.dp))
-            .background(color),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = tint,
-            modifier = Modifier.size(16.dp),
-        )
-    }
-}
-
-/** Inset hairline divider between settings rows, matching Raaga Web's `hairline-[52px]` and `hairline-[16px]`. */
-@Composable
-private fun SettingsDivider(indent: Dp = 56.dp) {
-    HorizontalDivider(
-        modifier = Modifier.padding(start = indent),
-        thickness = 0.5.dp,
-        color = Color.White.copy(alpha = 0.08f),
-    )
-}
-
-/** A titled block of settings rows, styled as an inset card matching the web player settings. */
-@Composable
-private fun SettingsGroup(
-    title: String,
-    footer: String? = null,
-    content: @Composable () -> Unit,
-) {
-    val query = LocalSettingsQuery.current
-    val wholeGroup = query.isBlank() || title.contains(query, ignoreCase = true)
-    val matched = remember(query) { androidx.compose.runtime.mutableStateListOf<String>() }
-    val visible = wholeGroup || matched.isNotEmpty()
-    if (!visible) return
-    Column(Modifier.fillMaxWidth().padding(bottom = 22.dp)) {
-        Text(
-            text = title.uppercase(),
-            color = Color.White.copy(alpha = 0.55f),
-            fontSize = 11.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            letterSpacing = 0.8.sp,
-            modifier = Modifier.padding(start = 6.dp, bottom = 8.dp),
-        )
-        Surface(
-            shape = RoundedCornerShape(10.dp),
-            color = Color(0xFF1B1B1E),
-            modifier = Modifier
-                .fillMaxWidth()
-                .border(0.5.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(10.dp)),
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 2.dp),
-            ) {
-                CompositionLocalProvider(
-                    LocalSettingsQuery provides if (wholeGroup) "" else query,
-                    LocalSettingsMatches provides matched,
-                ) {
-                    content()
-                }
-            }
-        }
-        if (footer != null) {
-            Text(
-                text = footer,
-                color = DesktopSecondary,
-                fontSize = 12.sp,
-                modifier = Modifier.padding(start = 6.dp, end = 6.dp, top = 6.dp),
-            )
-        }
-    }
-}
-
-/** What the settings field is filtering on, or blank when it is empty. */
-private val LocalSettingsQuery = compositionLocalOf { "" }
-
-/** Where a row tells its group that it survived the filter, so an empty group can hide its name. */
-private val LocalSettingsMatches = compositionLocalOf<MutableList<String>?> { null }
-
-/**
- * Whether a row with this text belongs on screen, and registering it with its group when it does.
- * Rows call this first and return early when it is false.
- */
-@Composable
-private fun settingsRowVisible(title: String, subtitle: String = ""): Boolean {
-    val query = LocalSettingsQuery.current
-    if (query.isBlank()) return true
-    val hit = title.contains(query, ignoreCase = true) || subtitle.contains(query, ignoreCase = true)
-    val matches = LocalSettingsMatches.current
-    DisposableEffect(hit, title, matches) {
-        if (hit) matches?.add(title)
-        onDispose { if (hit) matches?.remove(title) }
-    }
-    return hit
-}
-
-/** A settings row that opens something rather than toggling it. */
-@Composable
-private fun SettingsNavigationRow(
-    glyphIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
-    glyphColor: Color = Color(0xFF007AFF),
-    glyphTint: Color = Color.White,
-    title: String,
-    subtitle: String = "",
-    value: String? = null,
-    onClick: () -> Unit,
-) {
-    SettingsRow(
-        glyphIcon = glyphIcon,
-        glyphColor = glyphColor,
-        glyphTint = glyphTint,
-        title = title,
-        subtitle = subtitle,
-        value = value,
-        onClick = onClick,
-    )
-}
-
-/** Backward-compatible overload without a glyph icon. */
-@Composable
-private fun SettingsNavigationRow(
-    title: String,
-    subtitle: String,
-    onClick: () -> Unit,
-) = SettingsNavigationRow(
-    glyphIcon = null,
-    title = title,
-    subtitle = subtitle,
-    onClick = onClick,
-)
-
-/** A settings row whose control is a slider, with its value read out beside the title. */
-/** Material's slider with the step ticks and end-stop dot taken off, as Android draws them. */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun DesktopBareSlider(
-    value: Float,
-    onValueChange: (Float) -> Unit,
-    modifier: Modifier = Modifier,
-    valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
-    steps: Int = 0,
-    onValueChangeFinished: (() -> Unit)? = null,
-) {
-    val colors = SliderDefaults.colors(
-        thumbColor = Color.White,
-        activeTrackColor = Color.White,
-        inactiveTrackColor = Color.White.copy(alpha = 0.24f),
-    )
-    Slider(
-        value = value,
-        onValueChange = onValueChange,
-        onValueChangeFinished = onValueChangeFinished,
-        valueRange = valueRange,
-        steps = steps,
-        colors = colors,
-        track = { state ->
-            SliderDefaults.Track(
-                sliderState = state,
-                colors = colors,
-                drawStopIndicator = null,
-                drawTick = { _, _ -> },
-            )
-        },
-        modifier = modifier,
-    )
-}
-
-@Composable
-private fun SettingsToggle(
-    glyphIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
-    glyphColor: Color = Color(0xFF34C759),
-    glyphTint: Color = Color.White,
-    title: String,
-    subtitle: String = "",
-    checked: Boolean,
-    enabled: Boolean = true,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    if (!settingsRowVisible(title, subtitle)) return
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .alpha(if (enabled) 1f else 0.55f)
-            .desktopRowClickable(enabled = enabled) { onCheckedChange(!checked) }
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (glyphIcon != null) {
-            DesktopGlyph(icon = glyphIcon, color = glyphColor, tint = glyphTint)
-            Spacer(Modifier.width(12.dp))
-        }
-        Column(Modifier.weight(1f)) {
-            Text(
-                title,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Normal,
-                color = Color.White,
-            )
-            if (subtitle.isNotBlank()) {
-                Text(
-                    subtitle,
-                    color = DesktopSecondary,
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 3,
-                )
-            }
-        }
-        Spacer(Modifier.width(14.dp))
-        Switch(
-            checked = checked,
-            enabled = enabled,
-            onCheckedChange = onCheckedChange,
-            colors = desktopSwitchColors(),
-        )
-    }
-}
-
-/** Backward-compatible overload without a glyph icon. */
-@Composable
-private fun SettingsToggle(
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    enabled: Boolean = true,
-    onCheckedChange: (Boolean) -> Unit,
-) = SettingsToggle(
-    glyphIcon = null,
-    title = title,
-    subtitle = subtitle,
-    checked = checked,
-    enabled = enabled,
-    onCheckedChange = onCheckedChange,
-)
-
-@Composable
-private fun SettingsRow(
-    glyphIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
-    glyphColor: Color = Color(0xFF636366),
-    glyphTint: Color = Color.White,
-    title: String,
-    subtitle: String = "",
-    value: String? = null,
-    onClick: (() -> Unit)? = null,
-) {
-    if (!settingsRowVisible(title, subtitle)) return
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .desktopRowClickable(enabled = onClick != null) { onClick?.invoke() }
-            .padding(horizontal = 16.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (glyphIcon != null) {
-            DesktopGlyph(icon = glyphIcon, color = glyphColor, tint = glyphTint)
-            Spacer(Modifier.width(12.dp))
-        }
-        Column(Modifier.weight(1f)) {
-            Text(
-                title,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Normal,
-                color = Color.White,
-            )
-            if (subtitle.isNotBlank()) {
-                Text(
-                    subtitle,
-                    color = DesktopSecondary,
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 3,
-                )
-            }
-        }
-        if (value != null) {
-            Spacer(Modifier.width(8.dp))
-            Text(
-                value,
-                color = DesktopSecondary,
-                style = MaterialTheme.typography.bodySmall,
-                maxLines = 1,
-            )
-        }
-        if (onClick != null) {
-            Spacer(Modifier.width(6.dp))
-            Icon(
-                RaagaIcons.ChevronRight,
-                null,
-                tint = DesktopSecondary.copy(alpha = 0.7f),
-                modifier = Modifier.size(16.dp),
-            )
-        }
-    }
-}
-
-/** Backward-compatible overload taking an unstyled raw icon. */
-@Composable
-private fun SettingsRow(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    title: String,
-    subtitle: String,
-    onClick: (() -> Unit)? = null,
-) = SettingsRow(
-    glyphIcon = icon,
-    glyphColor = Color(0xFF636366),
-    glyphTint = Color.White,
-    title = title,
-    subtitle = subtitle,
-    onClick = onClick,
-)
-
-@Composable
-private fun DesktopActionButton(
-    label: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    Row(modifier.clip(CircleShape).background(DesktopAccent).clickable(onClick = onClick).padding(horizontal = 18.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(icon, null, tint = Color.Black, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(8.dp))
-        Text(label, color = Color.Black, fontWeight = FontWeight.SemiBold)
-    }
-}
-
-private fun SearchResult.key(): String = when (this) {
-    is SearchResult.TopTrack -> "track:${song.videoId}"
-    is SearchResult.Track -> "track:${song.videoId}"
-    is SearchResult.Browse -> "browse:${item.browseId}"
-}
-
-private fun ShelfItem.toSong(): Song {
-    val parts = subtitle.split(" • ", " · ", " | ").filter(String::isNotBlank)
-    // Android's InnertubeParser uses the first non-type/non-tally segment.
-    val artist = parts.firstOrNull {
-        !it.matches(SHELF_DURATION) &&
-            it.lowercase() !in SHELF_TYPE_WORDS &&
-            !it.matches(SHELF_TALLY)
-    } ?: "Unknown Artist"
-    return Song(
-        videoId = videoId.orEmpty(),
-        title = title,
-        artist = artist,
-        thumbnailUrl = thumbnailUrl,
-        durationText = parts.firstOrNull { it.matches(SHELF_DURATION) },
-    )
-}
-
-private fun String.isUnknownArtist(): Boolean =
-    trim().equals("unknown", ignoreCase = true) ||
-        trim().equals("unknown artist", ignoreCase = true) ||
-        trim().equals("unknown artist(s)", ignoreCase = true) ||
-        isBlank()
-
-private val SHELF_DURATION = Regex("""\d{1,2}:\d{2}(?::\d{2})?""")
-private val SHELF_TALLY = Regex("[0-9,.]+\\s*(?:views?|likes?|songs?)", RegexOption.IGNORE_CASE)
-private val SHELF_TYPE_WORDS = setOf("song", "video", "album", "ep", "single", "playlist", "mix")
-
-private fun formatTime(ms: Long): String {
-    val totalSeconds = (ms / 1_000L).coerceAtLeast(0L)
-    return "%d:%02d".format(totalSeconds / 60, totalSeconds % 60)
-}
-
-private fun formatCollectionDuration(totalSeconds: Long): String {
-    val minutes = totalSeconds / 60L
-    return if (minutes < 60L) {
-        "$minutes min"
-    } else {
-        "${minutes / 60L} hr ${minutes % 60L} min"
-    }
-}
-
-private fun formatSleepTimer(ms: Long): String = formatTime(ms)
-
-/**
- * The phone's sort menu on a collection header: Date added toggles newest first / oldest first and leaves the
- * menu up; the other options pick and close. Saved per page via [DesktopAppUiHost].
- */
-@Composable
-private fun DesktopSongSortButton(browseId: String, selected: SongSort) {
-    var open by remember { mutableStateOf(false) }
-    Box {
-        DesktopCircleButton(
-            Icons.Rounded.Sort,
-            DesktopStrings["sort_songs", "Sort songs"],
-            onClick = { open = true },
-        )
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            val dateActive = selected == SongSort.DATE_ADDED_ASC || selected == SongSort.DATE_ADDED_DESC
-            DropdownMenuItem(
-                text = { Text(DesktopStrings["sort_date_added_toggle", "Date added"]) },
-                trailingIcon = if (dateActive) ({
-                    Icon(
-                        Icons.Rounded.ArrowUpward,
-                        null,
-                        tint = DesktopAccent,
-                        modifier = Modifier.rotate(if (selected == SongSort.DATE_ADDED_ASC) 180f else 0f),
-                    )
-                }) else null,
-                onClick = {
-                    DesktopAppUiHost.setDetailSongSort(
-                        browseId,
-                        if (selected == SongSort.DATE_ADDED_DESC) SongSort.DATE_ADDED_ASC else SongSort.DATE_ADDED_DESC,
-                    )
-                },
-            )
-            listOf(
-                SongSort.DEFAULT to DesktopStrings["sort_default", "Default order"],
-                SongSort.TITLE_ASC to DesktopStrings["sort_title_ascending", "Alphabetical (A to Z)"],
-                SongSort.TITLE_DESC to DesktopStrings["sort_title_descending", "Alphabetical (Z to A)"],
-            ).forEach { (option, label) ->
-                DropdownMenuItem(
-                    text = { Text(label) },
-                    trailingIcon = if (option == selected) ({ Icon(Icons.Rounded.Check, null, tint = DesktopAccent) }) else null,
-                    onClick = {
-                        DesktopAppUiHost.setDetailSongSort(browseId, option)
-                        open = false
-                    },
-                )
-            }
-        }
-    }
-}

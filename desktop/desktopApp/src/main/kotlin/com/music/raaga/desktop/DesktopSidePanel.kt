@@ -38,6 +38,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -232,6 +233,7 @@ internal fun NowPlayingSidePanel(
     onOpenLyrics: () -> Unit,
     onOpenArtist: (browseId: String, name: String) -> Unit,
     artistPage: ArtistPage?,
+    onExpandPlayer: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val scrollState = rememberScrollState()
@@ -246,7 +248,11 @@ internal fun NowPlayingSidePanel(
                 .fillMaxWidth()
                 .aspectRatio(1f)
                 .clip(RoundedCornerShape(8.dp))
-                .background(Color(0xFF282828)),
+                .background(Color(0xFF282828))
+                .then(
+                    if (onExpandPlayer != null) Modifier.clickable(onClick = onExpandPlayer)
+                    else Modifier,
+                ),
             contentAlignment = Alignment.Center,
         ) {
             DesktopArtwork(
@@ -254,6 +260,26 @@ internal fun NowPlayingSidePanel(
                 modifier = Modifier.fillMaxSize(),
                 px = 480,
             )
+            if (onExpandPlayer != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(10.dp)
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.60f))
+                        .border(0.75.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                        .clickable(onClick = onExpandPlayer),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Fullscreen,
+                        contentDescription = "Expand player",
+                        tint = Color.White,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
+            }
         }
 
         // 2. Track Title, Artist & Like Button

@@ -97,6 +97,7 @@ fun ThinSlider(
     idleHeight: Dp = 7.dp,
     activeHeight: Dp = 12.dp,
     activeColor: Color = Color.White.copy(alpha = 0.92f),
+    activeBrush: ((width: Float, alpha: Float) -> Brush)? = null,
     inactiveColor: Color = Color.White.copy(alpha = 0.26f),
     /** Halfway between the two track colours: visible against unplayed, invisible under played. */
     markerColor: Color = Color.White.copy(alpha = 0.5f),
@@ -252,15 +253,23 @@ fun ThinSlider(
             if (filled > 0f) {
                 val alpha = if (dragging) activeColor.alpha else mixPulse?.alpha(activeColor.alpha) ?: activeColor.alpha
                 val activeWidth = filled.coerceAtLeast(barHeight * fillFactor).coerceAtMost(size.width)
-                drawRoundRect(
-                    color = activeColor.copy(alpha = alpha),
-                    topLeft = Offset(0f, barTop),
-                    size = Size(
-                        activeWidth,
-                        barHeight,
-                    ),
-                    cornerRadius = radius,
-                )
+                val fillTopLeft = Offset(0f, barTop)
+                val fillSize = Size(activeWidth, barHeight)
+                if (activeBrush != null) {
+                    drawRoundRect(
+                        brush = activeBrush(size.width, alpha),
+                        topLeft = fillTopLeft,
+                        size = fillSize,
+                        cornerRadius = radius,
+                    )
+                } else {
+                    drawRoundRect(
+                        color = activeColor.copy(alpha = alpha),
+                        topLeft = fillTopLeft,
+                        size = fillSize,
+                        cornerRadius = radius,
+                    )
+                }
                 if (drawThumb && activeWidth > 0f) {
                     val rPx = thumbRadius.toPx()
                     val cx = activeWidth.coerceIn(rPx, size.width - rPx)

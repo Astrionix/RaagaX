@@ -1857,9 +1857,12 @@ fun NowPlayingScreen(
                     else -> PlayerPane.Main
                 },
                 background = { backgroundModifier ->
-                    // The whole screen is the sheets' frost source: there is
-                    // no full-bleed banner here to be it instead.
-                    fullArtworkBlurContent(backgroundModifier.hazeSource(playerHaze))
+                    val hazeBg = backgroundModifier.hazeSource(playerHaze)
+                    if (!fullBleedArt || !PlayerPlatform.host.FullBleedStageBackdrop(remoteArt, hazeBg)) {
+                        // The whole screen is the sheets' frost source: there is
+                        // no full-bleed banner here to be it instead.
+                        fullArtworkBlurContent(hazeBg)
+                    }
                 },
                 artwork = { artworkModifier ->
                     LandscapeArtwork(
@@ -1992,6 +1995,7 @@ fun NowPlayingScreen(
                                     ?.let { it.start..it.end },
                                 onScrub = onScrub,
                                 onScrubFinished = onScrubFinished,
+                                artworkUrl = song.thumbnailUrl,
                             ) {
                                 PlaybackQualityLabel(
                                     song = song,
@@ -3640,6 +3644,7 @@ fun NowPlayingScreen(
                     ?.let { it.start..it.end },
                 onScrub = onScrub,
                 onScrubFinished = onScrubFinished,
+                artworkUrl = song.thumbnailUrl,
             ) {
                 PlaybackQualityLabel(
                     song = song,

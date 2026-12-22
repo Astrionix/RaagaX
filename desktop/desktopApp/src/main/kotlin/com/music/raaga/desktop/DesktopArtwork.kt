@@ -104,6 +104,7 @@ internal object DesktopArtworkCache {
 
     /** Drops non-pinned memory cache entries when the window has been hidden/minimized. */
     fun trimWhenHidden() {
+        DesktopCoverPlates.releaseAll()
         val loader = SingletonImageLoader.get(PlatformContext.INSTANCE)
         val memory = loader.memoryCache ?: return
         val keep = synchronized(lock) { pinnedUrls }
@@ -119,6 +120,7 @@ internal object DesktopArtworkCache {
 
     /** Clears artwork caches. Called from Storage "Clear cache". */
     fun clear(preservePinned: Boolean = false) {
+        DesktopCoverPlates.releaseAll()
         val loader = SingletonImageLoader.get(PlatformContext.INSTANCE)
         val memory = loader.memoryCache
         loader.diskCache?.clear()

@@ -151,6 +151,19 @@ fun rememberArtworkTopBandLuminance(
     artPx: Int = CARD_ART_PX,
 ): Float? = rememberArtworkSeed(imageUrl, artPx)?.topBandLuminance
 
+/**
+ * Returns the cached dominant, vibrant, and edge swatches for [imageUrl] using the same decoded
+ * seed cache as [rememberArtworkPalette], avoiding extra bitmap decodes.
+ */
+@Composable
+fun rememberArtworkSeedColors(
+    imageUrl: String?,
+    artPx: Int = CARD_ART_PX,
+): List<Color> {
+    val seed = rememberArtworkSeed(imageUrl, artPx) ?: return emptyList()
+    return remember(seed) { listOf(seed.dominant, seed.vibrant, seed.edge) }
+}
+
 @Composable
 private fun rememberArtworkSeed(imageUrl: String?, artPx: Int): Seed? {
     val context = LocalPlatformContext.current

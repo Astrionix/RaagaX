@@ -487,7 +487,7 @@ val windowsPortableAssemble by tasks.registering {
                 appendLine("if exist \"%HERE%runtime\\bin\\java.exe\" set \"RUNNER=%HERE%runtime\\bin\\java.exe\"")
                 appendLine("if \"%RUNNER%\"==\"java\" if defined JAVA_HOME set \"RUNNER=%JAVA_HOME%\\bin\\java\"")
                 appendLine("if \"%RUNNER%\"==\"java\" if exist \"C:\\Program Files\\Android\\Android Studio\\jbr\\bin\\java.exe\" set \"RUNNER=C:\\Program Files\\Android\\Android Studio\\jbr\\bin\\java.exe\"")
-                append("\"%RUNNER%\" -Xms24m -Xmx224m -Xss512k -XX:+UseSerialGC -XX:MaxNewSize=24m -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=25 -XX:+ShrinkHeapInSteps -XX:SoftRefLRUPolicyMSPerMB=50 -XX:TieredStopAtLevel=1 -XX:ReservedCodeCacheSize=24m -Dkotlinx.coroutines.io.parallelism=16 -Draaga.version=$version")
+                append("\"%RUNNER%\" -Xms24m -Xmx192m -Xss512k -XX:+UseSerialGC -XX:MaxNewSize=24m -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=25 -XX:+ShrinkHeapInSteps -XX:SoftRefLRUPolicyMSPerMB=50 -XX:TieredStopAtLevel=1 -XX:ReservedCodeCacheSize=24m -Dkotlinx.coroutines.io.parallelism=8 -Draaga.version=$version")
                 if (moduleIndex.isNotBlank()) append(" -Draaga.module.index=$moduleIndex")
                 if (lastfmKey.isNotBlank() && lastfmSharedSecret.isNotBlank()) {
                     append(" -Draaga.lastfm.key=$lastfmKey -Draaga.lastfm.secret=$lastfmSharedSecret")
@@ -527,7 +527,7 @@ val windowsPortableAssemble by tasks.registering {
 
                                 string libPath = Path.Combine(baseDir, "lib", "*");
                                 string mainClass = "$mainClass";
-                                string arguments = "-Xms24m -Xmx224m -Xss512k -XX:+UseSerialGC -XX:MaxNewSize=24m -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=25 -XX:+ShrinkHeapInSteps -XX:SoftRefLRUPolicyMSPerMB=50 -XX:TieredStopAtLevel=1 -XX:ReservedCodeCacheSize=24m -Dkotlinx.coroutines.io.parallelism=16 -Draaga.version=$version -cp \"" + libPath + "\" " + mainClass;
+                                string arguments = "-Xms24m -Xmx192m -Xss512k -XX:+UseSerialGC -XX:MaxNewSize=24m -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=25 -XX:+ShrinkHeapInSteps -XX:SoftRefLRUPolicyMSPerMB=50 -XX:TieredStopAtLevel=1 -XX:ReservedCodeCacheSize=24m -Dkotlinx.coroutines.io.parallelism=8 -Draaga.version=$version -cp \"" + libPath + "\" " + mainClass;
                                 if (args != null && args.Length > 0) {
                                     arguments += " " + string.Join(" ", args);
                                 }
@@ -653,7 +653,7 @@ compose.desktop {
             it.metadata.installationPath.asFile.absolutePath
         }.get()
         mainClass = composeMainClass
-        jvmArgs("-Xms24m", "-Xmx224m", "-Xss512k")
+        jvmArgs("-Xms24m", "-Xmx192m", "-Xss512k")
         jvmArgs(
             "-XX:+UseSerialGC",
             "-XX:MaxNewSize=24m",
@@ -664,7 +664,7 @@ compose.desktop {
             "-XX:TieredStopAtLevel=1",
             "-XX:ReservedCodeCacheSize=24m",
         )
-        jvmArgs("-Dkotlinx.coroutines.io.parallelism=16")
+        jvmArgs("-Dkotlinx.coroutines.io.parallelism=8")
         jvmArgs("-Draaga.version=$appVersion")
         if (desktopModuleIndexUrl.isNotBlank()) {
             jvmArgs("-Draaga.module.index=$desktopModuleIndexUrl")

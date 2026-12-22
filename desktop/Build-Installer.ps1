@@ -1,35 +1,25 @@
-Write-Host "========================================================" -ForegroundColor Cyan
-Write-Host " Building Professional Windows Installer (.exe)" -ForegroundColor Cyan
-Write-Host "========================================================" -ForegroundColor Cyan
+param(
+    [switch]$SkipSetupExe
+)
 
-$repoRoot = $PSScriptRoot
-$wixDir = Join-Path $repoRoot "build\wix311"
-$jdkDir = "C:\Program Files\Eclipse Adoptium\jdk-21.0.12.101-hotspot"
+$ErrorActionPreference = "Stop"
+$desktopRoot = $PSScriptRoot
+$env:JAVA_HOME = "C:\Program Files\Eclipse Adoptium\jdk-21.0.12.101-hotspot"
+$distDir = Join-Path $desktopRoot "dist"
+New-Item -ItemType Directory -Path $distDir -Force | Out-Null
 
-if (-not (Test-Path (Join-Path $jdkDir "bin\jpackage.exe"))) {
-    Write-Host "[ERROR] JDK 21 with jpackage not found at: $jdkDir" -ForegroundColor Red
-    pause
-    exit 1
-}
-
-$env:JAVA_HOME = $jdkDir
-$env:PATH = "$wixDir;$jdkDir\bin;" + $env:PATH
-
-Push-Location $repoRoot
+Push-Location $desktopRoot
 try {
-    Write-Host "`nCompiling and packaging standalone installer..." -ForegroundColor Yellow
-    & .\gradlew.bat :desktopApp:packageExe
+    & .\gradlew.bat :desktopApp:packageMsi :desktopApp:createDistributable --console=plain
+    if ($LASTEXITCODE -ne 0) { throw "Gradle packaging failed ($LASTEXITCODE)" }
 
-    if ($LASTEXITCODE -eq 0) {
-        $distDir = Join-Path $repoRoot "dist"
-        if (-not (Test-Path $distDir)) { New-Item -ItemType Directory -Path $distDir | Out-Null }
-        Copy-Item (Join-Path $repoRoot "desktopApp\build\compose\binaries\main\exe\Raaga-*.exe") $distDir -Force
-        Write-Host "`n========================================================" -ForegroundColor Green
-        Write-Host " SUCCESS! Professional installer is ready in:" -ForegroundColor Green
-        Write-Host " $distDir" -ForegroundColor White
-        Write-Host "========================================================" -ForegroundColor Green
-    } else {
-        Write-Host "`n[ERROR] Build failed." -ForegroundColor Red
+    $msiFiles = Get-ChildItem (Join-Path $desktopRoot "desktopApp\build\compose\binaries\main\msi\*.msi") -ErrorAction SilentlyContinue
+    foreach ($f in $msiFiles) {
+        Copy-Item $f.FullName (Join-Path $distDir $f.Name) -Force
+    }
+
+    if (-not $SkipSetupExe) {
+        & (Join-Path $desktopRoot "scripts\build-raaga-setup.ps1") -SkipGradle
     }
 } finally {
     Pop-Location

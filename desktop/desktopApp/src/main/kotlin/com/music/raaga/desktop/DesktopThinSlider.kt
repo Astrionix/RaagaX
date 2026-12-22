@@ -58,6 +58,7 @@ internal fun DesktopThinSlider(
     idleHeight: Dp = 4.dp,
     activeHeight: Dp = 6.dp,
     activeColor: Color = Color.White.copy(alpha = 0.92f),
+    activeBrush: ((width: Float) -> Brush)? = null,
     inactiveColor: Color = Color.White.copy(alpha = 0.26f),
     /** Halfway between the two track colours: visible against unplayed, invisible under played. */
     markerColor: Color = Color.White.copy(alpha = 0.5f),
@@ -157,12 +158,23 @@ internal fun DesktopThinSlider(
             val effectiveFraction = if (dragging && dragFraction != null) dragFraction!! else value
             val filled = size.width * effectiveFraction.coerceIn(0f, 1f)
             if (filled > 0f && !mixing) {
-                drawRoundRect(
-                    color = activeColor,
-                    topLeft = Offset(0f, barTop),
-                    size = Size(filled.coerceAtLeast(barHeight), barHeight),
-                    cornerRadius = radius,
-                )
+                val fillTopLeft = Offset(0f, barTop)
+                val fillSize = Size(filled.coerceAtLeast(barHeight), barHeight)
+                if (activeBrush != null) {
+                    drawRoundRect(
+                        brush = activeBrush(size.width),
+                        topLeft = fillTopLeft,
+                        size = fillSize,
+                        cornerRadius = radius,
+                    )
+                } else {
+                    drawRoundRect(
+                        color = activeColor,
+                        topLeft = fillTopLeft,
+                        size = fillSize,
+                        cornerRadius = radius,
+                    )
+                }
             }
 
             // Circular thumb indicator when hovering or dragging

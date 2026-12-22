@@ -272,6 +272,8 @@ private fun desktopMain() = application {
                 DesktopWindowVisibility.setMinimized((rawState and java.awt.Frame.ICONIFIED) != 0)
             }
             if (DesktopPlatform.isWindows && DesktopWindowsFrame.install(composeWindow)) {
+                composeWindow.background = java.awt.Color(0x06, 0x06, 0x08)
+                composeWindow.contentPane?.background = java.awt.Color(0x06, 0x06, 0x08)
                 if (DesktopWindowsFrame.hasNativeFrame) {
                     composeWindow.maximizedBounds = null
                 }

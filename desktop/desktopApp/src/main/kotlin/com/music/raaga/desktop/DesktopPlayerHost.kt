@@ -56,6 +56,32 @@ internal object DesktopPlayerHost : PlayerHost {
 
     override val connectManager = DesktopConnect.manager
 
+    @Composable
+    override fun CoverMeltOverlay(
+        artworkModel: Any?,
+        mixing: Boolean,
+        modifier: Modifier,
+    ) {
+        val reduceAnim by DesktopPlayerSettings.reduceAnimation.collectAsState()
+        DesktopCoverMeltOverlay(
+            url = artworkModel as? String,
+            maxPx = 512,
+            mixing = mixing,
+            crossfadeSeconds = DesktopPlayerSettings.crossfadeSeconds,
+            reducedMotion = reduceAnim,
+            modifier = modifier,
+        )
+    }
+
+    @Composable
+    override fun FullBleedStageBackdrop(
+        artworkUrl: String?,
+        modifier: Modifier,
+    ): Boolean {
+        DesktopFullBleedStageBackdrop(artworkUrl = artworkUrl, modifier = modifier)
+        return true
+    }
+
     override fun cachedCanvas(song: Song): CanvasArtwork? = DesktopCanvasClient.cached(song)?.toShared()
 
     override suspend fun canvasFor(song: Song): CanvasArtwork? =
@@ -194,6 +220,7 @@ internal object DesktopPlayerSettings : PlayerSettingsSource {
             .getOrDefault(LastPlayerScreen.MAIN),
     )
     override val playerTheme: StateFlow<PlayerTheme> get() = DesktopAppearanceSettings.playerTheme
+    override val gradientProgress: StateFlow<Boolean> get() = DesktopAppearanceSettings.gradientProgress
     override val disableBlendEffects: StateFlow<Boolean> get() = DesktopAppearanceSettings.disableBlendEffects
     override val legacyMeshGradient = MutableStateFlow(false)
     override val lyricsBlur = MutableStateFlow(true)
@@ -214,6 +241,8 @@ internal object DesktopPlayerSettings : PlayerSettingsSource {
     override val smartFadeEnabled = MutableStateFlow(false)
     override val smartMixInProgress = MutableStateFlow(false)
     override val smartMixBlend = MutableStateFlow<MixBlend?>(null)
+    @Volatile
+    var crossfadeSeconds: Int = 4
     override val smartTransitionWindow = MutableStateFlow<TransitionWindow?>(null)
     override val spotifyCanvasAutoHide = MutableStateFlow(true)
     override val syncedLyrics = MutableStateFlow(true)

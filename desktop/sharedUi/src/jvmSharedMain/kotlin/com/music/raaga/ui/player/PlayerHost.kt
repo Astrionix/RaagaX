@@ -115,6 +115,27 @@ interface PlayerHost {
     val connectManager: com.music.raaga.data.connect.DesktopConnectManager? get() = null
 
     /**
+     * Transient fluid cover transition rendered above the active artwork when switching tracks
+     * or during an Automix blend.
+     */
+    @Composable
+    fun CoverMeltOverlay(
+        artworkModel: Any?,
+        mixing: Boolean,
+        modifier: Modifier,
+    ) = Unit
+
+    /**
+     * Fullscreen blurred/sharp artwork stage backdrop when [PlayerSettingsSource.fullBleedArtwork]
+     * is enabled. Returns true when handled by the host.
+     */
+    @Composable
+    fun FullBleedStageBackdrop(
+        artworkUrl: String?,
+        modifier: Modifier,
+    ): Boolean = false
+
+    /**
      * The picked lines, drawn as a picture this platform can write out and send.
      * Absent, and so never called, where [lyricsShareAvailable] is false.
      */
@@ -168,6 +189,8 @@ interface PlayerSettingsSource {
     val reduceDynamicBlur: StateFlow<Boolean>
     val reverbEnabled: StateFlow<Boolean> get() = MutableStateFlow(false)
     /** Turns [LocalPlayerChrome] off: glyphs and text over the artwork in plain white. */
+    /** Fills progress scrubbers with colours drawn from the active cover art. */
+    val gradientProgress: StateFlow<Boolean> get() = MutableStateFlow(true)
     val disableBlendEffects: StateFlow<Boolean>
     val showNerdStats: StateFlow<Boolean>
     val smartAnalysis: StateFlow<SmartAnalysis>

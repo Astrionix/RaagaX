@@ -116,6 +116,7 @@ import com.music.raaga.data.listentogether.PartyMember
 import com.music.raaga.data.settings.TrackAnalysisState
 import com.music.raaga.data.settings.AudioQuality
 import com.music.raaga.data.model.Song
+import com.music.raaga.ui.theme.rememberCoverInk
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
@@ -207,6 +208,7 @@ internal fun PlayerScrubber(
     transitionWindow: ClosedFloatingPointRange<Float>?,
     onScrub: (Float) -> Unit,
     onScrubFinished: () -> Unit,
+    artworkUrl: String? = null,
     centerLabel: @Composable BoxScope.() -> Unit = {},
 ) {
     val shown = shown()
@@ -216,6 +218,14 @@ internal fun PlayerScrubber(
     // canvas needs.
     val mixBlend = PlayerSettings.smartMixBlend.collectAsStateWithLifecycle()
     val reduceAnimation by PlayerSettings.reduceAnimation.collectAsStateWithLifecycle()
+    val disableBlendEffects by PlayerSettings.disableBlendEffects.collectAsStateWithLifecycle()
+    val gradientProgress by PlayerSettings.gradientProgress.collectAsStateWithLifecycle()
+    val coverInk = rememberCoverInk(
+        imageUrl = artworkUrl,
+        plain = Color.White.copy(alpha = 0.92f),
+        enabled = gradientProgress && !disableBlendEffects && !artworkUrl.isNullOrBlank(),
+        onDark = true,
+    )
     // One clock for the bar and the "Mixing" label, so they breathe on the same beat.
     val mixPulse = rememberMixPulse({ mixBlend.value }, enabled = !reduceAnimation)
     Column(Modifier.fillMaxWidth()) {
@@ -227,6 +237,7 @@ internal fun PlayerScrubber(
             mixing = mixing,
             mixPulse = mixPulse,
             transitionWindow = transitionWindow,
+            activeBrush = coverInk?.let { ink -> { width, alpha -> ink.brush(width, alpha) } },
         )
         Box(
             modifier = Modifier

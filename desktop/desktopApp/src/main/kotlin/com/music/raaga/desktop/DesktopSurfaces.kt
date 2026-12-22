@@ -69,13 +69,13 @@ internal val DesktopRowHover = Color(0x1AFFFFFF)
 /** The scrim a modal card sits on. */
 internal val DesktopScrim = Color(0x2E000000)
 
-/** Card, hairline and all. */
+/** Card, hairline and diagonal specular rim. */
 internal fun Modifier.desktopCard(shape: Shape): Modifier =
-    clip(shape).background(DesktopCardFill).border(0.5.dp, DesktopCardEdge, shape)
+    clip(shape).background(DesktopCardFill).border(0.5.dp, DesktopCardEdge, shape).specularRim(shape, strength = 0.42f)
 
 /** A block of rows inside a card. */
 internal fun Modifier.desktopCardInset(shape: Shape): Modifier =
-    clip(shape).background(DesktopCardInsetFill).border(0.5.dp, DesktopCardEdge, shape)
+    clip(shape).background(DesktopCardInsetFill).border(0.5.dp, DesktopCardEdge, shape).specularRim(shape, strength = 0.30f)
 
 /** The rule between two rows of a card. A page of Settings has none: its rows are spaced, not ruled. */
 @Composable
@@ -223,18 +223,8 @@ internal fun DesktopDialogPanel(
                                     )
                                 )
                             )
-                            .border(
-                                1.dp,
-                                Brush.verticalGradient(
-                                    listOf(
-                                        Color.White.copy(alpha = 0.88f),
-                                        Color.White.copy(alpha = 0.28f),
-                                        Color.White.copy(alpha = 0.06f),
-                                        Color.White.copy(alpha = 0.22f),
-                                    )
-                                ),
-                                shape,
-                            )
+                            .specularRim(shape, strength = 0.72f)
+                            .pointerGlow(shape, radius = 160.dp, strength = 0.06f)
                     } else {
                         Modifier
                             .background(
@@ -247,7 +237,9 @@ internal fun DesktopDialogPanel(
                                     )
                                 )
                             )
-                            .border(1.dp, Color.White.copy(alpha = 0.35f), shape)
+                            .border(1.dp, Color.White.copy(alpha = 0.20f), shape)
+                            .specularRim(shape, strength = 0.45f)
+                            .pointerGlow(shape, radius = 160.dp, strength = 0.05f)
                     }
                 ),
         ) {

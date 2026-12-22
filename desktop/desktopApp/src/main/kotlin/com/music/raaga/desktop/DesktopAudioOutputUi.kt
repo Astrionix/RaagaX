@@ -276,6 +276,9 @@ internal fun DesktopAudioOutputSidePanel(
                 subtitle = if (isSystemDefaultChosen) "Playing here" else "",
                 chosen = isSystemDefaultChosen,
             ) {
+                if (DesktopConnect.manager.activeRemoteDevice.value != null) {
+                    DesktopConnect.manager.takeBack()
+                }
                 DesktopAudioDevices.select(DesktopAudioDevices.SYSTEM_DEFAULT)
             }
 
@@ -296,12 +299,18 @@ internal fun DesktopAudioOutputSidePanel(
                         subtitle = "Playing here",
                         chosen = true,
                     ) {
+                        if (DesktopConnect.manager.activeRemoteDevice.value != null) {
+                            DesktopConnect.manager.takeBack()
+                        }
                         DesktopAudioDevices.select(device.id)
                     }
                 } else {
                     FloatingInactiveOutputRow(
                         name = device.name,
                     ) {
+                        if (DesktopConnect.manager.activeRemoteDevice.value != null) {
+                            DesktopConnect.manager.takeBack()
+                        }
                         DesktopAudioDevices.select(device.id)
                     }
                 }

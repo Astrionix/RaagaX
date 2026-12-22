@@ -33,6 +33,10 @@ internal class DesktopOverlays {
     var rename by mutableStateOf(false)
     var delete by mutableStateOf(false)
     var nowPlaying by mutableStateOf(false)
+    var immersiveLyrics by mutableStateOf(false)
+    var quickSearch by mutableStateOf(false)
+    var shortcuts by mutableStateOf(false)
+    var soundOutputPopup by mutableStateOf(false)
     var spotifySync by mutableStateOf(false)
 
     /**
@@ -59,7 +63,10 @@ internal class DesktopOverlays {
     val hasActiveModal: Boolean
         get() = pipeline || audioOutput || connectDevice || listenTogether || downloadManager ||
                 playlistDialog || rename || delete || spotifySync || lastfmLogin || listenBrainzToken ||
-                discordToken || accounts || signIn
+                discordToken || accounts || signIn || quickSearch || shortcuts || addingTextModal
+
+    /** True while an overlay carrying its own text input is shown outside [quickSearch]/[shortcuts]. */
+    internal var addingTextModal by mutableStateOf(false)
 }
 
 /**
