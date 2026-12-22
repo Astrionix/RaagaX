@@ -73,7 +73,7 @@ object DesktopConnect {
 
     val manager: DesktopConnectManager = DesktopConnectManager(
         store = store,
-        appVersion = System.getProperty("raaga.version") ?: "2.1.7",
+        appVersion = System.getProperty("raaga.version") ?: "2.1.5",
         getLocalState = {
             val engine = playbackEngine
             val s = engine?.state?.value
