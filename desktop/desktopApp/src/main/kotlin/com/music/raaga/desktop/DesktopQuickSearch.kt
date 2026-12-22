@@ -141,6 +141,8 @@ internal class QuickSearchCallbacks(
     val onExpandPlayer: () -> Unit,
     val onOpenImmersiveStage: () -> Unit,
     val onToggleSidebar: () -> Unit,
+    val onOpenWrapped: () -> Unit = {},
+    val onOpenWrappedStory: () -> Unit = {},
     val onSubmitSearch: (String) -> Unit,
     val onPlaySong: (Song) -> Unit,
     val onOpenArtist: (String, String) -> Unit,
@@ -184,6 +186,12 @@ internal fun DesktopQuickSearchDialog(
             })
             add(QuickCommandItem("history", "Listening History", "Recently played tracks", "history recent played", Icons.Rounded.History) {
                 callbacks.onNavigate(DesktopDestination.HISTORY)
+            })
+            add(QuickCommandItem("wrapped", "Wrapped Hub", "Your listening stats, charts & cards", "wrapped replay stats top songs artists", Icons.Rounded.AutoAwesome) {
+                callbacks.onOpenWrapped()
+            })
+            add(QuickCommandItem("wrapped_story", "Play Wrapped Story", "Launch full-screen animated Wrapped story", "wrapped story annual replay cards", Icons.Rounded.PlayArrow) {
+                callbacks.onOpenWrappedStory()
             })
             if (hasActiveSong) {
                 add(QuickCommandItem("play_pause", "Play / Pause", "Toggle current playback", "play pause toggle music", Icons.Rounded.PlayArrow, DesktopCommand.PLAY_PAUSE) {

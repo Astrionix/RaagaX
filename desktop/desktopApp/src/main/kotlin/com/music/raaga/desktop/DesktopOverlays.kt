@@ -38,6 +38,8 @@ internal class DesktopOverlays {
     var shortcuts by mutableStateOf(false)
     var soundOutputPopup by mutableStateOf(false)
     var spotifySync by mutableStateOf(false)
+    var wrappedDeck by mutableStateOf<DesktopWrappedDeck?>(null)
+    var wrappedStartSlide by mutableStateOf<DesktopWrappedSlide?>(null)
 
     /**
      * Which page of Settings fills the page area, or none. A place like any other: it goes into
@@ -63,7 +65,8 @@ internal class DesktopOverlays {
     val hasActiveModal: Boolean
         get() = pipeline || audioOutput || connectDevice || listenTogether || downloadManager ||
                 playlistDialog || rename || delete || spotifySync || lastfmLogin || listenBrainzToken ||
-                discordToken || accounts || signIn || quickSearch || shortcuts || addingTextModal
+                discordToken || accounts || signIn || quickSearch || shortcuts || addingTextModal ||
+                wrappedDeck != null
 
     /** True while an overlay carrying its own text input is shown outside [quickSearch]/[shortcuts]. */
     internal var addingTextModal by mutableStateOf(false)

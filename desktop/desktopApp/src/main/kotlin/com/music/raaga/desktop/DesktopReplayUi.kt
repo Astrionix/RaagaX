@@ -1,18 +1,19 @@
 package com.music.raaga.desktop
 
-import com.music.raaga.ui.replay.ReplayCreditCard
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -22,100 +23,156 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.LocalFireDepartment
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.music.raaga.data.model.Song
 import com.music.raaga.data.model.artworkAt
-import com.music.raaga.ui.icons.RaagaIcons
-import java.time.LocalDate
-import java.time.format.DateTimeFormatter
-import java.util.Locale
-import kotlin.math.roundToInt
+import com.music.raaga.ui.replay.ReplayCreditCard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.time.LocalDate
+import java.time.YearMonth
+import java.time.format.DateTimeFormatter
+import java.time.format.TextStyle
+import java.util.Locale
+import kotlin.math.roundToInt
 
-// ── The banner on the Library page ──────────────────────────────────────────
-
-// ── The page ────────────────────────────────────────────────────────────────
+// ── Wrapped Hub Page ────────────────────────────────────────────────────────
 
 @Composable
 internal fun DesktopReplayPage(
     summary: DesktopReplaySummary,
-    period: DesktopReplayPeriod,
+    scope: DesktopReplayScope,
+    availableMonths: List<YearMonth>,
+    streak: Int,
+    annualYearData: DesktopReplayYearData?,
     holder: String,
-    onPeriodChange: (DesktopReplayPeriod) -> Unit,
+    onScopeChange: (DesktopReplayScope) -> Unit,
+    onOpenStory: (DesktopWrappedSlide?) -> Unit,
+    onOpenAnnualStory: () -> Unit,
+    onSaveTopPlaylist: (title: String, songs: List<Song>) -> Unit,
+    savedPlaylistTitles: Set<String>,
     onPlaySong: (Song) -> Unit,
-    onOpenArtist: (String) -> Unit,
+    onOpenArtist: (String, String?) -> Unit,
+    onOpenAlbum: (String, String, String?) -> Unit,
     contentPadding: PaddingValues,
 ) {
-    // The mesh behind this page is painted by the frame, so the chrome is tinted by it too.
+    val today = remember { LocalDate.now() }
+    var activeGenre by remember(summary) { mutableStateOf(summary.genres.firstOrNull()?.title) }
+    var top20Target by remember { mutableStateOf<String?>(null) }
+    var sharingSummary by remember { mutableStateOf(false) }
+
+    val personality = remember(summary.hourOfDay) { DesktopWrappedDeck.personalityOf(summary.hourOfDay) }
+    val heroArt = summary.songs.firstOrNull()?.song?.thumbnailUrl
+        ?: summary.artists.firstOrNull()?.artworkUrl
+
+    val playlistName = "Your Top Songs ${summary.label.ifBlank { scope.label(today) }}"
+    val playlistSaved = playlistName in savedPlaylistTitles
+
     Box(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = contentPadding) {
             item("heading") {
-                // No arrow of its own: the top bar's back is the way out, as the gesture is on
-                // Android.
                 Spacer(Modifier.height(8.dp))
-                Column {
-                    Column(Modifier.padding(horizontal = GUTTER)) {
-                        Spacer(Modifier.height(20.dp))
-                        Text(
-                            DesktopStrings["replay", "Replay"],
-                            style = MaterialTheme.typography.displayMedium,
-                            fontWeight = FontWeight.W800,
-                            color = Color.White,
-                        )
-                        Text(
-                            summary.label.ifBlank { period.chip },
-                            style = MaterialTheme.typography.titleMedium,
-                            color = Color.White.copy(alpha = 0.6f),
-                        )
-                        Spacer(Modifier.height(14.dp))
-                        PeriodPicker(period, onPeriodChange)
-                        Spacer(Modifier.height(18.dp))
+                Column(Modifier.padding(horizontal = GUTTER)) {
+                    Spacer(Modifier.height(20.dp))
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                DesktopStrings["replay", "Wrapped"],
+                                style = MaterialTheme.typography.displayMedium,
+                                fontWeight = FontWeight.W800,
+                                color = Color.White,
+                            )
+                            Text(
+                                summary.label.ifBlank { scope.label(today) },
+                                style = MaterialTheme.typography.titleMedium,
+                                color = Color.White.copy(alpha = 0.6f),
+                            )
+                        }
+                        if (annualYearData != null && !annualYearData.summary.isEmpty) {
+                            DesktopReplayYearButton(
+                                year = annualYearData.year,
+                                height = 28.dp,
+                                onOpen = onOpenAnnualStory,
+                            )
+                        }
                     }
+                    Spacer(Modifier.height(14.dp))
+                    WrappedPeriodPicker(
+                        selected = scope,
+                        availableMonths = availableMonths,
+                        today = today,
+                        onSelect = onScopeChange,
+                    )
+                    Spacer(Modifier.height(18.dp))
                 }
             }
 
             if (summary.isEmpty) {
-                item("empty") { EmptyReplay(period) }
+                item("empty") { EmptyReplay(scope) }
                 return@LazyColumn
             }
 
+            item("hero-banner") {
+                Column(Modifier.padding(horizontal = GUTTER)) {
+                    WrappedHeroBanner(
+                        title = "Your ${summary.label.ifBlank { scope.label(today) }} Wrapped",
+                        subtitle = "Dive into your listening story — interactive cards, clock & downloadable PNG.",
+                        primaryLabel = "Play Wrapped Story",
+                        onPrimaryClick = { onOpenStory(null) },
+                        secondaryLabel = "Save Poster",
+                        onSecondaryClick = { sharingSummary = true },
+                        artworkUrl = heroArt,
+                    )
+                    Spacer(Modifier.height(18.dp))
+                }
+            }
+
             item("cards") {
+                val cards = remember(summary) { summary.heroCards() }
                 DesktopScrollableRow(gutter = GUTTER, spacing = 12.dp) {
-                    items(summary.heroCards(), key = { it.label }) { card ->
+                    items(cards, key = { it.label }) { card ->
+                        val targetSlide = when (card.kind) {
+                            HeroCardKind.MINUTES -> DesktopWrappedSlide.MINUTES
+                            HeroCardKind.ARTIST -> DesktopWrappedSlide.ARTIST_REVEAL
+                            HeroCardKind.SONG -> DesktopWrappedSlide.SONG_REVEAL
+                            HeroCardKind.ALBUM -> DesktopWrappedSlide.ALBUMS
+                        }
                         ReplayCreditCard(
                             label = card.label,
                             value = card.value,
@@ -123,10 +180,25 @@ internal fun DesktopReplayPage(
                             artworkUrl = card.artworkUrl,
                             holder = holder,
                             memberSince = summary.memberSince(),
-                            onClick = {},
+                            onClick = { onOpenStory(targetSlide) },
                             modifier = Modifier.width(300.dp),
                         )
                     }
+                }
+                Spacer(Modifier.height(18.dp))
+            }
+
+            item("bento-rail") {
+                Column(Modifier.padding(horizontal = GUTTER)) {
+                    WrappedBentoRail(
+                        streak = streak,
+                        personality = personality,
+                        peakHourText = summary.peakHour?.let { "Peak around ${formatHour(it)}" },
+                        busiestDayText = summary.busiestDay?.let { formatDay(it) },
+                        topGenre = summary.genres.firstOrNull()?.title,
+                        onJumpSlide = { slide -> onOpenStory(slide) },
+                    )
+                    Spacer(Modifier.height(22.dp))
                 }
             }
 
@@ -134,60 +206,265 @@ internal fun DesktopReplayPage(
                 key = "songs",
                 title = DesktopStrings["top_songs", "Top Songs"],
                 rows = summary.songRows(CHART_LENGTH),
+                totalCount = summary.songs.size,
+                onTop20Click = { top20Target = "songs" },
                 onClick = { index -> summary.songs.getOrNull(index)?.let { onPlaySong(it.song) } },
             )
+
+            if (summary.songs.isNotEmpty()) {
+                item("save-top-songs") {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = GUTTER)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color.White.copy(alpha = 0.06f))
+                            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(16.dp))
+                            .clickable(enabled = !playlistSaved) {
+                                onSaveTopPlaylist(playlistName, summary.songs.take(50).map { it.song })
+                            }
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = if (playlistSaved) "Saved \"$playlistName\"" else "Save Top Songs Playlist",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.W800,
+                                color = Color.White,
+                            )
+                            Text(
+                                text = "Top ${minOf(50, summary.songs.size)} tracks from ${summary.label.ifBlank { scope.label(today) }} into Your Library",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White.copy(alpha = 0.6f),
+                            )
+                        }
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(if (playlistSaved) WrappedAcidLime else Color.White)
+                                .padding(horizontal = 14.dp, vertical = 7.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Icon(
+                                    imageVector = if (playlistSaved) Icons.Rounded.Check else Icons.Rounded.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = WrappedCharcoal,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Text(
+                                    text = if (playlistSaved) "Added" else "Add to Library",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.W800,
+                                    color = WrappedCharcoal,
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(24.dp))
+                }
+            }
+
             chart(
                 key = "artists",
                 title = DesktopStrings["top_artists", "Top Artists"],
                 rows = summary.artistRows(CHART_LENGTH),
+                totalCount = summary.artists.size,
                 circular = true,
-                onClick = { index -> summary.artists.getOrNull(index)?.let { onOpenArtist(it.title) } },
+                onTop20Click = { top20Target = "artists" },
+                onClick = { index ->
+                    summary.artists.getOrNull(index)?.let { onOpenArtist(it.title, it.browseId) }
+                },
             )
+
             chart(
                 key = "albums",
                 title = DesktopStrings["top_albums", "Top Albums"],
                 rows = summary.albumRows(CHART_LENGTH),
-                onClick = {},
+                totalCount = summary.albums.size,
+                onClick = { index ->
+                    summary.albums.getOrNull(index)?.let { album ->
+                        val id = album.browseId ?: return@let
+                        onOpenAlbum(id, album.title, album.artworkUrl)
+                    }
+                },
             )
 
-            item("habits") { Habits(summary) }
+            item("genres") {
+                val genreRows = remember(summary) { summary.genreRows(CHART_LENGTH) }
+                Column(Modifier.padding(horizontal = GUTTER)) {
+                    Text(
+                        text = DesktopStrings["top_genres", "Top Genres"],
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.W800,
+                        color = Color.White,
+                        modifier = Modifier.padding(top = 6.dp, bottom = 8.dp),
+                    )
+                    if (genreRows.isNotEmpty()) {
+                        WrappedTopGenresTable(
+                            rows = genreRows,
+                            activeGenre = activeGenre,
+                            onSelectGenre = { row ->
+                                activeGenre = row.title
+                                summary.topSongForGenre(row.title)?.let(onPlaySong)
+                            },
+                        )
+                    } else {
+                        Text(
+                            text = "Discovering artist genres in the background — they will appear as MusicBrainz lookups finish.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.52f),
+                        )
+                    }
+                    Spacer(Modifier.height(22.dp))
+                }
+            }
+
+            item("habits") { Habits(summary, streak) }
             item("tail") { Spacer(Modifier.height(32.dp)) }
+        }
+
+        if (top20Target != null) {
+            val isSongs = top20Target == "songs"
+            val rows = if (isSongs) summary.songRows(20) else summary.artistRows(20)
+            WrappedTop20Dialog(
+                title = if (isSongs) "Top ${rows.size} Songs" else "Top ${rows.size} Artists",
+                rows = rows,
+                onRowClick = { rowIndex ->
+                    if (isSongs) {
+                        summary.songs.getOrNull(rowIndex)?.let { onPlaySong(it.song) }
+                    } else {
+                        summary.artists.getOrNull(rowIndex)?.let { onOpenArtist(it.title, it.browseId) }
+                    }
+                },
+                onDismiss = { top20Target = null },
+            )
+        }
+
+        if (sharingSummary) {
+            val deck = remember(summary, scope, streak, annualYearData) {
+                if (scope is DesktopReplayScope.Year && annualYearData != null && !annualYearData.summary.isEmpty) {
+                    DesktopWrappedDeck.fromYearData(annualYearData, streak)
+                } else {
+                    DesktopWrappedDeck.fromSummary(summary, annualYearData, streak, today.year)
+                }
+            }
+            DesktopWrappedShareModal(
+                deck = deck,
+                slide = DesktopWrappedSlide.SUMMARY,
+                palette = WRAPPED_HUB_PALETTE,
+                onDismiss = { sharingSummary = false },
+            )
         }
     }
 }
 
 @Composable
-private fun PeriodPicker(selected: DesktopReplayPeriod, onSelect: (DesktopReplayPeriod) -> Unit) {
-    Row(
-        Modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(Color.White.copy(alpha = 0.10f))
-            .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        DesktopReplayPeriod.entries.forEach { period ->
-            val active = period == selected
-            val background by animateColorAsState(
-                if (active) Color.White.copy(alpha = 0.92f) else Color.Transparent,
-                tween(160),
-                label = "periodChip",
-            )
-            Text(
-                period.chip,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.W700,
-                color = if (active) Color.Black else Color.White.copy(alpha = 0.75f),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(background)
-                    .clickable { onSelect(period) }
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-            )
+private fun WrappedPeriodPicker(
+    selected: DesktopReplayScope,
+    availableMonths: List<YearMonth>,
+    today: LocalDate,
+    onSelect: (DesktopReplayScope) -> Unit,
+) {
+    val currentYm = remember(today) { YearMonth.from(today) }
+    val monthList = remember(availableMonths, currentYm) {
+        val pastRecorded = availableMonths.filter { it.year < currentYm.year }
+        val maxMonthInYear = maxOf(
+            currentYm.monthValue,
+            availableMonths.filter { it.year == currentYm.year }.maxOfOrNull { it.monthValue } ?: 0,
+        )
+        val currentYearMonths = (1..maxMonthInYear).map { YearMonth.of(currentYm.year, it) }
+        (pastRecorded + currentYearMonths).distinct().sorted()
+    }
+    val recordedSet = remember(availableMonths) { availableMonths.toSet() }
+    val isMonthly = selected is DesktopReplayScope.Month
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        val tabs = listOf(
+            PeriodTab("This week", selected is DesktopReplayScope.ThisWeek) { onSelect(DesktopReplayScope.ThisWeek) },
+            PeriodTab(today.year.toString(), selected is DesktopReplayScope.Year) { onSelect(DesktopReplayScope.Year(today.year)) },
+            PeriodTab("Monthly", isMonthly) {
+                val target = availableMonths.lastOrNull() ?: currentYm
+                onSelect(DesktopReplayScope.Month(target))
+            },
+            PeriodTab("All time", selected is DesktopReplayScope.AllTime) { onSelect(DesktopReplayScope.AllTime) },
+        )
+        Row(
+            Modifier
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color.White.copy(alpha = 0.10f))
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            tabs.forEach { tab ->
+                val background by animateColorAsState(
+                    if (tab.active) Color.White.copy(alpha = 0.92f) else Color.Transparent,
+                    tween(160),
+                    label = "periodChip",
+                )
+                Text(
+                    tab.label,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.W700,
+                    color = if (tab.active) Color.Black else Color.White.copy(alpha = 0.75f),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(background)
+                        .clickable(onClick = tab.onClick)
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                )
+            }
+        }
+
+        AnimatedVisibility(visible = isMonthly) {
+            val activeMonth = (selected as? DesktopReplayScope.Month)?.month ?: currentYm
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                monthList.forEach { ym ->
+                    val chosen = ym == activeMonth
+                    val hasData = ym in recordedSet
+                    val monthName = ym.month.getDisplayName(TextStyle.SHORT, Locale.getDefault())
+                    val text = if (ym.year == currentYm.year) monthName else "$monthName ${ym.year % 100}"
+                    Row(
+                        Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(if (chosen) Color.White else Color.White.copy(alpha = 0.08f))
+                            .clickable { onSelect(DesktopReplayScope.Month(ym)) }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Text(
+                            text = text,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.W700,
+                            color = if (chosen) WrappedCharcoal else Color.White.copy(alpha = if (hasData) 0.9f else 0.45f),
+                        )
+                        if (hasData) {
+                            Box(
+                                Modifier
+                                    .size(5.dp)
+                                    .clip(CircleShape)
+                                    .background(if (chosen) WrappedCoral else WrappedCoral.copy(alpha = 0.85f)),
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }
 
-// ── The credit card ─────────────────────────────────────────────────────────
+private data class PeriodTab(
+    val label: String,
+    val active: Boolean,
+    val onClick: () -> Unit,
+)
 
 // ── Charts ──────────────────────────────────────────────────────────────────
 
@@ -195,18 +472,40 @@ private fun LazyListScope.chart(
     key: String,
     title: String,
     rows: List<DesktopReplayRow>,
+    totalCount: Int,
+    onTop20Click: (() -> Unit)? = null,
     onClick: (Int) -> Unit,
     circular: Boolean = false,
 ) {
     if (rows.isEmpty()) return
     item("$key-title") {
-        Text(
-            title,
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.W800,
-            color = Color.White,
-            modifier = Modifier.padding(start = GUTTER, end = GUTTER, top = 8.dp, bottom = 10.dp),
-        )
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(start = GUTTER, end = GUTTER, top = 8.dp, bottom = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                title,
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.W800,
+                color = Color.White,
+            )
+            if (totalCount > CHART_LENGTH && onTop20Click != null) {
+                Text(
+                    text = "Top ${minOf(totalCount, 20)}",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.W700,
+                    color = WrappedAquaCyan,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.White.copy(alpha = 0.08f))
+                        .clickable(onClick = onTop20Click)
+                        .padding(horizontal = 12.dp, vertical = 5.dp),
+                )
+            }
+        }
     }
     items(rows, key = { "$key-${it.key}" }) { row ->
         ChartRow(row, circular) { onClick(row.rank - 1) }
@@ -220,8 +519,11 @@ private fun ChartRow(row: DesktopReplayRow, circular: Boolean, onClick: () -> Un
     Row(
         Modifier
             .fillMaxWidth()
+            .padding(horizontal = GUTTER - 8.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .desktopHoverWash()
             .clickable(onClick = onClick)
-            .padding(horizontal = GUTTER, vertical = 7.dp),
+            .padding(horizontal = 8.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         RankBadge(row.rank)
@@ -258,8 +560,6 @@ private fun ChartRow(row: DesktopReplayRow, circular: Boolean, onClick: () -> Un
     }
 }
 
-/** Number one is the accent; the rest are quiet, because a chart where every position shouts has
- * no first place. */
 @Composable
 private fun RankBadge(rank: Int) {
     Text(
@@ -271,7 +571,6 @@ private fun RankBadge(rank: Int) {
     )
 }
 
-/** A stand-in cover for a row that has no artwork, coloured from the word itself. */
 @Composable
 private fun InitialTile(text: String, size: Dp, shape: Shape) {
     val hue = (text.hashCode().toFloat() % 360f + 360f) % 360f
@@ -290,10 +589,10 @@ private fun InitialTile(text: String, size: Dp, shape: Shape) {
     }
 }
 
-// ── Tail ────────────────────────────────────────────────────────────────────
+// ── Habits & Streak ─────────────────────────────────────────────────────────
 
 @Composable
-private fun Habits(summary: DesktopReplaySummary) {
+private fun Habits(summary: DesktopReplaySummary, streak: Int) {
     Column(Modifier.padding(horizontal = GUTTER)) {
         Text(
             DesktopStrings["d_listening_shape", "Listening shape"],
@@ -306,6 +605,34 @@ private fun Habits(summary: DesktopReplaySummary) {
             StatTile("SONGS", summary.distinctSongs.toString(), Modifier.weight(1f))
             StatTile("ARTISTS", summary.distinctArtists.toString(), Modifier.weight(1f))
             StatTile("ALBUMS", summary.distinctAlbums.toString(), Modifier.weight(1f))
+        }
+        if (streak > 0) {
+            Spacer(Modifier.height(10.dp))
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color.White.copy(alpha = 0.08f))
+                    .border(1.dp, WrappedCoral.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(Icons.Rounded.LocalFireDepartment, contentDescription = null, tint = WrappedCoral, modifier = Modifier.size(22.dp))
+                Column {
+                    Text(
+                        text = "$streak day listening streak",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.W800,
+                        color = Color.White,
+                    )
+                    Text(
+                        text = "Keep listening daily to grow your streak.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White.copy(alpha = 0.6f),
+                    )
+                }
+            }
         }
         summary.peakHour?.let {
             Spacer(Modifier.height(10.dp))
@@ -353,7 +680,7 @@ private fun Note(text: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun EmptyReplay(period: DesktopReplayPeriod) {
+private fun EmptyReplay(scope: DesktopReplayScope) {
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 36.dp, vertical = 48.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -373,9 +700,10 @@ private fun EmptyReplay(period: DesktopReplayPeriod) {
         )
         Spacer(Modifier.height(8.dp))
         Text(
-            when (period) {
-                DesktopReplayPeriod.THIS_MONTH -> "Nothing this month. Play some music and it will fill up."
-                else -> "Play some music and your Replay will build itself."
+            when (scope) {
+                is DesktopReplayScope.Month, DesktopReplayScope.ThisWeek ->
+                    "Play some music during this period and your Wrapped will fill up."
+                else -> "Play some music and your Wrapped will build itself."
             },
             style = MaterialTheme.typography.bodyMedium,
             color = Color.White.copy(alpha = 0.6f),
@@ -386,7 +714,6 @@ private fun EmptyReplay(period: DesktopReplayPeriod) {
 
 // ── The mesh behind all of it ───────────────────────────────────────────────
 
-/** The artwork's own colours, averaged into a mesh and held still. */
 @Composable
 internal fun DesktopMesh(url: String?) {
     val mesh by produceState<ImageBitmap?>(initialValue = null, key1 = url) {
@@ -411,7 +738,6 @@ internal fun DesktopMesh(url: String?) {
 
 // ── Rows and cards, derived from a summary ──────────────────────────────────
 
-/** One row of a chart. */
 data class DesktopReplayRow(
     val key: String,
     val rank: Int,
@@ -422,12 +748,14 @@ data class DesktopReplayRow(
     val plays: Int,
 )
 
-/** One of the cards along the top of the page. */
+enum class HeroCardKind { MINUTES, ARTIST, SONG, ALBUM }
+
 data class DesktopReplayHeroCard(
     val label: String,
     val value: String,
     val detail: String?,
     val artworkUrl: String?,
+    val kind: HeroCardKind = HeroCardKind.MINUTES,
 )
 
 internal fun DesktopReplaySummary.songRows(limit: Int): List<DesktopReplayRow> =
@@ -449,6 +777,9 @@ internal fun DesktopReplaySummary.artistRows(limit: Int): List<DesktopReplayRow>
 internal fun DesktopReplaySummary.albumRows(limit: Int): List<DesktopReplayRow> =
     albums.take(limit).mapIndexed { index, entry -> entry.toRow(index) }
 
+internal fun DesktopReplaySummary.genreRows(limit: Int): List<DesktopReplayRow> =
+    genres.take(limit).mapIndexed { index, entry -> entry.toRow(index) }
+
 private fun DesktopRankedEntry.toRow(index: Int) = DesktopReplayRow(
     key = title,
     rank = index + 1,
@@ -459,12 +790,6 @@ private fun DesktopRankedEntry.toRow(index: Int) = DesktopReplayRow(
     plays = plays,
 )
 
-/**
- * The headline facts, in the order they are dealt.
- *
- * Minutes leads because it is the one figure that needs no context to mean something. A category
- * with nothing in it is left out rather than shown empty.
- */
 internal fun DesktopReplaySummary.heroCards(): List<DesktopReplayHeroCard> = buildList {
     add(
         DesktopReplayHeroCard(
@@ -472,6 +797,7 @@ internal fun DesktopReplaySummary.heroCards(): List<DesktopReplayHeroCard> = bui
             value = grouped(minutes),
             detail = "${plays(totalPlays)} · ${label.ifBlank { period.chip }}",
             artworkUrl = songs.firstOrNull()?.song?.thumbnailUrl,
+            kind = HeroCardKind.MINUTES,
         ),
     )
     artists.firstOrNull()?.let {
@@ -481,6 +807,7 @@ internal fun DesktopReplaySummary.heroCards(): List<DesktopReplayHeroCard> = bui
                 value = it.title,
                 detail = "${formatListening(it.ms)} · ${plays(it.plays)}",
                 artworkUrl = it.artworkUrl,
+                kind = HeroCardKind.ARTIST,
             ),
         )
     }
@@ -491,6 +818,7 @@ internal fun DesktopReplaySummary.heroCards(): List<DesktopReplayHeroCard> = bui
                 value = it.song.title,
                 detail = "${it.song.artist} · ${plays(it.plays)}",
                 artworkUrl = it.song.thumbnailUrl,
+                kind = HeroCardKind.SONG,
             ),
         )
     }
@@ -501,17 +829,15 @@ internal fun DesktopReplaySummary.heroCards(): List<DesktopReplayHeroCard> = bui
                 value = it.title,
                 detail = listOfNotNull(it.subtitle, formatListening(it.ms)).joinToString(" · "),
                 artworkUrl = it.artworkUrl,
+                kind = HeroCardKind.ALBUM,
             ),
         )
     }
 }
 
-/** `MM/YY` of the first month with anything in it. */
 internal fun DesktopReplaySummary.memberSince(): String? = since
-    ?.let { runCatching { java.time.YearMonth.parse(it) }.getOrNull() }
+    ?.let { runCatching { YearMonth.parse(it) }.getOrNull() }
     ?.let { "%02d/%02d".format(it.monthValue, it.year % 100) }
-
-// ── Formatting ──────────────────────────────────────────────────────────────
 
 internal fun grouped(value: Long): String = String.format(Locale.US, "%,d", value)
 
@@ -536,10 +862,9 @@ private fun formatDay(iso: String): String = runCatching {
     LocalDate.parse(iso).format(DateTimeFormatter.ofPattern("d MMMM", Locale.getDefault()))
 }.getOrDefault(iso)
 
-/** How far down each chart the page goes. A top five is a result; a top ten is a list. */
-private const val CHART_LENGTH = 5
+private val WRAPPED_HUB_PALETTE = listOf(WrappedAcidLime, WrappedAquaCyan, WrappedLavender, WrappedCoral)
 
+private const val CHART_LENGTH = 5
 private const val ROW_ART_PX = 120
 private const val MESH_SOURCE_PX = 120
-/** The page margin, shared with every other page — see [DesktopPageGutter]. */
 private val GUTTER = DesktopPageGutter

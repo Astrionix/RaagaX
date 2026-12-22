@@ -848,9 +848,12 @@ fun RaagaDesktopApp() {
     val downloadInProgress = downloadQueue.keys
     var playlists by remember { mutableStateOf(persistence.playlists()) }
     var statsRevision by remember { mutableStateOf(0L) }
-    var replayPeriod by remember { mutableStateOf(DesktopReplayPeriod.ALL_TIME) }
+    var replayScope by remember { mutableStateOf<DesktopReplayScope>(DesktopReplayScope.AllTime) }
     val replayHolder = remember { DesktopAccounts.active()?.name.orEmpty() }
-    var replaySummary by remember { mutableStateOf(DesktopListeningStats.summary()) }
+    var replaySummary by remember { mutableStateOf(DesktopListeningStats.summaryFor(replayScope)) }
+    var replayAvailableMonths by remember { mutableStateOf(DesktopListeningStats.availableMonths()) }
+    var replayStreak by remember { mutableStateOf(DesktopListeningStats.currentStreak()) }
+    val artistFactsRev by DesktopArtistFacts.revision.collectAsState()
     var statsCountedSongs by remember { mutableStateOf<Set<String>>(emptySet()) }
     var playlistTarget by remember { mutableStateOf<Song?>(null) }
     // One busy flag and one message for every playlist edit: only one of them can be in flight,
@@ -2425,8 +2428,24 @@ fun RaagaDesktopApp() {
             previousPosition = position
         }
     }
-    LaunchedEffect(statsRevision) {
-        replaySummary = withContext(Dispatchers.IO) { DesktopListeningStats.summary(replayPeriod) }
+    val wrappedStoryOpen = overlays.wrappedDeck != null
+    val wrappedYearData = rememberDesktopWrappedYear(
+        active = destination == DesktopDestination.LISTEN_NOW || destination == DesktopDestination.LIBRARY || overlays.replay || wrappedStoryOpen,
+        statsRevision = statsRevision + artistFactsRev.toLong(),
+    )
+    LaunchedEffect(replayScope, statsRevision, artistFactsRev) {
+        val loadedSummary = withContext(Dispatchers.IO) { DesktopListeningStats.summaryFor(replayScope) }
+        val loadedMonths = withContext(Dispatchers.IO) { DesktopListeningStats.availableMonths() }
+        val loadedStreak = withContext(Dispatchers.IO) { DesktopListeningStats.currentStreak() }
+        replaySummary = loadedSummary
+        replayAvailableMonths = loadedMonths
+        replayStreak = loadedStreak
+    }
+    LaunchedEffect(overlays.replay, wrappedStoryOpen, replaySummary.artists) {
+        if (overlays.replay || wrappedStoryOpen) {
+            val topArtists = replaySummary.artists.take(15).map { it.title }
+            if (topArtists.isNotEmpty()) DesktopArtistFacts.noticed(topArtists)
+        }
     }
     DisposableEffect(playbackEngine) {
         onDispose { playbackEngine.release() }
@@ -2484,8 +2503,12 @@ fun RaagaDesktopApp() {
         onUpgradeQuality = null,
     )
 
-    /** Replay counts artists by name, so the page has to be found from the name alone. */
-    fun openArtistByName(name: String) {
+    /** Replay counts artists by name, so the page has to be found from the name alone when id is absent. */
+    fun openArtistByName(name: String, knownBrowseId: String? = null) {
+        if (!knownBrowseId.isNullOrBlank()) {
+            openArtist(knownBrowseId, name)
+            return
+        }
         scope.launch {
             val match = DesktopSearchClient.search(name, SearchFilter.ARTISTS)
                 .getOrDefault(emptyList())
@@ -2495,6 +2518,68 @@ fun RaagaDesktopApp() {
                 ?: return@launch
             openArtist(match.browseId, match.title)
         }
+    }
+
+    fun openAlbumById(browseId: String, title: String, thumbnailUrl: String?) {
+        openCollection(
+            browseId = browseId,
+            fallback = BrowseItem(
+                browseId = browseId,
+                title = title,
+                subtitle = "",
+                thumbnailUrl = thumbnailUrl,
+                type = BrowseType.ALBUM,
+            ),
+        )
+    }
+
+    fun saveWrappedTopPlaylist(title: String, songs: List<Song>) {
+        if (songs.isEmpty()) return
+        val existing = playlists.firstOrNull { it.title == title }
+        val updated = if (existing != null) {
+            playlists.map { if (it.id == existing.id) it.copy(songs = songs) else it }
+        } else {
+            playlists + DesktopPlaylist(title = title, songs = songs)
+        }
+        playlists = updated
+        persistence.savePlaylists(updated)
+    }
+
+    fun openAnnualWrappedStory(startSlide: DesktopWrappedSlide? = null) {
+        scope.launch {
+            val targetYear = wrappedYearData?.year ?: java.time.LocalDate.now().year
+            val data = wrappedYearData ?: withContext(Dispatchers.IO) { DesktopListeningStats.year(targetYear) }
+            val fallbackSummary = if (data.summary.isEmpty) {
+                withContext(Dispatchers.IO) { DesktopListeningStats.summaryFor(DesktopReplayScope.AllTime) }
+            } else {
+                data.summary
+            }
+            if (fallbackSummary.isEmpty) {
+                overlays.replay = true
+                return@launch
+            }
+            val deck = if (!data.summary.isEmpty) {
+                DesktopWrappedDeck.fromYearData(data, replayStreak)
+            } else {
+                DesktopWrappedDeck.fromSummary(fallbackSummary, null, replayStreak, targetYear)
+            }
+            overlays.wrappedStartSlide = startSlide
+            overlays.wrappedDeck = deck
+        }
+    }
+
+    fun openPeriodWrappedStory(startSlide: DesktopWrappedSlide? = null) {
+        if (replaySummary.isEmpty) {
+            overlays.replay = true
+            return
+        }
+        val deck = if (replayScope is DesktopReplayScope.Year && wrappedYearData != null && !wrappedYearData.summary.isEmpty) {
+            DesktopWrappedDeck.fromYearData(wrappedYearData, replayStreak)
+        } else {
+            DesktopWrappedDeck.fromSummary(replaySummary, wrappedYearData, replayStreak)
+        }
+        overlays.wrappedStartSlide = startSlide
+        overlays.wrappedDeck = deck
     }
 
     LaunchedEffect(openedArtist, artistReloads) {
@@ -3049,11 +3134,6 @@ fun RaagaDesktopApp() {
             downloads = (listOf(saved) + downloads.filterNot { it.videoId == saved.videoId }).take(200)
             persistence.saveDownloads(downloads)
         }
-    }
-
-    // The charts are period-filtered at read time, so a different period is a different read.
-    LaunchedEffect(replayPeriod) {
-        replaySummary = withContext(Dispatchers.IO) { DesktopListeningStats.summary(replayPeriod) }
     }
 
     // Re-scanned when the filter or the folder changes, never on first composition.
@@ -3636,6 +3716,11 @@ fun RaagaDesktopApp() {
                     if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                     if (event.key == Key.Escape) {
                         return@onPreviewKeyEvent when {
+                            overlays.wrappedDeck != null -> {
+                                overlays.wrappedDeck = null
+                                overlays.wrappedStartSlide = null
+                                true
+                            }
                             overlays.shortcuts -> {
                                 overlays.shortcuts = false
                                 true
@@ -3842,6 +3927,14 @@ fun RaagaDesktopApp() {
                             }
                         },
                         onSearch = ::search,
+                        wrappedYear = wrappedYearData?.year?.takeIf {
+                            destination == DesktopDestination.LISTEN_NOW &&
+                                openedArtist == null &&
+                                openedCollection == null &&
+                                !overlays.replay &&
+                                overlays.settingsPage == null
+                        },
+                        onOpenWrappedYear = { openAnnualWrappedStory() },
                         onNavigateHome = { selectDestination(DesktopDestination.LISTEN_NOW) },
                         onNavigateExplore = { selectDestination(DesktopDestination.EXPLORE) },
                         onOpenQuickSearch = { overlays.quickSearch = true },
@@ -3867,6 +3960,14 @@ fun RaagaDesktopApp() {
                         localPlaylists = playlists,
                         openedCollectionId = openedCollection?.browseId,
                         likedCount = likedIds.size,
+                        wrappedOpen = overlays.replay,
+                        wrappedMinutes = replaySummary.minutes,
+                        onOpenWrapped = {
+                            openedArtist = null
+                            openedCollection = null
+                            overlays.settingsPage = null
+                            overlays.replay = true
+                        },
                         onDestinationSelected = ::selectDestination,
                         onOpenAccountPlaylist = { openShelfItem(it, PLAYLISTS_SHELF) },
                         onOpenLocalPlaylist = ::openPlaylist,
@@ -4419,6 +4520,13 @@ fun RaagaDesktopApp() {
                                     if (effectiveSong != null) overlays.immersiveLyrics = true
                                 },
                                 onToggleSidebar = ::toggleSidebarCollapsed,
+                                onOpenWrapped = {
+                                    openedArtist = null
+                                    openedCollection = null
+                                    overlays.settingsPage = null
+                                    overlays.replay = true
+                                },
+                                onOpenWrappedStory = { openAnnualWrappedStory() },
                                 onSubmitSearch = { text ->
                                     editQuery(text)
                                     search()
@@ -4468,6 +4576,21 @@ fun RaagaDesktopApp() {
                                 overlays.sidePanel = DesktopSidePanel.LYRICS
                             },
                             onExit = { overlays.immersiveLyrics = false },
+                        )
+                    }
+                    val activeWrappedDeck = overlays.wrappedDeck
+                    if (activeWrappedDeck != null) {
+                        DesktopWrappedStoriesOverlay(
+                            deck = activeWrappedDeck,
+                            initialSlide = overlays.wrappedStartSlide,
+                            initialVolume = volume,
+                            onPauseMainPlayback = { playbackEngine.pause() },
+                            onSaveTopPlaylist = ::saveWrappedTopPlaylist,
+                            savedPlaylistTitles = playlists.map(DesktopPlaylist::title).toSet(),
+                            onClose = {
+                                overlays.wrappedDeck = null
+                                overlays.wrappedStartSlide = null
+                            },
                         )
                     }
                 },
@@ -4807,11 +4930,19 @@ fun RaagaDesktopApp() {
                         }
                         overlays.replay -> DesktopReplayPage(
                             summary = replaySummary,
-                            period = replayPeriod,
+                            scope = replayScope,
+                            availableMonths = replayAvailableMonths,
+                            streak = replayStreak,
+                            annualYearData = wrappedYearData,
                             holder = replayHolder,
-                            onPeriodChange = { replayPeriod = it },
+                            onScopeChange = { replayScope = it },
+                            onOpenStory = { startSlide -> openPeriodWrappedStory(startSlide) },
+                            onOpenAnnualStory = { openAnnualWrappedStory() },
+                            onSaveTopPlaylist = ::saveWrappedTopPlaylist,
+                            savedPlaylistTitles = playlists.map(DesktopPlaylist::title).toSet(),
                             onPlaySong = { playSong(it) },
                             onOpenArtist = ::openArtistByName,
+                            onOpenAlbum = ::openAlbumById,
                             contentPadding = contentPadding,
                         )
                         openedArtist != null -> DesktopArtistPage(
@@ -5159,26 +5290,59 @@ fun RaagaDesktopApp() {
                             onImportSpotifyPlaylist = { overlays.spotifySync = true },
                             onShowAll = { shelf -> libraryShowAll = shelf },
                             replay = {
-                                // The phone's wallet of Replay cards, or nothing until there is
-                                // listening to deal them from.
                                 val cards = remember(replaySummary) { replaySummary.heroCards() }
                                 if (!replaySummary.isEmpty && cards.isNotEmpty()) {
-                                    ShelfRow(
-                                        modifier = Modifier.padding(vertical = 6.dp),
-                                        contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    ) {
-                                        items(cards, key = { it.label }) { card ->
-                                            ReplayCreditCard(
-                                                label = card.label,
-                                                value = card.value,
-                                                detail = card.detail,
-                                                artworkUrl = card.artworkUrl,
-                                                holder = replayHolder,
-                                                memberSince = replaySummary.memberSince(),
-                                                onClick = { overlays.replay = true },
-                                                modifier = Modifier.width(300.dp),
+                                    Column {
+                                        Row(
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = PAGE_GUTTER, vertical = 4.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                text = DesktopStrings["replay", "Wrapped"],
+                                                style = MaterialTheme.typography.titleLarge,
+                                                fontWeight = FontWeight.W800,
+                                                color = Color.White,
                                             )
+                                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                if (wrappedYearData != null && !wrappedYearData.summary.isEmpty) {
+                                                    DesktopReplayYearButton(
+                                                        year = wrappedYearData.year,
+                                                        height = 26.dp,
+                                                        onOpen = { openAnnualWrappedStory() },
+                                                    )
+                                                }
+                                                Text(
+                                                    text = "Open Hub →",
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.W700,
+                                                    color = WrappedAquaCyan,
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(50))
+                                                        .clickable { overlays.replay = true }
+                                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                                )
+                                            }
+                                        }
+                                        ShelfRow(
+                                            modifier = Modifier.padding(vertical = 6.dp),
+                                            contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        ) {
+                                            items(cards, key = { it.label }) { card ->
+                                                ReplayCreditCard(
+                                                    label = card.label,
+                                                    value = card.value,
+                                                    detail = card.detail,
+                                                    artworkUrl = card.artworkUrl,
+                                                    holder = replayHolder,
+                                                    memberSince = replaySummary.memberSince(),
+                                                    onClick = { overlays.replay = true },
+                                                    modifier = Modifier.width(300.dp),
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -5301,6 +5465,8 @@ private fun DesktopTopBar(
     query: String,
     onQueryChange: (String) -> Unit,
     onSearch: () -> Unit,
+    wrappedYear: Int? = null,
+    onOpenWrappedYear: () -> Unit = {},
     onNavigateHome: () -> Unit,
     onNavigateExplore: () -> Unit,
     onOpenQuickSearch: () -> Unit = {},
@@ -5368,6 +5534,13 @@ private fun DesktopTopBar(
                         ),
                     contentScale = ContentScale.Fit,
                 )
+                if (wrappedYear != null) {
+                    DesktopReplayYearButton(
+                        year = wrappedYear,
+                        height = 26.dp,
+                        onOpen = onOpenWrappedYear,
+                    )
+                }
                 DesktopToolbarButton(
                     onClick = onBack,
                     enabled = canGoBack,
@@ -5753,6 +5926,9 @@ private fun DesktopSidebar(
     localPlaylists: List<DesktopPlaylist>,
     openedCollectionId: String?,
     likedCount: Int,
+    wrappedOpen: Boolean = false,
+    wrappedMinutes: Long = 0L,
+    onOpenWrapped: () -> Unit = {},
     onDestinationSelected: (DesktopDestination) -> Unit,
     onOpenAccountPlaylist: (ShelfItem) -> Unit,
     onOpenLocalPlaylist: (DesktopPlaylist) -> Unit,
@@ -5778,6 +5954,10 @@ private fun DesktopSidebar(
     val showLikedInSidebar = remember(sidebarSearchQuery) {
         val q = sidebarSearchQuery.trim().lowercase()
         q.isBlank() || "liked songs".contains(q)
+    }
+    val showWrappedInSidebar = remember(sidebarSearchQuery) {
+        val q = sidebarSearchQuery.trim().lowercase()
+        q.isBlank() || "wrapped".contains(q) || "replay".contains(q)
     }
     val showLocalMusicInSidebar = remember(sidebarSearchQuery) {
         val q = sidebarSearchQuery.trim().lowercase()
@@ -5926,6 +6106,55 @@ private fun DesktopSidebar(
                                             imageVector = RaagaIcons.HeartFilled,
                                             contentDescription = "Liked Songs",
                                             tint = Color.White,
+                                            modifier = Modifier.size(22.dp),
+                                        )
+                                    }
+                                }
+                            }
+
+                            item(key = "col:wrapped") {
+                                TooltipArea(
+                                    tooltip = {
+                                        Surface(
+                                            shape = RoundedCornerShape(4.dp),
+                                            color = Color(0xFF282828),
+                                            shadowElevation = 4.dp,
+                                        ) {
+                                            Text(
+                                                text = if (wrappedMinutes > 0L) "Wrapped • ${grouped(wrappedMinutes)} min" else "Wrapped",
+                                                color = Color.White,
+                                                fontSize = 12.sp,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                            )
+                                        }
+                                    },
+                                    delayMillis = 300,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(
+                                                Brush.linearGradient(
+                                                    listOf(
+                                                        Color(0xFFC6F5B3),
+                                                        Color(0xFF9DF0F6),
+                                                        Color(0xFFC4A7FF),
+                                                        Color(0xFFFBA299),
+                                                    ),
+                                                ),
+                                            )
+                                            .then(
+                                                if (wrappedOpen) Modifier.border(1.5.dp, Color.White, RoundedCornerShape(4.dp))
+                                                else Modifier
+                                            )
+                                            .clickable(onClick = onOpenWrapped),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.AutoAwesome,
+                                            contentDescription = "Wrapped",
+                                            tint = Color(0xFF141416),
                                             modifier = Modifier.size(22.dp),
                                         )
                                     }
@@ -6410,6 +6639,7 @@ private fun DesktopSidebar(
                     // 4. Scrollable Library List with spring-animated floating SidebarPlate
                     val expandedScrollState = rememberLazyListState()
                     val activeSidebarKey = when {
+                        wrappedOpen -> "wrapped"
                         destination == DesktopDestination.LIKED_SONGS -> "liked"
                         openedCollectionId != null -> "col:$openedCollectionId"
                         destination == DesktopDestination.LOCAL_MUSIC -> "local_music"
@@ -6494,6 +6724,75 @@ private fun DesktopSidebar(
                                                     overflow = TextOverflow.Ellipsis,
                                                 )
                                             }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Wrapped Hub item
+                            if (showWrappedInSidebar) {
+                                item(key = "pinned:wrapped") {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .markSidebarPlate(sidebarPlate, "wrapped")
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .desktopHoverWash()
+                                            .clickable(onClick = onOpenWrapped)
+                                            .padding(horizontal = 2.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .padding(start = 6.dp)
+                                                .size(48.dp)
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .background(
+                                                    Brush.linearGradient(
+                                                        listOf(
+                                                            Color(0xFFC6F5B3),
+                                                            Color(0xFF9DF0F6),
+                                                            Color(0xFFC4A7FF),
+                                                            Color(0xFFFBA299),
+                                                        ),
+                                                    ),
+                                                ),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.AutoAwesome,
+                                                contentDescription = null,
+                                                tint = Color(0xFF141416),
+                                                modifier = Modifier.size(22.dp),
+                                            )
+                                        }
+                                        Spacer(Modifier.width(10.dp))
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .padding(end = 6.dp),
+                                            verticalArrangement = Arrangement.Center,
+                                        ) {
+                                            Text(
+                                                text = DesktopStrings["replay", "Wrapped"],
+                                                color = if (wrappedOpen) Color(0xFF1DB954) else Color.White,
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 13.5.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Spacer(Modifier.height(3.dp))
+                                            Text(
+                                                text = if (wrappedMinutes > 0L) {
+                                                    "${grouped(wrappedMinutes)} min listened"
+                                                } else {
+                                                    "Your listening story"
+                                                },
+                                                color = Color.White.copy(alpha = 0.60f),
+                                                fontSize = 12.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
                                         }
                                     }
                                 }
@@ -6748,6 +7047,7 @@ private fun DesktopSidebar(
                                 filteredAccountPlaylists.isEmpty() &&
                                 filteredLocalPlaylists.isEmpty() &&
                                 !showLikedInSidebar &&
+                                !showWrappedInSidebar &&
                                 !showLocalMusicInSidebar &&
                                 !"downloads".contains(sidebarSearchQuery.trim().lowercase())
                             ) {
@@ -8939,7 +9239,7 @@ private fun DesktopSettingsScreen(
                                             if (crossfadeSeconds == 0) "Off" else "${crossfadeSeconds}s",
                                             color = DesktopSecondary,
                                             style = MaterialTheme.typography.bodySmall,
-                                        )
+                     )
                                     }
                                 }
                                 Spacer(Modifier.height(8.dp))

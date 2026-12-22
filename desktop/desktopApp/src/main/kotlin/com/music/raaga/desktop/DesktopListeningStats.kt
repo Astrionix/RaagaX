@@ -50,6 +50,7 @@ data class DesktopReplaySummary(
     val songs: List<DesktopReplayEntry> = emptyList(),
     val artists: List<DesktopRankedEntry> = emptyList(),
     val albums: List<DesktopRankedEntry> = emptyList(),
+    val genres: List<DesktopRankedEntry> = emptyList(),
     val hourOfDay: List<Long> = List(24) { 0L },
     /** `YYYY-MM-DD` of the day with the most listening. */
     val busiestDay: String? = null,
@@ -68,6 +69,68 @@ data class DesktopReplaySummary(
 
     val peakHour: Int?
         get() = hourOfDay.withIndex().filter { it.value > 0 }.maxByOrNull { it.value }?.index
+
+    fun topSongForGenre(
+        genre: String,
+        genresOf: (String) -> List<String> = DesktopArtistFacts::genresFor,
+    ): Song? {
+        val matchingArtists = artists
+            .asSequence()
+            .filter { genre in genresOf(it.title) }
+            .map { it.title.trim().lowercase(Locale.ROOT) }
+            .toSet()
+        if (matchingArtists.isEmpty()) return null
+        return songs.firstOrNull { entry ->
+            DesktopListeningStats.primaryArtist(entry.song.artist)
+                .trim().lowercase(Locale.ROOT) in matchingArtists
+        }?.song
+    }
+}
+
+/** One month's top track inside an annual summary. */
+data class DesktopReplayMonthTop(
+    val month: YearMonth,
+    val entry: DesktopReplayEntry,
+)
+
+/** Everything an annual Wrapped deck draws for one calendar year. */
+data class DesktopReplayYearData(
+    val year: Int,
+    val summary: DesktopReplaySummary,
+    val dayMs: Map<String, Long>,
+    val monthTops: List<DesktopReplayMonthTop>,
+    val busiestDaySong: Song?,
+)
+
+/** Fine-grained period selector for the Wrapped hub and story mode. */
+sealed interface DesktopReplayScope {
+    data object ThisWeek : DesktopReplayScope
+    data class Month(val month: YearMonth) : DesktopReplayScope
+    data class Year(val year: Int) : DesktopReplayScope
+    data object AllTime : DesktopReplayScope
+
+    fun covers(monthKey: String, today: LocalDate): Boolean = when (this) {
+        ThisWeek -> monthKey == YearMonth.from(today).toString()
+        is Month -> monthKey == month.toString()
+        is Year -> monthKey.startsWith("$year-")
+        AllTime -> true
+    }
+
+    fun toLegacyPeriod(): DesktopReplayPeriod = when (this) {
+        ThisWeek, is Month -> DesktopReplayPeriod.THIS_MONTH
+        is Year -> DesktopReplayPeriod.THIS_YEAR
+        AllTime -> DesktopReplayPeriod.ALL_TIME
+    }
+
+    fun label(today: LocalDate): String = when (this) {
+        ThisWeek -> "This week"
+        is Month -> {
+            val base = month.month.name.lowercase(Locale.ROOT).replaceFirstChar(Char::uppercase)
+            if (month.year == today.year) base else "$base ${month.year}"
+        }
+        is Year -> year.toString()
+        AllTime -> "All time"
+    }
 }
 
 /**
@@ -87,6 +150,7 @@ object DesktopListeningStats {
         val tracks: MutableMap<String, DesktopReplayEntry> = LinkedHashMap(),
         val hours: LongArray = LongArray(24),
         val days: MutableMap<String, Long> = LinkedHashMap(),
+        val trackDays: MutableMap<String, MutableMap<String, Long>> = LinkedHashMap(),
     )
 
     fun record(song: Song, playedMs: Long, countsAsPlay: Boolean) {
@@ -106,12 +170,80 @@ object DesktopListeningStats {
             bucket.hours[at.hour] += added
             val day = at.toLocalDate().toString()
             bucket.days[day] = (bucket.days[day] ?: 0L) + added
+            if (added > 0L) {
+                val perDay = bucket.trackDays.getOrPut(song.videoId) { LinkedHashMap() }
+                perDay[day] = (perDay[day] ?: 0L) + added
+            }
             write(buckets.values.toList())
         }
     }
 
     fun summary(period: DesktopReplayPeriod = DesktopReplayPeriod.ALL_TIME): DesktopReplaySummary =
-        synchronized(lock) { summarise(read(), period, LocalDate.now()) }
+        synchronized(lock) {
+            summarise(
+                buckets = read(),
+                period = period,
+                today = LocalDate.now(),
+                artistImageFor = DesktopArtistFacts::imageFor,
+                artistBrowseIdFor = DesktopArtistFacts::browseIdFor,
+                genresFor = DesktopArtistFacts::genresFor,
+            )
+        }
+
+    fun summaryFor(scope: DesktopReplayScope, today: LocalDate = LocalDate.now()): DesktopReplaySummary =
+        synchronized(lock) {
+            summariseScope(
+                buckets = read(),
+                scope = scope,
+                today = today,
+                artistImageFor = DesktopArtistFacts::imageFor,
+                artistBrowseIdFor = DesktopArtistFacts::browseIdFor,
+                genresFor = DesktopArtistFacts::genresFor,
+            )
+        }
+
+    fun year(year: Int, today: LocalDate = LocalDate.now()): DesktopReplayYearData =
+        synchronized(lock) {
+            buildYearData(
+                buckets = read(),
+                year = year,
+                today = today,
+                artistImageFor = DesktopArtistFacts::imageFor,
+                artistBrowseIdFor = DesktopArtistFacts::browseIdFor,
+                genresFor = DesktopArtistFacts::genresFor,
+            )
+        }
+
+    fun availableMonths(): List<YearMonth> = synchronized(lock) {
+        read()
+            .asSequence()
+            .filter { it.month != LEGACY_MONTH && it.tracks.isNotEmpty() }
+            .mapNotNull { runCatching { YearMonth.parse(it.month) }.getOrNull() }
+            .sorted()
+            .toList()
+    }
+
+    fun availableYears(): List<Int> = availableMonths().map(YearMonth::getYear).distinct().sorted()
+
+    fun currentStreak(today: LocalDate = LocalDate.now()): Int = synchronized(lock) {
+        streakFromBuckets(read(), today)
+    }
+
+    internal fun streakFromBuckets(buckets: List<Bucket>, today: LocalDate): Int {
+        val dayMs = HashMap<String, Long>()
+        buckets.forEach { b ->
+            b.days.forEach { (day, ms) ->
+                if (ms > 0L) dayMs[day] = (dayMs[day] ?: 0L) + ms
+            }
+        }
+        var cursor = if ((dayMs[today.toString()] ?: 0L) > 0L) today else today.minusDays(1)
+        var streak = 0
+        while ((dayMs[cursor.toString()] ?: 0L) > 0L) {
+            streak++
+            cursor = cursor.minusDays(1)
+        }
+        return streak
+    }
 
     /** Everything recorded, thrown away. */
     fun clear() = synchronized(lock) {
@@ -129,8 +261,28 @@ object DesktopListeningStats {
         buckets: List<Bucket>,
         period: DesktopReplayPeriod,
         today: LocalDate,
+        artistImageFor: (String) -> String? = { null },
+        artistBrowseIdFor: (String) -> String? = { null },
+        genresFor: (String) -> List<String> = { emptyList() },
     ): DesktopReplaySummary {
-        val inPeriod = buckets.filter { period.covers(it.month, today) }
+        val scope = when (period) {
+            DesktopReplayPeriod.THIS_MONTH -> DesktopReplayScope.Month(YearMonth.from(today))
+            DesktopReplayPeriod.THIS_YEAR -> DesktopReplayScope.Year(today.year)
+            DesktopReplayPeriod.ALL_TIME -> DesktopReplayScope.AllTime
+        }
+        return summariseScope(buckets, scope, today, artistImageFor, artistBrowseIdFor, genresFor)
+            .copy(period = period, label = labelFor(period, today))
+    }
+
+    internal fun summariseScope(
+        buckets: List<Bucket>,
+        scope: DesktopReplayScope,
+        today: LocalDate,
+        artistImageFor: (String) -> String? = { null },
+        artistBrowseIdFor: (String) -> String? = { null },
+        genresFor: (String) -> List<String> = { emptyList() },
+    ): DesktopReplaySummary {
+        val inPeriod = buckets.filter { scope.covers(it.month, today) }
         val entries = inPeriod.flatMap { it.tracks.values }
             .groupBy { it.song.videoId }
             .map { (_, plays) ->
@@ -150,46 +302,164 @@ object DesktopListeningStats {
         }
         val busiest = days.maxByOrNull { it.value }
 
+        val rankedArtists = rankArtists(entries, artistImageFor, artistBrowseIdFor)
+        val rankedAlbums = rankAlbums(entries)
+        val rankedGenres = rankGenres(rankedArtists, genresFor)
+
         return DesktopReplaySummary(
-            period = period,
-            label = labelFor(period, today),
+            period = scope.toLegacyPeriod(),
+            label = scope.label(today),
             totalMs = entries.sumOf(DesktopReplayEntry::listenedMs),
             totalPlays = entries.sumOf(DesktopReplayEntry::plays),
             songs = entries.sortedByDescending(DesktopReplayEntry::listenedMs),
-            artists = rank(entries) { it.song.artist.ifBlank { "Unknown Artist" } },
-            albums = rank(entries) { it.song.albumName?.takeIf(String::isNotBlank) ?: "Unknown Album" },
+            artists = rankedArtists,
+            albums = rankedAlbums,
+            genres = rankedGenres,
             hourOfDay = hours.toList(),
             busiestDay = busiest?.key,
             busiestDayMs = busiest?.value ?: 0L,
             distinctSongs = entries.size,
-            distinctArtists = entries.map { it.song.artist.ifBlank { "Unknown Artist" } }.distinct().size,
+            distinctArtists = rankedArtists.size,
             distinctAlbums = entries.mapNotNull { it.song.albumName?.takeIf(String::isNotBlank) }.distinct().size,
             since = buckets.map(Bucket::month).filter { it != LEGACY_MONTH }.minOrNull(),
         )
     }
 
+    internal fun buildYearData(
+        buckets: List<Bucket>,
+        year: Int,
+        today: LocalDate,
+        artistImageFor: (String) -> String? = { null },
+        artistBrowseIdFor: (String) -> String? = { null },
+        genresFor: (String) -> List<String> = { emptyList() },
+    ): DesktopReplayYearData {
+        val yearBuckets = buckets.filter { it.month.startsWith("$year-") }
+        val summary = summariseScope(
+            buckets = yearBuckets,
+            scope = DesktopReplayScope.Year(year),
+            today = today,
+            artistImageFor = artistImageFor,
+            artistBrowseIdFor = artistBrowseIdFor,
+            genresFor = genresFor,
+        )
+        val dayMs = LinkedHashMap<String, Long>()
+        yearBuckets.forEach { b ->
+            b.days.forEach { (day, ms) ->
+                if (ms > 0L) dayMs[day] = (dayMs[day] ?: 0L) + ms
+            }
+        }
+        val monthTops = yearBuckets
+            .mapNotNull { b -> runCatching { YearMonth.parse(b.month) }.getOrNull()?.let { it to b } }
+            .sortedBy { it.first }
+            .mapNotNull { (ym, b) ->
+                val monthSummary = summariseScope(
+                    buckets = listOf(b),
+                    scope = DesktopReplayScope.Month(ym),
+                    today = today,
+                    artistImageFor = artistImageFor,
+                    artistBrowseIdFor = artistBrowseIdFor,
+                    genresFor = genresFor,
+                )
+                monthSummary.songs.firstOrNull()?.let { DesktopReplayMonthTop(ym, it) }
+            }
+        val busiestDay = summary.busiestDay
+        val busiestSong = if (busiestDay != null) {
+            val busiestYm = busiestDay.take(7)
+            val candidateBuckets = yearBuckets.filter { it.month == busiestYm }
+            val byId = LinkedHashMap<String, Long>()
+            candidateBuckets.forEach { b ->
+                b.trackDays.forEach { (videoId, daysMap) ->
+                    val ms = daysMap[busiestDay] ?: 0L
+                    if (ms > 0L) byId[videoId] = (byId[videoId] ?: 0L) + ms
+                }
+            }
+            val topId = byId.maxByOrNull { it.value }?.key
+            if (topId != null) {
+                summary.songs.firstOrNull { it.song.videoId == topId }?.song
+            } else {
+                monthTops.firstOrNull { it.month.toString() == busiestYm }?.entry?.song
+                    ?: summary.songs.firstOrNull()?.song
+            }
+        } else {
+            null
+        }
+        return DesktopReplayYearData(
+            year = year,
+            summary = summary,
+            dayMs = dayMs,
+            monthTops = monthTops,
+            busiestDaySong = busiestSong,
+        )
+    }
+
     /** The credit as the lead artist, not the whole billing — a guest verse is not a chart entry. */
     internal fun primaryArtist(credit: String): String =
-        credit.split(",", "&", " feat.", " ft.", " x ", " × ")
+        credit.split(",", "&", " feat.", " ft.", " featuring ", " x ", " × ")
             .firstOrNull()?.trim()?.takeIf(String::isNotBlank) ?: credit.trim()
 
-    private fun rank(
+    private fun rankArtists(
         entries: List<DesktopReplayEntry>,
-        by: (DesktopReplayEntry) -> String,
+        artistImageFor: (String) -> String?,
+        artistBrowseIdFor: (String) -> String?,
     ): List<DesktopRankedEntry> = entries
-        .groupBy(by)
+        .groupBy { primaryArtist(it.song.artist.ifBlank { "Unknown Artist" }) }
         .map { (name, plays) ->
             val lead = plays.maxByOrNull(DesktopReplayEntry::listenedMs)?.song
             DesktopRankedEntry(
                 title = name,
                 subtitle = null,
-                artworkUrl = lead?.thumbnailUrl,
-                browseId = null,
+                artworkUrl = artistImageFor(name) ?: lead?.thumbnailUrl,
+                browseId = lead?.artistId ?: artistBrowseIdFor(name),
                 ms = plays.sumOf(DesktopReplayEntry::listenedMs),
                 plays = plays.sumOf(DesktopReplayEntry::plays),
             )
         }
         .sortedByDescending(DesktopRankedEntry::ms)
+
+    private fun rankAlbums(entries: List<DesktopReplayEntry>): List<DesktopRankedEntry> = entries
+        .groupBy { it.song.albumName?.takeIf(String::isNotBlank) ?: "Unknown Album" }
+        .map { (name, plays) ->
+            val lead = plays.maxByOrNull(DesktopReplayEntry::listenedMs)?.song
+            DesktopRankedEntry(
+                title = name,
+                subtitle = if (name == "Unknown Album") null else lead?.artist?.takeIf(String::isNotBlank),
+                artworkUrl = lead?.thumbnailUrl,
+                browseId = plays.firstNotNullOfOrNull { it.song.albumId },
+                ms = plays.sumOf(DesktopReplayEntry::listenedMs),
+                plays = plays.sumOf(DesktopReplayEntry::plays),
+            )
+        }
+        .sortedByDescending(DesktopRankedEntry::ms)
+
+    private fun rankGenres(
+        artists: List<DesktopRankedEntry>,
+        genresFor: (String) -> List<String>,
+    ): List<DesktopRankedEntry> {
+        if (artists.isEmpty()) return emptyList()
+        data class Acc(var ms: Long = 0L, var plays: Int = 0, var art: String? = null)
+        val map = LinkedHashMap<String, Acc>()
+        artists.forEach { artist ->
+            val genres = genresFor(artist.title)
+            genres.forEach { genre ->
+                val acc = map.getOrPut(genre) { Acc(art = artist.artworkUrl) }
+                acc.ms += artist.ms
+                acc.plays += artist.plays
+                if (acc.art == null) acc.art = artist.artworkUrl
+            }
+        }
+        return map.entries
+            .map { (genre, acc) ->
+                DesktopRankedEntry(
+                    title = genre,
+                    subtitle = null,
+                    artworkUrl = acc.art,
+                    browseId = null,
+                    ms = acc.ms,
+                    plays = acc.plays,
+                )
+            }
+            .sortedWith(compareByDescending<DesktopRankedEntry> { it.plays }.thenByDescending { it.ms })
+    }
 
     private fun labelFor(period: DesktopReplayPeriod, today: LocalDate): String = when (period) {
         DesktopReplayPeriod.THIS_MONTH ->
@@ -251,6 +521,11 @@ object DesktopListeningStats {
                 bucket.days.forEach { (day, ms) ->
                     if (ms > 0L) append(encodeDay(bucket.month, day, ms)).append('\n')
                 }
+                bucket.trackDays.forEach { (videoId, daysMap) ->
+                    daysMap.forEach { (day, ms) ->
+                        if (ms > 0L) append(encodeTrackDay(bucket.month, videoId, day, ms)).append('\n')
+                    }
+                }
             }
         }
         DesktopPreferenceChunks.write(preferences, KEY_BUCKETS, text)
@@ -288,6 +563,12 @@ object DesktopListeningStats {
                 val day = fields.getOrNull(2)?.takeIf(String::isNotBlank) ?: return
                 bucket.days[day] = fields.getOrNull(3)?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
             }
+            ROW_TRACK_DAY -> {
+                val id = fields.getOrNull(2)?.takeIf(String::isNotBlank) ?: return
+                val day = fields.getOrNull(3)?.takeIf(String::isNotBlank) ?: return
+                val ms = fields.getOrNull(4)?.toLongOrNull()?.coerceAtLeast(0L) ?: return
+                bucket.trackDays.getOrPut(id) { LinkedHashMap() }[day] = ms
+            }
         }
     }
 
@@ -310,6 +591,9 @@ object DesktopListeningStats {
 
     private fun encodeDay(month: String, day: String, ms: Long) =
         listOf(month, ROW_DAY, day, ms.toString()).joinToString("|", transform = ::encodeField)
+
+    private fun encodeTrackDay(month: String, videoId: String, day: String, ms: Long) =
+        listOf(month, ROW_TRACK_DAY, videoId, day, ms.toString()).joinToString("|", transform = ::encodeField)
 
     private fun decodeLegacy(value: String): DesktopReplayEntry? {
         val fields = value.split('|').map(::decodeField)
@@ -342,6 +626,7 @@ object DesktopListeningStats {
     private const val ROW_TRACK = "t"
     private const val ROW_HOUR = "h"
     private const val ROW_DAY = "d"
+    private const val ROW_TRACK_DAY = "td"
     private const val KEY_BUCKETS = "buckets"
     private const val KEY_ENTRIES = "entries"
 }
