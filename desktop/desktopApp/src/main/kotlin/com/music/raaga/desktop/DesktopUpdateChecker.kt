@@ -208,15 +208,37 @@ internal object DesktopUpdateChecker {
             when {
                 os.contains("win") -> {
                     val filePath = file.absolutePath
-                    val appExe = ProcessHandle.current().info().command().orElse(
-                        File(System.getenv("LOCALAPPDATA") ?: "", "Raaga\\Raaga.exe").absolutePath
-                    )
-                    val cmd = if (file.name.endsWith(".msi", ignoreCase = true)) {
-                        "timeout /t 2 /nobreak >nul & start /wait \"\" msiexec /i \"$filePath\" MSIRESTARTMANAGERCONTROL=Disable & start \"\" \"$appExe\""
+                    val localAppData = System.getenv("LOCALAPPDATA").orEmpty()
+                    val canonicalExe = File(localAppData, "Raaga\\Raaga.exe").absolutePath
+                    val fallbackExe = ProcessHandle.current().info().command().orElse(canonicalExe)
+                    val installCmd = if (file.name.endsWith(".msi", ignoreCase = true)) {
+                        "start /wait \"\" msiexec /i \"$filePath\" MSIRESTARTMANAGERCONTROL=Disable"
                     } else {
-                        "timeout /t 2 /nobreak >nul & start /wait \"\" \"$filePath\" & start \"\" \"$appExe\""
+                        "start /wait \"\" \"$filePath\""
                     }
-                    ProcessBuilder("cmd.exe", "/c", cmd).start()
+                    // Write a tiny batch runner instead of nesting quotes inside `cmd.exe /c`
+                    // (which mangles multiple quoted paths and triggers `timeout` stdin errors).
+                    // Prefer %LOCALAPPDATA%\Raaga\Raaga.exe after install so WiX and RaagaSetup
+                    // upgrades always launch the newly installed build rather than a stale copy.
+                    val scriptDir = File(System.getProperty("java.io.tmpdir"), "RaagaUpdates").apply { mkdirs() }
+                    val script = File(scriptDir, "raaga-apply-update.cmd")
+                    script.writeText(
+                        buildString {
+                            appendLine("@echo off")
+                            appendLine("ping -n 3 127.0.0.1 >nul")
+                            appendLine(installCmd)
+                            appendLine("set \"TARGET=$canonicalExe\"")
+                            appendLine("if not exist \"%TARGET%\" set \"TARGET=$fallbackExe\"")
+                            appendLine("if exist \"%TARGET%\" start \"\" \"%TARGET%\"")
+                            appendLine("del /f /q \"$filePath\" >nul 2>&1")
+                            appendLine("del /f /q \"%~f0\" >nul 2>&1")
+                        },
+                    )
+                    ProcessBuilder("cmd.exe", "/c", script.absolutePath)
+                        .redirectInput(ProcessBuilder.Redirect.DISCARD)
+                        .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                        .redirectError(ProcessBuilder.Redirect.DISCARD)
+                        .start()
                 }
                 os.contains("mac") -> {
                     ProcessBuilder("open", file.absolutePath).start()
@@ -230,6 +252,30 @@ internal object DesktopUpdateChecker {
         } catch (e: Exception) {
             _downloadState.value = DownloadState.Failed("Failed to launch installer: ${e.message}")
         }
+    }
+
+    /** Strips raw Markdown syntax from GitHub release notes and truncates on a clean boundary. */
+    internal fun formatReleaseNotes(raw: String, maxChars: Int = 900): String {
+        val cleanedLines = raw.lineSequence()
+            .map { line ->
+                var s = line.trim()
+                if (s == "---" || s == "***" || s == "___") return@map ""
+                s = s.replace(Regex("^#{1,6}\\s+"), "")
+                s = s.replace(Regex("^[-*]\\s+"), "• ")
+                s = s.replace("**", "").replace("__", "").replace("`", "")
+                s = s.replace(Regex("\\[([^\\]]+)]\\(([^)]+)\\)"), "$1")
+                s.trim()
+            }
+            .toList()
+        val collapsed = buildList<String> {
+            for (line in cleanedLines) {
+                if (line.isEmpty() && (isEmpty() || last().isEmpty())) continue
+                add(line)
+            }
+        }.joinToString("\n").trim()
+        if (collapsed.length <= maxChars) return collapsed
+        val cut = collapsed.lastIndexOf(' ', maxChars).takeIf { it > maxChars / 2 } ?: maxChars
+        return collapsed.substring(0, cut).trimEnd(',', ';', ':', '.', '-', ' ') + "…"
     }
 
     private class Parsed(val parts: List<Int>, val preRelease: Boolean)

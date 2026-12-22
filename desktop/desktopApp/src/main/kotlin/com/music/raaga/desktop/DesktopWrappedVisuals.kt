@@ -73,9 +73,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.ImageShader
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.TileMode
-import androidx.compose.ui.graphics.asSkiaBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -179,8 +179,11 @@ internal fun WrappedBackdrop(
 
     val grainBrush = remember {
         ShaderBrush(
-            org.jetbrains.skia.Image.makeFromBitmap(WrappedGrainPattern.tile.asSkiaBitmap())
-                .makeShader(org.jetbrains.skia.FilterTileMode.REPEAT, org.jetbrains.skia.FilterTileMode.REPEAT),
+            ImageShader(
+                WrappedGrainPattern.tile,
+                TileMode.Repeated,
+                TileMode.Repeated,
+            ),
         )
     }
 

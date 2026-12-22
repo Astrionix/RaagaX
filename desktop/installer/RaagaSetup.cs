@@ -157,7 +157,6 @@ namespace RaagaSetup
 #endif
             return System.IO.Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "Programs",
                 Program.AppName
             );
         }
@@ -485,7 +484,11 @@ namespace RaagaSetup
             {
                 if (onProgress != null) onProgress(0.68, "Removing local cache & data...");
                 TryDeleteDirectory(System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), Program.AppName));
-                TryDeleteDirectory(System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), Program.AppName));
+                string localDataDir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), Program.AppName);
+                if (!string.Equals(localDataDir.TrimEnd('\\'), (installDir ?? "").TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+                {
+                    TryDeleteDirectory(localDataDir);
+                }
             }
 
             if (onProgress != null) onProgress(0.85, "Cleaning installation folder...");

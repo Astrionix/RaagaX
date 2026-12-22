@@ -597,16 +597,20 @@ fun RaagaDesktopApp() {
                     availableUpdate = null
                 }
             },
+            shape = RoundedCornerShape(22.dp),
+            containerColor = Color(0xFF181A1F),
+            titleContentColor = Color.White,
+            textContentColor = Color(0xFFD6D8DC),
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
                         imageVector = Icons.Rounded.Download,
                         contentDescription = null,
-                        tint = Color(0xFF1DB954),
+                        tint = DesktopSettingsGreen,
                         modifier = Modifier.size(20.dp),
                     )
                     Spacer(Modifier.width(8.dp))
-                    Text("Raaga Update Available: v${update.version}")
+                    Text("Raaga Update Available: v${update.version}", fontWeight = FontWeight.SemiBold)
                 }
             },
             text = {
@@ -614,21 +618,41 @@ fun RaagaDesktopApp() {
                     when (val state = updateDownloadState) {
                         is DesktopUpdateChecker.DownloadState.Idle -> {
                             Text(
-                                "Raaga ${update.version} is out — you have ${DesktopUpdateChecker.currentVersion}." +
-                                    (update.notes?.takeIf { it.isNotBlank() }?.let { "\n\n${it.take(500)}" } ?: ""),
+                                "Raaga ${update.version} is out — you have ${DesktopUpdateChecker.currentVersion}.",
                                 style = MaterialTheme.typography.bodyMedium,
+                                color = Color.White,
+                                fontWeight = FontWeight.Medium,
                             )
+                            val notesText = update.notes?.takeIf { it.isNotBlank() }?.let {
+                                DesktopUpdateChecker.formatReleaseNotes(it)
+                            }
+                            if (!notesText.isNullOrBlank()) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 240.dp)
+                                        .verticalScroll(rememberScrollState()),
+                                ) {
+                                    Text(
+                                        notesText,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color(0xFFBFC3CC),
+                                        lineHeight = 19.sp,
+                                    )
+                                }
+                            }
                         }
                         is DesktopUpdateChecker.DownloadState.Downloading -> {
                             Text(
                                 "Downloading update in background...",
                                 style = MaterialTheme.typography.bodyMedium,
+                                color = Color.White,
                                 fontWeight = FontWeight.SemiBold,
                             )
                             LinearProgressIndicator(
                                 progress = { state.progress },
                                 modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
-                                color = Color(0xFF1DB954),
+                                color = DesktopSettingsGreen,
                                 trackColor = Color.White.copy(alpha = 0.15f),
                             )
                             Row(
@@ -646,7 +670,7 @@ fun RaagaDesktopApp() {
                                     "${(state.progress * 100).toInt()}%",
                                     style = MaterialTheme.typography.bodySmall,
                                     fontWeight = FontWeight.Bold,
-                                    color = Color(0xFF1DB954),
+                                    color = DesktopSettingsGreen,
                                 )
                             }
                         }
@@ -679,7 +703,7 @@ fun RaagaDesktopApp() {
                                     availableUpdate = null
                                 }
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1DB954)),
+                            colors = ButtonDefaults.buttonColors(containerColor = DesktopSettingsGreen),
                         ) {
                             Text("Download & Install OTA", color = Color.Black, fontWeight = FontWeight.Bold)
                         }
@@ -694,7 +718,7 @@ fun RaagaDesktopApp() {
                     is DesktopUpdateChecker.DownloadState.Ready -> {
                         Button(
                             onClick = { DesktopUpdateChecker.installUpdate(state.file) },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1DB954)),
+                            colors = ButtonDefaults.buttonColors(containerColor = DesktopSettingsGreen),
                         ) {
                             Text("Restart & Install", color = Color.Black, fontWeight = FontWeight.Bold)
                         }
@@ -702,9 +726,9 @@ fun RaagaDesktopApp() {
                     is DesktopUpdateChecker.DownloadState.Failed -> {
                         Button(
                             onClick = { DesktopUpdateChecker.startDownload(update) },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1DB954)),
+                            colors = ButtonDefaults.buttonColors(containerColor = DesktopSettingsGreen),
                         ) {
-                            Text("Retry", color = Color.Black)
+                            Text("Retry", color = Color.Black, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -740,22 +764,26 @@ fun RaagaDesktopApp() {
     manualCheckMessage?.let { msg ->
         AlertDialog(
             onDismissRequest = { manualCheckMessage = null },
+            shape = RoundedCornerShape(22.dp),
+            containerColor = Color(0xFF181A1F),
+            titleContentColor = Color.White,
+            textContentColor = Color(0xFFD6D8DC),
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
                         imageVector = Icons.Rounded.CheckCircle,
                         contentDescription = null,
-                        tint = Color(0xFF1DB954),
+                        tint = DesktopSettingsGreen,
                         modifier = Modifier.size(20.dp),
                     )
                     Spacer(Modifier.width(8.dp))
-                    Text("Updates")
+                    Text("Updates", fontWeight = FontWeight.SemiBold)
                 }
             },
             text = { Text(msg) },
             confirmButton = {
                 TextButton(onClick = { manualCheckMessage = null }) {
-                    Text("OK", color = Color(0xFF1DB954))
+                    Text("OK", color = DesktopSettingsGreen, fontWeight = FontWeight.SemiBold)
                 }
             },
         )
