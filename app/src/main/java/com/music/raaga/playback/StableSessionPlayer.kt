@@ -80,13 +80,11 @@ internal class StableSessionPlayer(
         // SimpleBasePlayer rejects a non-idle, non-ended state over an empty
         // playlist. The delegate reports a Cast/watch receiver's state while
         // the phone's queue can already be empty, so never build that pair.
-        val playbackState = p.playbackState.let { state ->
-            if (timeline.isEmpty && state != Player.STATE_IDLE && state != Player.STATE_ENDED) {
-                Player.STATE_IDLE
-            } else {
-                state
-            }
-        }
+        val (playbackState, isLoading) = normalizeSessionState(
+            timelineEmpty = timeline.isEmpty,
+            rawPlaybackState = p.playbackState,
+            rawIsLoading = p.isLoading,
+        )
         return State.Builder()
             .setAvailableCommands(p.availableCommands)
             .setPlayWhenReady(p.playWhenReady, playWhenReadyReason)
@@ -95,7 +93,7 @@ internal class StableSessionPlayer(
             .setPlayerError(p.playerError)
             .setRepeatMode(p.repeatMode)
             .setShuffleModeEnabled(p.shuffleModeEnabled)
-            .setIsLoading(p.isLoading)
+            .setIsLoading(isLoading)
             .setSeekBackIncrementMs(p.seekBackIncrement)
             .setSeekForwardIncrementMs(p.seekForwardIncrement)
             .setMaxSeekToPreviousPositionMs(p.maxSeekToPreviousPosition)
@@ -287,6 +285,26 @@ internal class StableSessionPlayer(
         }
         return done()
     }
+}
+
+internal fun normalizeSessionState(
+    timelineEmpty: Boolean,
+    rawPlaybackState: Int,
+    rawIsLoading: Boolean,
+): Pair<Int, Boolean> {
+    val playbackState =
+        if (timelineEmpty && rawPlaybackState != Player.STATE_IDLE && rawPlaybackState != Player.STATE_ENDED) {
+            Player.STATE_IDLE
+        } else {
+            rawPlaybackState
+        }
+    // SimpleBasePlayer rejects isLoading=true when playbackState is STATE_IDLE
+    // or STATE_ENDED (including after the empty-timeline clamp above or during
+    // a remote/local handoff).
+    val isLoading = rawIsLoading &&
+        playbackState != Player.STATE_IDLE &&
+        playbackState != Player.STATE_ENDED
+    return playbackState to isLoading
 }
 
 /**
