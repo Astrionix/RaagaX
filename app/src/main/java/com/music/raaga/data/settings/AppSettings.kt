@@ -313,6 +313,7 @@ data class BlockedArtist(
 object AppSettings {
 
     private lateinit var prefs: SharedPreferences
+    private var appContext: Context? = null
 
     /** Only for the Discord, WebDAV and SMB secrets — everything else on here is plain prefs. */
     private lateinit var authStore: AuthStore
@@ -1328,6 +1329,7 @@ object AppSettings {
      * one here was a measurable slice of cold start.
      */
     fun init(context: Context, authStore: AuthStore) {
+        appContext = context.applicationContext
         prefs = context.getSharedPreferences("raaga_settings", Context.MODE_PRIVATE)
         this.authStore = authStore
         moveSecretsOutOfSettings()
@@ -2969,6 +2971,7 @@ object AppSettings {
         }
         pinnedPlaylists.value = updated
         prefs.edit().putString(KEY_PINNED_PLAYLISTS, updated.joinToString(",")).apply()
+        appContext?.let { com.music.raaga.widget.MediaWidgetDashboard.refresh(it) }
         return existing == null
     }
 

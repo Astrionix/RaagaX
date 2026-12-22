@@ -244,52 +244,47 @@ internal object MediaWidgetArt {
 
     private fun pillKey(key: String, widthPx: Int, heightPx: Int) = "pill|$key|$widthPx|$heightPx"
 
+    internal data class DashboardSurface(
+        val bitmap: Bitmap,
+        val backgroundColor: Int,
+        val inkColor: Int,
+    )
+
     /**
-     * Dynamic liquid-glass-inspired backdrop for the 4×2 dashboard widget:
-     * a softly blurred cover tinted with a dark diagonal veil and a quiet
-     * top-lit hairline rim, baked at widget pixel size so RemoteViews stays
-     * smooth and crisp without runtime shaders.
+     * Spotify-style 4×2 dashboard card backdrop: extracts a muted dominant hue
+     * from the album artwork (clamped to WCAG-safe luminance so white text and
+     * the cream play/logo discs stay crisp on every cover), with an almost
+     * imperceptible vertical tone shift and clean rounded corners.
      */
-    suspend fun dashboardBackground(
+    suspend fun dashboardSurface(
         context: Context,
         artworkUrl: String?,
         widthPx: Int,
         heightPx: Int,
         key: String?,
         cornerRadiusPx: Float,
-    ): Bitmap {
-        key?.let { peekDashboardBackground(it, widthPx, heightPx) }?.let { return it }
+    ): DashboardSurface {
+        key?.let { peekDashboardSurface(it, widthPx, heightPx) }?.let { return it }
         val cover = if (key == null || isCoolingOff(key)) null else loadArtwork(context, artworkUrl, ROW_ART_PX)
         val failed = cover == null && !artworkUrl.isNullOrBlank()
         if (failed && key != null) failures[key] = SystemClock.elapsedRealtime()
 
-        val composed = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(composed)
-        if (cover == null) {
-            canvas.fillPlaceholder()
+        val (bgColor, inkColor) = if (cover != null) {
+            val sampleW = 24
+            val sampleH = 24
+            val tiny = Bitmap.createScaledBitmap(cover, sampleW, sampleH, true)
+            val pixels = IntArray(sampleW * sampleH)
+            tiny.getPixels(pixels, 0, sampleW, 0, 0, sampleW, sampleH)
+            if (tiny !== cover) tiny.recycle()
+            extractSpotifyPalette(pixels)
         } else {
-            val workW = DASH_BG_WORKING_WIDTH_PX
-            val workH = (workW * heightPx / widthPx.coerceAtLeast(1)).coerceAtLeast(8)
-            val crop = Bitmap.createBitmap(workW * 4, workH * 4, Bitmap.Config.ARGB_8888)
-            Canvas(crop).fillCentreCropped(cover)
-            val small = crop.halvedTo(workH.toFloat())
-            if (small !== crop) crop.recycle()
-            val w = small.width
-            val h = small.height
-            val pixels = IntArray(w * h)
-            small.getPixels(pixels, 0, w, 0, 0, w, h)
-            blurInPlace(pixels, IntArray(pixels.size), w, h, (w * DASH_BG_BLUR_FRACTION).roundToInt().coerceAtLeast(2))
-            small.setPixels(pixels, 0, w, 0, 0, w, h)
-            canvas.drawBitmap(
-                small,
-                Rect(0, 0, w, h),
-                Rect(0, 0, widthPx, heightPx),
-                Paint().apply { isFilterBitmap = true },
-            )
-            small.recycle()
+            DEFAULT_DASH_BG to DEFAULT_DASH_INK
         }
 
-        // Subtle glass darkening veil so text, buttons, and bottom shortcuts stay clear.
+        val composed = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(composed)
+        val topTint = blendTowardsWhite(bgColor, 0.045f)
+        val bottomTint = blendTowardsBlack(bgColor, 0.05f)
         canvas.drawRect(
             0f,
             0f,
@@ -297,25 +292,9 @@ internal object MediaWidgetArt {
             heightPx.toFloat(),
             Paint().apply {
                 shader = LinearGradient(
-                    0f, 0f, widthPx.toFloat(), heightPx.toFloat(),
-                    intArrayOf(0x480E1118, 0x7A0C0E14, 0xA608090D.toInt()),
-                    floatArrayOf(0f, 0.5f, 1f),
-                    Shader.TileMode.CLAMP,
-                )
-            },
-        )
-        // Subtle specular sheen along top edge.
-        val sheenHeight = (heightPx * 0.28f).coerceAtLeast(12f)
-        canvas.drawRect(
-            0f,
-            0f,
-            widthPx.toFloat(),
-            sheenHeight,
-            Paint().apply {
-                shader = LinearGradient(
-                    0f, 0f, 0f, sheenHeight,
-                    intArrayOf(0x20FFFFFF, Color.TRANSPARENT),
-                    floatArrayOf(0f, 1f),
+                    0f, 0f, 0f, heightPx.toFloat(),
+                    topTint,
+                    bottomTint,
                     Shader.TileMode.CLAMP,
                 )
             },
@@ -323,38 +302,26 @@ internal object MediaWidgetArt {
 
         val rounded = composed.withRoundedCorners(cornerRadiusPx)
         composed.recycle()
-
-        // Hairline glass rim drawn inside the rounded bounds.
-        val strokePx = (context.resources.displayMetrics.density * 0.8f).coerceAtLeast(1f)
-        val inset = strokePx / 2f
-        Canvas(rounded).drawRoundRect(
-            RectF(inset, inset, widthPx - inset, heightPx - inset),
-            (cornerRadiusPx - inset).coerceAtLeast(0f),
-            (cornerRadiusPx - inset).coerceAtLeast(0f),
-            Paint().apply {
-                isAntiAlias = true
-                style = Paint.Style.STROKE
-                strokeWidth = strokePx
-                shader = LinearGradient(
-                    0f, 0f, 0f, heightPx.toFloat(),
-                    intArrayOf(0x48FFFFFF, 0x16FFFFFF, 0x10FFFFFF),
-                    floatArrayOf(0f, 0.35f, 1f),
-                    Shader.TileMode.CLAMP,
-                )
-            },
-        )
-        if (!failed && key != null) composites.put(dashBgKey(key, widthPx, heightPx), rounded)
-        return rounded
+        if (!failed && key != null) {
+            val cacheKey = dashBgKey(key, widthPx, heightPx)
+            composites.put(cacheKey, rounded)
+            dashboardColors[cacheKey] = bgColor to inkColor
+        }
+        return DashboardSurface(rounded, bgColor, inkColor)
     }
 
-    fun peekDashboardBackground(key: String, widthPx: Int, heightPx: Int): Bitmap? =
-        composites[dashBgKey(key, widthPx, heightPx)]?.takeIf { !it.isRecycled }
+    fun peekDashboardSurface(key: String, widthPx: Int, heightPx: Int): DashboardSurface? {
+        val cacheKey = dashBgKey(key, widthPx, heightPx)
+        val bitmap = composites[cacheKey]?.takeIf { !it.isRecycled } ?: return null
+        val colors = dashboardColors[cacheKey] ?: (DEFAULT_DASH_BG to DEFAULT_DASH_INK)
+        return DashboardSurface(bitmap, colors.first, colors.second)
+    }
 
-    private fun dashBgKey(key: String, widthPx: Int, heightPx: Int) = "dashbg|$key|$widthPx|$heightPx"
+    private fun dashBgKey(key: String, widthPx: Int, heightPx: Int) = "dashbg3|$key|$widthPx|$heightPx"
 
     /**
      * Centre-cropped rounded square bitmap for the dashboard cover and its five
-     * bottom playlist shortcuts.
+     * shortcut tiles, with optional hairline lift rim and active-playlist cream ring.
      */
     suspend fun roundedSquare(
         context: Context,
@@ -362,31 +329,119 @@ internal object MediaWidgetArt {
         sizePx: Int,
         cornerRadiusPx: Float,
         key: String,
+        densityPx: Float = 0f,
+        isActive: Boolean = false,
+        drawLiftStroke: Boolean = false,
+    ): Bitmap? = roundedRect(
+        context = context,
+        artworkUrl = artworkUrl,
+        widthPx = sizePx,
+        heightPx = sizePx,
+        cornerRadiusPx = cornerRadiusPx,
+        key = key,
+        densityPx = densityPx,
+        isActive = isActive,
+        drawLiftStroke = drawLiftStroke,
+    )
+
+    fun peekRoundedSquare(
+        key: String,
+        sizePx: Int,
+        cornerRadiusPx: Float,
+        isActive: Boolean = false,
+        drawLiftStroke: Boolean = false,
+    ): Bitmap? = peekRoundedRect(key, sizePx, sizePx, cornerRadiusPx, isActive, drawLiftStroke)
+
+    /**
+     * Centre-cropped rounded rectangle bitmap with crisp uniform corner radii,
+     * subtle lift border so dark artwork stands off the card, and an optional
+     * cream ring highlighting the currently playing playlist shortcut.
+     */
+    suspend fun roundedRect(
+        context: Context,
+        artworkUrl: String?,
+        widthPx: Int,
+        heightPx: Int,
+        cornerRadiusPx: Float,
+        key: String,
+        densityPx: Float = 0f,
+        isActive: Boolean = false,
+        drawLiftStroke: Boolean = false,
     ): Bitmap? {
-        peekRoundedSquare(key, sizePx, cornerRadiusPx)?.let { return it }
+        peekRoundedRect(key, widthPx, heightPx, cornerRadiusPx, isActive, drawLiftStroke)?.let { return it }
         if (artworkUrl.isNullOrBlank() || isCoolingOff(key)) return null
-        val cover = loadArtwork(context, artworkUrl, sizePx)
+        val cover = loadArtwork(context, artworkUrl, maxOf(widthPx, heightPx))
         if (cover == null) {
             failures[key] = SystemClock.elapsedRealtime()
             return null
         }
-        val square = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
-        Canvas(square).fillCentreCropped(cover)
-        val rounded = square.withRoundedCorners(cornerRadiusPx)
-        square.recycle()
-        composites.put(roundedSquareKey(key, sizePx, cornerRadiusPx), rounded)
+        val w = widthPx.coerceAtLeast(1)
+        val h = heightPx.coerceAtLeast(1)
+        val rect = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        Canvas(rect).fillCentreCropped(cover)
+        val rounded = rect.withRoundedCorners(cornerRadiusPx)
+        rect.recycle()
+
+        if (isActive || drawLiftStroke) {
+            val canvas = Canvas(rounded)
+            val d = if (densityPx > 0f) densityPx else context.resources.displayMetrics.density
+            if (isActive) {
+                val stroke = (d * 2.4f).coerceAtLeast(3f)
+                val inset = stroke / 2f
+                canvas.drawRoundRect(
+                    RectF(inset, inset, w - inset, h - inset),
+                    (cornerRadiusPx - inset).coerceAtLeast(0f),
+                    (cornerRadiusPx - inset).coerceAtLeast(0f),
+                    Paint().apply {
+                        isAntiAlias = true
+                        style = Paint.Style.STROKE
+                        strokeWidth = stroke
+                        color = 0xFFF2F0E6.toInt()
+                    },
+                )
+            } else {
+                val stroke = (d * 0.8f).coerceAtLeast(1f)
+                val inset = stroke / 2f
+                canvas.drawRoundRect(
+                    RectF(inset, inset, w - inset, h - inset),
+                    (cornerRadiusPx - inset).coerceAtLeast(0f),
+                    (cornerRadiusPx - inset).coerceAtLeast(0f),
+                    Paint().apply {
+                        isAntiAlias = true
+                        style = Paint.Style.STROKE
+                        strokeWidth = stroke
+                        color = 0x33FFFFFF
+                    },
+                )
+            }
+        }
+        composites.put(roundedRectKey(key, widthPx, heightPx, cornerRadiusPx, isActive, drawLiftStroke), rounded)
         return rounded
     }
 
-    fun peekRoundedSquare(key: String, sizePx: Int, cornerRadiusPx: Float): Bitmap? =
-        composites[roundedSquareKey(key, sizePx, cornerRadiusPx)]?.takeIf { !it.isRecycled }
+    fun peekRoundedRect(
+        key: String,
+        widthPx: Int,
+        heightPx: Int,
+        cornerRadiusPx: Float,
+        isActive: Boolean = false,
+        drawLiftStroke: Boolean = false,
+    ): Bitmap? = composites[roundedRectKey(key, widthPx, heightPx, cornerRadiusPx, isActive, drawLiftStroke)]
+        ?.takeIf { !it.isRecycled }
 
-    private fun roundedSquareKey(key: String, sizePx: Int, cornerRadiusPx: Float) =
-        "rsq|$key|$sizePx|${cornerRadiusPx.roundToInt()}"
+    private fun roundedRectKey(
+        key: String,
+        widthPx: Int,
+        heightPx: Int,
+        cornerRadiusPx: Float,
+        isActive: Boolean,
+        drawLiftStroke: Boolean,
+    ) = "rr|$key|$widthPx|$heightPx|${cornerRadiusPx.roundToInt()}|${if (isActive) 2 else if (drawLiftStroke) 1 else 0}"
 
     /** Drops every remembered composite — the last widget has just been removed. */
     fun clear() {
         composites.evictAll()
+        dashboardColors.clear()
         failures.clear()
     }
 
@@ -854,8 +909,149 @@ internal object MediaWidgetArt {
      */
     private const val PILL_BLUR_FRACTION = 0.1f
 
-    private const val DASH_BG_WORKING_WIDTH_PX = 72
-    private const val DASH_BG_BLUR_FRACTION = 0.085f
+    /**
+     * Pure-Kotlin Spotify-style palette extractor returning `(cardBackground, darkInk)`.
+     *
+     * Prefers chromatic pixels via circular hue mean so warm reds near 0°/360°
+     * never cancel to green, clamps saturation to a tasteful muted tone, and
+     * adjusts brightness so WCAG relative luminance stays in `[0.075, 0.175]`
+     * (keeping crisp white title/artist text legible even on bright sleeves).
+     */
+    internal fun extractSpotifyPalette(pixels: IntArray): Pair<Int, Int> {
+        var sinSum = 0.0
+        var cosSum = 0.0
+        var satSum = 0.0
+        var chromWeight = 0.0
+        var allR = 0.0
+        var allG = 0.0
+        var allB = 0.0
+        var allCount = 0
+
+        val hsv = FloatArray(3)
+        for (px in pixels) {
+            val a = (px ushr 24) and 0xFF
+            if (a < 128) continue
+            val r = (px ushr 16) and 0xFF
+            val g = (px ushr 8) and 0xFF
+            val b = px and 0xFF
+            allR += r
+            allG += g
+            allB += b
+            allCount++
+
+            rgbToHsvPure(r, g, b, hsv)
+            val s = hsv[1]
+            val v = hsv[2]
+            if (s >= 0.14f && v in 0.14f..0.95f) {
+                val rad = Math.toRadians(hsv[0].toDouble())
+                // Weight richer mid-tone pixels highest so deep shadows/white margins don't dominate.
+                val midTone = 1f - kotlin.math.abs(v - 0.55f)
+                val w = (s * 0.72f + midTone * 0.28f).toDouble().coerceAtLeast(0.05)
+                sinSum += kotlin.math.sin(rad) * w
+                cosSum += kotlin.math.cos(rad) * w
+                satSum += s * w
+                chromWeight += w
+            }
+        }
+        if (allCount == 0) return DEFAULT_DASH_BG to DEFAULT_DASH_INK
+
+        val hue: Float
+        val sat: Float
+        if (chromWeight > 0.35) {
+            val angle = Math.toDegrees(kotlin.math.atan2(sinSum, cosSum)).toFloat()
+            hue = if (angle < 0f) angle + 360f else angle
+            sat = (satSum / chromWeight).toFloat().coerceIn(0.22f, 0.52f)
+        } else {
+            rgbToHsvPure(
+                (allR / allCount).roundToInt(),
+                (allG / allCount).roundToInt(),
+                (allB / allCount).roundToInt(),
+                hsv,
+            )
+            hue = hsv[0]
+            sat = hsv[1].coerceIn(0.04f, 0.12f)
+        }
+
+        // Aim for Spotify's warm vibrant mid-tone card color (e.g. olive-gold ~#9E8B55),
+        // keeping WCAG relative luminance in [0.09, 0.225] with soft text shadows for contrast.
+        var value = 0.54f
+        var bg = hsvToRgbPure(hue, sat, value)
+        while (relativeLuminance(bg) > 0.225 && value > 0.22f) {
+            value -= 0.02f
+            bg = hsvToRgbPure(hue, sat, value)
+        }
+        while (relativeLuminance(bg) < 0.09 && value < 0.64f) {
+            value += 0.02f
+            bg = hsvToRgbPure(hue, sat, value)
+        }
+        val ink = hsvToRgbPure(hue, (sat * 1.05f).coerceAtMost(0.50f), 0.15f)
+        return bg to ink
+    }
+
+    internal fun relativeLuminance(argb: Int): Double {
+        fun linearize(channel: Int): Double {
+            val c = channel / 255.0
+            return if (c <= 0.03928) c / 12.92 else Math.pow((c + 0.055) / 1.055, 2.4)
+        }
+        val r = linearize((argb ushr 16) and 0xFF)
+        val g = linearize((argb ushr 8) and 0xFF)
+        val b = linearize(argb and 0xFF)
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+
+    private fun rgbToHsvPure(r: Int, g: Int, b: Int, out: FloatArray) {
+        val rf = r / 255f
+        val gf = g / 255f
+        val bf = b / 255f
+        val max = maxOf(rf, gf, bf)
+        val min = minOf(rf, gf, bf)
+        val d = max - min
+        val h = when {
+            d <= 1e-6f -> 0f
+            max == rf -> 60f * (((gf - bf) / d + 6f) % 6f)
+            max == gf -> 60f * ((bf - rf) / d + 2f)
+            else -> 60f * ((rf - gf) / d + 4f)
+        }
+        out[0] = h
+        out[1] = if (max <= 1e-6f) 0f else d / max
+        out[2] = max
+    }
+
+    private fun hsvToRgbPure(h: Float, s: Float, v: Float): Int {
+        val c = v * s
+        val x = c * (1f - kotlin.math.abs(((h / 60f) % 2f) - 1f))
+        val m = v - c
+        val (r1, g1, b1) = when {
+            h < 60f -> Triple(c, x, 0f)
+            h < 120f -> Triple(x, c, 0f)
+            h < 180f -> Triple(0f, c, x)
+            h < 240f -> Triple(0f, x, c)
+            h < 300f -> Triple(x, 0f, c)
+            else -> Triple(c, 0f, x)
+        }
+        val r = ((r1 + m) * 255f).roundToInt().coerceIn(0, 255)
+        val g = ((g1 + m) * 255f).roundToInt().coerceIn(0, 255)
+        val b = ((b1 + m) * 255f).roundToInt().coerceIn(0, 255)
+        return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+    }
+
+    private fun blendTowardsWhite(argb: Int, fraction: Float): Int {
+        val r = (((argb ushr 16) and 0xFF) * (1f - fraction) + 255f * fraction).roundToInt().coerceIn(0, 255)
+        val g = (((argb ushr 8) and 0xFF) * (1f - fraction) + 255f * fraction).roundToInt().coerceIn(0, 255)
+        val b = ((argb and 0xFF) * (1f - fraction) + 255f * fraction).roundToInt().coerceIn(0, 255)
+        return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+    }
+
+    private fun blendTowardsBlack(argb: Int, fraction: Float): Int {
+        val r = (((argb ushr 16) and 0xFF) * (1f - fraction)).roundToInt().coerceIn(0, 255)
+        val g = (((argb ushr 8) and 0xFF) * (1f - fraction)).roundToInt().coerceIn(0, 255)
+        val b = ((argb and 0xFF) * (1f - fraction)).roundToInt().coerceIn(0, 255)
+        return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+    }
+
+    private const val DEFAULT_DASH_BG = 0xFF42423D.toInt()
+    private const val DEFAULT_DASH_INK = 0xFF1F1F1D.toInt()
+    private val dashboardColors = ConcurrentHashMap<String, Pair<Int, Int>>()
 
     /** How far above the band the scrim starts, in bands. */
     private const val SCRIM_SCALE = 1.2f

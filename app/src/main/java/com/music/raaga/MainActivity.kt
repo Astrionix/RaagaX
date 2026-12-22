@@ -1916,6 +1916,7 @@ private fun RaagaApp(
      * still connecting the first time this runs, and returning empty-handed
      * without spending the request is what lets the second run serve it.
      */
+    var pendingAutoPlayBrowseId by remember { mutableStateOf<String?>(null) }
     val linkRequest by MusicLink.pending.collectAsStateWithLifecycle()
     LaunchedEffect(linkRequest, controller) {
         val request = linkRequest ?: return@LaunchedEffect
@@ -1947,6 +1948,7 @@ private fun RaagaApp(
                 // Titled by the page itself once it lands — a link carries a
                 // browse id and nothing else. See MainViewModel.openDetail.
                 viewModel.openDetail(request.browseId, title = "")
+                if (request.autoPlay) pendingAutoPlayBrowseId = request.browseId
             }
             is LinkRequest.Search -> {
                 val songs = if (!request.play) null else {
@@ -1969,8 +1971,37 @@ private fun RaagaApp(
             // bounded queue before the controller connects, so this resumes
             // both a live session and one recovered after process death.
             LinkRequest.Resume -> if (session.mediaItemCount > 0) session.play()
+            LinkRequest.Home -> {
+                dismissPlayer()
+                selectedTab = TAB_HOME
+            }
         }
         MusicLink.handled()
+    }
+
+    // Starts playback automatically when a playlist was opened from the 4×2
+    // home-screen Dashboard widget, matching Spotify's shortcut tile behavior.
+    LaunchedEffect(pendingAutoPlayBrowseId, detailStack) {
+        val targetId = pendingAutoPlayBrowseId ?: return@LaunchedEffect
+        val page = detailStack.lastOrNull { it.browseId == targetId }
+        if (page == null) {
+            pendingAutoPlayBrowseId = null
+            return@LaunchedEffect
+        }
+        when (val songs = page.songs) {
+            is UiState.Success -> {
+                pendingAutoPlayBrowseId = null
+                if (songs.data.isNotEmpty()) {
+                    playCollection(
+                        songs.data,
+                        QueueSource(page.title.ifBlank { queueLabel }, PlaybackSourceType.BROWSE, page.browseId),
+                        false,
+                    )
+                }
+            }
+            is UiState.Error -> pendingAutoPlayBrowseId = null
+            is UiState.Loading -> Unit
+        }
     }
 
     // ---- Album / playlist menu ----

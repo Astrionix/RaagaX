@@ -68,13 +68,13 @@ class MediaWidgetDashboard : AppWidgetProvider() {
 
     override fun onDeleted(context: Context, ids: IntArray) {
         for (id in ids) {
-            lastBackground.remove(id)
+            lastSurface.remove(id)
             lastCover.remove(id)
         }
     }
 
     override fun onDisabled(context: Context) {
-        lastBackground.clear()
+        lastSurface.clear()
         lastCover.clear()
     }
 
@@ -116,9 +116,13 @@ class MediaWidgetDashboard : AppWidgetProvider() {
             val resources = context.resources
             val coverSizePx = resources.getDimensionPixelSize(R.dimen.widget_dashboard_art_size)
             val coverRadiusPx = resources.getDimension(R.dimen.widget_dashboard_art_radius)
-            val tileSizePx = resources.getDimensionPixelSize(R.dimen.widget_dashboard_tile_size)
+            val tileSizeHintPx = resources.getDimensionPixelSize(R.dimen.widget_dashboard_tile_size)
             val tileRadiusPx = resources.getDimension(R.dimen.widget_dashboard_tile_radius)
+            val tileGapPx = resources.getDimensionPixelSize(R.dimen.widget_dashboard_tile_gap)
+            val padHPx = resources.getDimensionPixelSize(R.dimen.widget_dashboard_padding_h)
+            val density = resources.displayMetrics.density
             val artKey = snapshot.artworkUrl
+            val activeCanonical = snapshot.sourceBrowseId?.let(::canonicalBrowseKey)
 
             for (id in ids) {
                 val budget = when (deadline) {
@@ -128,27 +132,40 @@ class MediaWidgetDashboard : AppWidgetProvider() {
                 if (budget <= 0L) return
                 withTimeoutOrNull(budget) {
                     val size = measure(context, manager, id)
-                    val cachedBg = artKey?.let { MediaWidgetArt.peekDashboardBackground(it, size.widthPx, size.heightPx) }
+                    val tileSizePx = ((size.widthPx - 2 * padHPx - 4 * tileGapPx) / SHORTCUT_IDS.size)
+                        .coerceIn(dpToPx(context, 48), maxOf(tileSizeHintPx, dpToPx(context, 84)))
+                    val cachedSurface = artKey?.let { MediaWidgetArt.peekDashboardSurface(it, size.widthPx, size.heightPx) }
                     val cachedCover = artKey?.let { MediaWidgetArt.peekRoundedSquare(it, coverSizePx, coverRadiusPx) }
-                    val cachedTiles = shortcuts.map { item ->
-                        item.thumbnailUrl?.let { MediaWidgetArt.peekRoundedSquare(it, tileSizePx, tileRadiusPx) }
+                    val activeFlags = shortcuts.map { item ->
+                        activeCanonical != null && canonicalBrowseKey(item.browseId) == activeCanonical
+                    }
+                    val cachedTiles = shortcuts.mapIndexed { idx, item ->
+                        item.thumbnailUrl?.let {
+                            MediaWidgetArt.peekRoundedSquare(
+                                key = it,
+                                sizePx = tileSizePx,
+                                cornerRadiusPx = tileRadiusPx,
+                                isActive = activeFlags[idx],
+                                drawLiftStroke = true,
+                            )
+                        }
                     }
 
-                    if (cachedBg == null || cachedCover == null || cachedTiles.any { it == null }) {
+                    if (cachedSurface == null || cachedCover == null || cachedTiles.any { it == null }) {
                         manager.push(
                             id,
                             buildViews(
                                 context = context,
                                 snapshot = snapshot,
                                 shortcuts = shortcuts,
-                                bg = cachedBg ?: lastBackground[id],
+                                surface = cachedSurface ?: lastSurface[id],
                                 cover = cachedCover ?: lastCover[id],
                                 tiles = cachedTiles,
                             ),
                         )
                     }
 
-                    val bg = cachedBg ?: MediaWidgetArt.dashboardBackground(
+                    val surface = cachedSurface ?: MediaWidgetArt.dashboardSurface(
                         context = context,
                         artworkUrl = snapshot.artworkUrl,
                         widthPx = size.widthPx,
@@ -173,11 +190,14 @@ class MediaWidgetDashboard : AppWidgetProvider() {
                                 sizePx = tileSizePx,
                                 cornerRadiusPx = tileRadiusPx,
                                 key = url,
+                                densityPx = density,
+                                isActive = activeFlags[idx],
+                                drawLiftStroke = true,
                             )
                         }
                     }
 
-                    lastBackground[id] = bg
+                    lastSurface[id] = surface
                     if (cover != null) lastCover[id] = cover
                     manager.push(
                         id,
@@ -185,7 +205,7 @@ class MediaWidgetDashboard : AppWidgetProvider() {
                             context = context,
                             snapshot = snapshot,
                             shortcuts = shortcuts,
-                            bg = bg,
+                            surface = surface,
                             cover = cover,
                             tiles = tiles,
                         ),
@@ -198,17 +218,20 @@ class MediaWidgetDashboard : AppWidgetProvider() {
             context: Context,
             snapshot: MediaWidgetSnapshot,
             shortcuts: List<WidgetShortcutItem>,
-            bg: Bitmap?,
+            surface: MediaWidgetArt.DashboardSurface?,
             cover: Bitmap?,
             tiles: List<Bitmap?>,
         ): RemoteViews {
             val views = RemoteViews(context.packageName, R.layout.widget_media_dashboard)
-            bg?.let { views.setImageViewBitmap(R.id.widget_dash_bg, it) }
+            surface?.let { views.setImageViewBitmap(R.id.widget_dash_bg, it.bitmap) }
+            val inkColor = surface?.inkColor ?: DEFAULT_INK_COLOR
+            views.setInt(R.id.widget_dash_logo, "setColorFilter", inkColor)
+            views.setInt(R.id.widget_toggle, "setColorFilter", inkColor)
             if (cover != null) {
                 views.setImageViewBitmap(R.id.widget_dash_cover, cover)
                 views.setViewPadding(R.id.widget_dash_cover, 0, 0, 0, 0)
             } else {
-                val pad = dpToPx(context, 18)
+                val pad = dpToPx(context, 22)
                 views.setImageViewResource(R.id.widget_dash_cover, R.drawable.ic_notification_logo)
                 views.setViewPadding(R.id.widget_dash_cover, pad, pad, pad, pad)
             }
@@ -227,7 +250,7 @@ class MediaWidgetDashboard : AppWidgetProvider() {
 
             views.setImageViewResource(
                 R.id.widget_toggle,
-                if (snapshot.isPlaying) R.drawable.ic_widget_pause else R.drawable.ic_widget_play,
+                if (snapshot.isPlaying) R.drawable.ic_widget_dash_pause else R.drawable.ic_widget_dash_play,
             )
             views.setContentDescription(
                 R.id.widget_toggle,
@@ -237,6 +260,7 @@ class MediaWidgetDashboard : AppWidgetProvider() {
             val openPlayerIntent = openPlayer(context)
             views.setOnClickPendingIntent(R.id.widget_root, openPlayerIntent)
             views.setOnClickPendingIntent(R.id.widget_dash_cover, openPlayerIntent)
+            views.setOnClickPendingIntent(R.id.widget_dash_logo, openHome(context))
 
             if (snapshot.hasTrack) {
                 views.setImageAlpha(R.id.widget_toggle, ALPHA_ENABLED)
@@ -298,10 +322,26 @@ class MediaWidgetDashboard : AppWidgetProvider() {
             )
         }
 
+        private fun openHome(context: Context): PendingIntent {
+            val intent = Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .putExtra(MusicLink.EXTRA_OPEN_HOME, true)
+            return PendingIntent.getActivity(
+                context,
+                REQUEST_OPEN_HOME,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        }
+
+        private fun canonicalBrowseKey(browseId: String): String =
+            browseId.trim().removePrefix("VL").lowercase()
+
         private fun openPlaylist(context: Context, slot: Int, browseId: String): PendingIntent {
             val intent = Intent(context, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 .putExtra(MusicLink.EXTRA_OPEN_BROWSE_ID, browseId)
+                .putExtra(MusicLink.EXTRA_AUTOPLAY, true)
             return PendingIntent.getActivity(
                 context,
                 REQUEST_SHORTCUT_BASE + slot,
@@ -340,7 +380,7 @@ class MediaWidgetDashboard : AppWidgetProvider() {
             return DashSize(
                 widthPx = (rawW * scale).roundToInt().coerceAtLeast(1),
                 heightPx = (rawH * scale).roundToInt().coerceAtLeast(1),
-                cornerRadiusPx = context.resources.getDimension(R.dimen.widget_corner_radius) * scale,
+                cornerRadiusPx = context.resources.getDimension(R.dimen.widget_dashboard_corner_radius) * scale,
             )
         }
 
@@ -354,7 +394,7 @@ class MediaWidgetDashboard : AppWidgetProvider() {
 
         private val TRANSPORT = intArrayOf(R.id.widget_previous, R.id.widget_toggle, R.id.widget_next)
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        private val lastBackground = ConcurrentHashMap<Int, Bitmap>()
+        private val lastSurface = ConcurrentHashMap<Int, MediaWidgetArt.DashboardSurface>()
         private val lastCover = ConcurrentHashMap<Int, Bitmap>()
 
         private const val FALLBACK_WIDTH_DP = 320
@@ -363,9 +403,11 @@ class MediaWidgetDashboard : AppWidgetProvider() {
         private const val RENDER_TIMEOUT_MS = 8_000L
         private const val BROADCAST_BUDGET_MS = 8_000L
         private const val ALPHA_ENABLED = 255
-        private const val ALPHA_DISABLED = 90
-        private const val ALPHA_PLACEHOLDER = 110
+        private const val ALPHA_DISABLED = 115
+        private const val ALPHA_PLACEHOLDER = 120
+        private const val DEFAULT_INK_COLOR = 0xFF1F1F1D.toInt()
         private const val REQUEST_OPEN_PLAYER = 300
+        private const val REQUEST_OPEN_HOME = 301
         private const val REQUEST_SHORTCUT_BASE = 310
     }
 }

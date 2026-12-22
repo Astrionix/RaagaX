@@ -2,11 +2,5 @@
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
     android:shape="rectangle">
     <corners android:radius="@dimen/widget_dashboard_art_radius" />
-    <gradient
-        android:angle="135"
-        android:endColor="#FF1E2230"
-        android:startColor="#FF383E54" />
-    <stroke
-        android:width="0.5dp"
-        android:color="#24FFFFFF" />
+    <solid android:color="#2E000000" />
 </shape>

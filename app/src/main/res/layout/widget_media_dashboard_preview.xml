@@ -8,10 +8,10 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:orientation="vertical"
-        android:paddingLeft="12dp"
-        android:paddingTop="12dp"
-        android:paddingRight="12dp"
-        android:paddingBottom="10dp">
+        android:paddingLeft="@dimen/widget_dashboard_padding_h"
+        android:paddingTop="11dp"
+        android:paddingRight="@dimen/widget_dashboard_padding_h"
+        android:paddingBottom="11dp">
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -25,13 +25,13 @@
                 android:layout_height="@dimen/widget_dashboard_art_size"
                 android:background="@drawable/widget_dashboard_art_placeholder"
                 android:contentDescription="@null"
-                android:padding="18dp"
+                android:padding="24dp"
                 android:src="@drawable/ic_notification_logo" />
 
             <LinearLayout
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_marginLeft="12dp"
+                android:layout_marginLeft="13dp"
                 android:layout_weight="1"
                 android:orientation="vertical">
 
@@ -52,12 +52,15 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:ellipsize="end"
-                            android:fontFamily="@font/sf_pro_display_semibold"
+                            android:fontFamily="@font/sf_pro_display_bold"
                             android:includeFontPadding="false"
                             android:maxLines="1"
+                            android:shadowColor="#38000000"
+                            android:shadowDy="1"
+                            android:shadowRadius="2"
                             android:text="@string/widget_preview_title"
                             android:textColor="#FFFFFFFF"
-                            android:textSize="15sp" />
+                            android:textSize="17.5sp" />
 
                         <TextView
                             android:layout_width="match_parent"
@@ -67,55 +70,60 @@
                             android:fontFamily="@font/sf_pro_display_regular"
                             android:includeFontPadding="false"
                             android:maxLines="1"
+                            android:shadowColor="#28000000"
+                            android:shadowDy="1"
+                            android:shadowRadius="2"
                             android:text="@string/widget_preview_artist"
-                            android:textColor="#B8FFFFFF"
-                            android:textSize="12.5sp" />
+                            android:textColor="#E0FFFFFF"
+                            android:textSize="13.5sp" />
                     </LinearLayout>
 
                     <ImageView
-                        android:layout_width="18dp"
-                        android:layout_height="18dp"
-                        android:alpha="0.9"
+                        android:layout_width="24dp"
+                        android:layout_height="24dp"
+                        android:background="@drawable/widget_dashboard_logo_badge"
                         android:contentDescription="@null"
-                        android:src="@drawable/ic_notification_logo" />
+                        android:padding="4dp"
+                        android:src="@drawable/ic_notification_logo"
+                        android:tint="#FF242420" />
                 </LinearLayout>
 
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="6dp"
+                    android:layout_marginTop="7dp"
                     android:gravity="center_vertical"
                     android:orientation="horizontal">
 
                     <ImageView
-                        android:layout_width="36dp"
-                        android:layout_height="36dp"
+                        android:layout_width="44dp"
+                        android:layout_height="44dp"
                         android:contentDescription="@null"
-                        android:padding="7dp"
-                        android:src="@drawable/ic_widget_previous" />
+                        android:padding="2dp"
+                        android:src="@drawable/ic_widget_dash_prev" />
 
                     <FrameLayout
-                        android:layout_width="10dp"
+                        android:layout_width="16dp"
                         android:layout_height="1dp" />
 
                     <ImageView
-                        android:layout_width="38dp"
-                        android:layout_height="38dp"
+                        android:layout_width="46dp"
+                        android:layout_height="46dp"
                         android:background="@drawable/widget_dashboard_play_button"
                         android:contentDescription="@null"
                         android:padding="8dp"
-                        android:src="@drawable/ic_widget_play" />
+                        android:src="@drawable/ic_widget_dash_play" />
 
                     <FrameLayout
-                        android:layout_width="10dp"
+                        android:layout_width="16dp"
                         android:layout_height="1dp" />
 
                     <ImageView
-                        android:layout_width="36dp"
-                        android:layout_height="36dp"
+                        android:layout_width="44dp"
+                        android:layout_height="44dp"
                         android:contentDescription="@null"
-                        android:padding="7dp"
-                        android:src="@drawable/ic_widget_next" />
+                        android:padding="2dp"
+                        android:src="@drawable/ic_widget_dash_next" />
                 </LinearLayout>
             </LinearLayout>
         </LinearLayout>
@@ -128,54 +136,70 @@
             android:orientation="horizontal">
 
             <ImageView
-                android:layout_width="@dimen/widget_dashboard_tile_size"
-                android:layout_height="@dimen/widget_dashboard_tile_size"
-                android:background="@drawable/widget_dashboard_tile_placeholder"
-                android:contentDescription="@null" />
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:adjustViewBounds="true"
+                android:contentDescription="@null"
+                android:maxHeight="76dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/widget_dashboard_tile_placeholder" />
 
             <FrameLayout
-                android:layout_width="0dp"
-                android:layout_height="1dp"
-                android:layout_weight="1" />
+                android:layout_width="@dimen/widget_dashboard_tile_gap"
+                android:layout_height="1dp" />
 
             <ImageView
-                android:layout_width="@dimen/widget_dashboard_tile_size"
-                android:layout_height="@dimen/widget_dashboard_tile_size"
-                android:background="@drawable/widget_dashboard_tile_placeholder"
-                android:contentDescription="@null" />
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:adjustViewBounds="true"
+                android:contentDescription="@null"
+                android:maxHeight="76dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/widget_dashboard_tile_placeholder" />
 
             <FrameLayout
-                android:layout_width="0dp"
-                android:layout_height="1dp"
-                android:layout_weight="1" />
+                android:layout_width="@dimen/widget_dashboard_tile_gap"
+                android:layout_height="1dp" />
 
             <ImageView
-                android:layout_width="@dimen/widget_dashboard_tile_size"
-                android:layout_height="@dimen/widget_dashboard_tile_size"
-                android:background="@drawable/widget_dashboard_tile_placeholder"
-                android:contentDescription="@null" />
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:adjustViewBounds="true"
+                android:contentDescription="@null"
+                android:maxHeight="76dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/widget_dashboard_tile_placeholder" />
 
             <FrameLayout
-                android:layout_width="0dp"
-                android:layout_height="1dp"
-                android:layout_weight="1" />
+                android:layout_width="@dimen/widget_dashboard_tile_gap"
+                android:layout_height="1dp" />
 
             <ImageView
-                android:layout_width="@dimen/widget_dashboard_tile_size"
-                android:layout_height="@dimen/widget_dashboard_tile_size"
-                android:background="@drawable/widget_dashboard_tile_placeholder"
-                android:contentDescription="@null" />
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:adjustViewBounds="true"
+                android:contentDescription="@null"
+                android:maxHeight="76dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/widget_dashboard_tile_placeholder" />
 
             <FrameLayout
-                android:layout_width="0dp"
-                android:layout_height="1dp"
-                android:layout_weight="1" />
+                android:layout_width="@dimen/widget_dashboard_tile_gap"
+                android:layout_height="1dp" />
 
             <ImageView
-                android:layout_width="@dimen/widget_dashboard_tile_size"
-                android:layout_height="@dimen/widget_dashboard_tile_size"
-                android:background="@drawable/widget_dashboard_tile_placeholder"
-                android:contentDescription="@null" />
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:adjustViewBounds="true"
+                android:contentDescription="@null"
+                android:maxHeight="76dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/widget_dashboard_tile_placeholder" />
         </LinearLayout>
     </LinearLayout>
 </FrameLayout>

@@ -5818,6 +5818,7 @@ class PlaybackService : MediaLibraryService() {
                 hasNext = if (remoteDevice != null) true else exoPlayer?.hasNextMediaItem() == true,
                 isLiked = liked,
                 shuffleEnabled = QueueShuffle.enabled.value,
+                sourceBrowseId = song.playbackSourceId,
             ),
         )
         MediaWidget.refresh(this)

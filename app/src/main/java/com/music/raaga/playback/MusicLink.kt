@@ -14,7 +14,7 @@ sealed interface LinkRequest {
     data class Track(val videoId: String) : LinkRequest
 
     /** An album, playlist or artist page, by browse id. */
-    data class Page(val browseId: String) : LinkRequest
+    data class Page(val browseId: String, val autoPlay: Boolean = false) : LinkRequest
 
     /**
      * Words rather than an id: "play Blinding Lights", or a shared search URL.
@@ -28,6 +28,9 @@ sealed interface LinkRequest {
 
     /** "Play music", with nothing said about what. */
     data object Resume : LinkRequest
+
+    /** Open Raaga directly on the Home tab (e.g. Dashboard widget corner badge). */
+    data object Home : LinkRequest
 }
 
 /**
@@ -49,6 +52,12 @@ object MusicLink {
     /** Extra carrying a playlist/album browseId from a home-screen widget shortcut. */
     const val EXTRA_OPEN_BROWSE_ID = "raaga.openBrowseId"
 
+    /** Extra requesting immediate playback once a widget-opened playlist loads. */
+    const val EXTRA_AUTOPLAY = "raaga.autoPlay"
+
+    /** Extra opening the Home tab and closing the full player sheet. */
+    const val EXTRA_OPEN_HOME = "raaga.openHome"
+
     /**
      * Marks an intent as already read.
      *
@@ -67,10 +76,17 @@ object MusicLink {
     /** Reads an incoming intent, and reports whether it carried a request. */
     fun consume(intent: Intent?): Boolean {
         if (intent == null) return false
+        if (intent.getBooleanExtra(EXTRA_OPEN_HOME, false)) {
+            intent.removeExtra(EXTRA_OPEN_HOME)
+            _pending.value = LinkRequest.Home
+            return true
+        }
         val widgetBrowseId = intent.getStringExtra(EXTRA_OPEN_BROWSE_ID)?.trim()?.takeIf { it.isNotEmpty() }
         if (widgetBrowseId != null) {
+            val autoPlay = intent.getBooleanExtra(EXTRA_AUTOPLAY, false)
             intent.removeExtra(EXTRA_OPEN_BROWSE_ID)
-            _pending.value = LinkRequest.Page(widgetBrowseId)
+            intent.removeExtra(EXTRA_AUTOPLAY)
+            _pending.value = LinkRequest.Page(widgetBrowseId, autoPlay = autoPlay)
             return true
         }
         if (intent.getBooleanExtra(EXTRA_CONSUMED, false)) return false

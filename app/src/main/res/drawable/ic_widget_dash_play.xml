@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Bold Spotify-style solid play triangle (tinted dynamically to match the card hue) -->
+    <path
+        android:fillColor="#FF1C1C1C"
+        android:pathData="M7.6,5.2C7.6,4.45 8.42,3.99 9.06,4.38L19.15,11.18C19.75,11.55 19.75,12.45 19.15,12.82L9.06,19.62C8.42,20.01 7.6,19.55 7.6,18.8L7.6,5.2Z" />
+</vector>
