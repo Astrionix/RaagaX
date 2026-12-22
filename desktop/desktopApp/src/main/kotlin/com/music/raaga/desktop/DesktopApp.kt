@@ -10206,7 +10206,7 @@ private fun DesktopSettingsFooter(
 ) {
     val version = remember {
         System.getProperty("raaga.version")
-            ?: "2.1.5"
+            ?: "2.1.6"
     }
     val linkStyles = TextLinkStyles(
         style = SpanStyle(color = DesktopAccent, textDecoration = TextDecoration.Underline),

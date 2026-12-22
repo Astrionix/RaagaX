@@ -82,7 +82,7 @@ namespace RaagaSetup
                 if (!string.IsNullOrEmpty(v)) return v;
             }
             Version ver = asm.GetName().Version;
-            return ver != null ? string.Format("{0}.{1}.{2}", ver.Major, ver.Minor, ver.Build) : "2.1.5";
+            return ver != null ? string.Format("{0}.{1}.{2}", ver.Major, ver.Minor, ver.Build) : "2.1.6";
         }
     }
 

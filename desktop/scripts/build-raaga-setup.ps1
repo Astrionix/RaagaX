@@ -16,7 +16,7 @@ $workDir = Join-Path $desktopRoot "desktopApp\build\raaga-setup-work"
 
 if ([string]::IsNullOrWhiteSpace($Version)) {
     $m = [regex]::Match((Get-Content $buildGradle -Raw), 'version\s*=\s*"([^"]+)"')
-    $Version = if ($m.Success) { $m.Groups[1].Value } else { "2.1.5" }
+    $Version = if ($m.Success) { $m.Groups[1].Value } else { "2.1.6" }
 }
 
 if (-not $env:JAVA_HOME) {
