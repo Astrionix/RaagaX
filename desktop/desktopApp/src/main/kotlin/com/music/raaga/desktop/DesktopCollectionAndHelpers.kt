@@ -1741,9 +1741,11 @@ internal fun SettingsGroup(
                     .fillMaxWidth()
                     .padding(vertical = 2.dp),
             ) {
+                val resolvedSection = LocalSettingsSectionKey.current ?: sectionKeyForGroupTitle(title)
                 CompositionLocalProvider(
                     LocalSettingsQuery provides if (wholeGroup) "" else query,
                     LocalSettingsMatches provides matched,
+                    LocalSettingsSectionKey provides resolvedSection,
                 ) {
                     content()
                 }
@@ -1830,27 +1832,13 @@ internal fun DesktopBareSlider(
     steps: Int = 0,
     onValueChangeFinished: (() -> Unit)? = null,
 ) {
-    val colors = SliderDefaults.colors(
-        thumbColor = Color.White,
-        activeTrackColor = Color.White,
-        inactiveTrackColor = Color.White.copy(alpha = 0.24f),
-    )
-    Slider(
+    SettingsPillSlider(
         value = value,
         onValueChange = onValueChange,
-        onValueChangeFinished = onValueChangeFinished,
+        modifier = modifier,
         valueRange = valueRange,
         steps = steps,
-        colors = colors,
-        track = { state ->
-            SliderDefaults.Track(
-                sliderState = state,
-                colors = colors,
-                drawStopIndicator = null,
-                drawTick = { _, _ -> },
-            )
-        },
-        modifier = modifier,
+        onValueChangeFinished = onValueChangeFinished,
     )
 }
 
@@ -1863,12 +1851,18 @@ internal fun SettingsToggle(
     subtitle: String = "",
     checked: Boolean,
     enabled: Boolean = true,
+    defaultValue: Boolean? = null,
     onCheckedChange: (Boolean) -> Unit,
 ) {
     if (!settingsRowVisible(title, subtitle)) return
+    val rowTarget = LocalSettingsRowTarget.current
+    val sectionKey = LocalSettingsSectionKey.current
+    val isSearching = LocalSettingsQuery.current.isNotBlank()
+    val isModified = defaultValue != null && checked != defaultValue
     Row(
         Modifier
             .fillMaxWidth()
+            .settingsRowGlow(title)
             .alpha(if (enabled) 1f else 0.55f)
             .desktopRowClickable(enabled = enabled) { onCheckedChange(!checked) }
             .padding(horizontal = 16.dp, vertical = 10.dp),
@@ -1879,12 +1873,17 @@ internal fun SettingsToggle(
             Spacer(Modifier.width(12.dp))
         }
         Column(Modifier.weight(1f)) {
-            Text(
-                title,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Normal,
-                color = Color.White,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Normal,
+                    color = Color.White,
+                )
+                if (isModified) {
+                    Box(Modifier.size(5.dp).clip(CircleShape).background(DesktopSettingsGreen))
+                }
+            }
             if (subtitle.isNotBlank()) {
                 Text(
                     subtitle,
@@ -1894,12 +1893,27 @@ internal fun SettingsToggle(
                 )
             }
         }
-        Spacer(Modifier.width(14.dp))
-        Switch(
+        if (isModified && enabled) {
+            Spacer(Modifier.width(8.dp))
+            SettingsResetChip(onReset = { onCheckedChange(defaultValue!!) })
+        }
+        if (isSearching && rowTarget != null && sectionKey != null) {
+            Spacer(Modifier.width(6.dp))
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.White.copy(alpha = 0.08f))
+                    .clickable { rowTarget.triggerJump(sectionKey, title) }
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+            ) {
+                Text("Go", fontSize = 10.5.sp, color = DesktopSettingsGreen, fontWeight = FontWeight.SemiBold)
+            }
+        }
+        Spacer(Modifier.width(12.dp))
+        SettingsGlassSwitch(
             checked = checked,
             enabled = enabled,
             onCheckedChange = onCheckedChange,
-            colors = desktopSwitchColors(),
         )
     }
 }
@@ -1929,13 +1943,25 @@ internal fun SettingsRow(
     title: String,
     subtitle: String = "",
     value: String? = null,
+    isModified: Boolean = false,
+    onReset: (() -> Unit)? = null,
     onClick: (() -> Unit)? = null,
 ) {
     if (!settingsRowVisible(title, subtitle)) return
+    val rowTarget = LocalSettingsRowTarget.current
+    val sectionKey = LocalSettingsSectionKey.current
+    val isSearching = LocalSettingsQuery.current.isNotBlank()
     Row(
         Modifier
             .fillMaxWidth()
-            .desktopRowClickable(enabled = onClick != null) { onClick?.invoke() }
+            .settingsRowGlow(title)
+            .desktopRowClickable(enabled = onClick != null || (isSearching && rowTarget != null && sectionKey != null)) {
+                if (isSearching && rowTarget != null && sectionKey != null) {
+                    rowTarget.triggerJump(sectionKey, title)
+                } else {
+                    onClick?.invoke()
+                }
+            }
             .padding(horizontal = 16.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1944,12 +1970,17 @@ internal fun SettingsRow(
             Spacer(Modifier.width(12.dp))
         }
         Column(Modifier.weight(1f)) {
-            Text(
-                title,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Normal,
-                color = Color.White,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Normal,
+                    color = Color.White,
+                )
+                if (isModified) {
+                    Box(Modifier.size(5.dp).clip(CircleShape).background(DesktopSettingsGreen))
+                }
+            }
             if (subtitle.isNotBlank()) {
                 Text(
                     subtitle,
@@ -1958,6 +1989,10 @@ internal fun SettingsRow(
                     maxLines = 3,
                 )
             }
+        }
+        if (isModified && onReset != null) {
+            Spacer(Modifier.width(8.dp))
+            SettingsResetChip(onReset = onReset)
         }
         if (value != null) {
             Spacer(Modifier.width(8.dp))
@@ -1968,12 +2003,12 @@ internal fun SettingsRow(
                 maxLines = 1,
             )
         }
-        if (onClick != null) {
+        if (onClick != null || isSearching) {
             Spacer(Modifier.width(6.dp))
             Icon(
                 RaagaIcons.ChevronRight,
                 null,
-                tint = DesktopSecondary.copy(alpha = 0.7f),
+                tint = if (isSearching) DesktopSettingsGreen else DesktopSecondary.copy(alpha = 0.7f),
                 modifier = Modifier.size(16.dp),
             )
         }

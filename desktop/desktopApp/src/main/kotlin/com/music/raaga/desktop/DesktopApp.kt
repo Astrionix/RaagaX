@@ -22,6 +22,7 @@ import com.music.raaga.ui.components.LocalShelfRowChrome
 import com.music.raaga.ui.components.ShelfRowChrome
 import com.music.raaga.ui.components.ShelfRow
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.pointer.isBackPressed
@@ -9006,25 +9007,67 @@ private fun DesktopSettingsScreen(
             .filter { it.kind.needsServer && it.isComplete }
             .forEach(onTestSource)
     }
-    var selectedSection by remember { mutableStateOf(DesktopSettingsSection.ACCOUNT) }
+    val paneHistory = remember { SettingsPaneHistory(DesktopSettingsSection.ACCOUNT) }
+    val selectedSection = paneHistory.current
+    val rowTarget = remember { SettingsRowTarget() }
     val splitScope = rememberCoroutineScope()
     val haze = LocalDesktopHaze.current
     val ambientBackdropOn by DesktopAppearanceSettings.ambientBackdrop.collectAsState()
     val glassEnabled = !DesktopAppearanceSettings.reduceDynamicBlur.collectAsState().value && ambientBackdropOn
     val settingsQuery = query
     val railShape = RoundedCornerShape(16.dp)
-    val railPlate = rememberDesktopSidebarPlate(if (settingsQuery.isBlank()) selectedSection.name else null)
+    val railAccountName = remember { DesktopAccounts.active()?.name?.takeIf(String::isNotBlank) ?: "Raaga Account" }
+    val railAccountSubtitle = remember {
+        if (DesktopYouTubeAuth.isSignedIn) "YouTube Music signed in" else "Sign in & manage integrations"
+    }
+    fun navigateSection(section: DesktopSettingsSection) {
+        paneHistory.open(section)
+        if (settingsQuery.isNotBlank()) onQueryChange("")
+        splitScope.launch { listState.scrollToItem(0) }
+    }
+    rowTarget.onJump = { sectionKey, _ ->
+        DesktopSettingsSection.entries.firstOrNull { it.name == sectionKey }?.let(::navigateSection)
+    }
+    val railGroups = remember {
+        listOf(
+            listOf(DesktopSettingsSection.APPEARANCE, DesktopSettingsSection.LYRICS, DesktopSettingsSection.SHORTCUTS),
+            listOf(DesktopSettingsSection.AUDIO_OUTPUT, DesktopSettingsSection.AUDIO_QUALITY, DesktopSettingsSection.PLAYBACK),
+            listOf(DesktopSettingsSection.SOURCES, DesktopSettingsSection.DOWNLOADS, DesktopSettingsSection.LOCAL_MUSIC),
+            listOf(DesktopSettingsSection.LISTEN_TOGETHER, DesktopSettingsSection.STORAGE, DesktopSettingsSection.LANGUAGE),
+        )
+    }
 
     Row(
         modifier = Modifier
             .fillMaxSize()
+            .onPreviewKeyEvent { event ->
+                if (event.type == KeyEventType.KeyDown && event.isAltPressed) {
+                    when (event.key) {
+                        Key.DirectionLeft -> {
+                            if (paneHistory.canBack) {
+                                paneHistory.back()
+                                splitScope.launch { listState.scrollToItem(0) }
+                                true
+                            } else false
+                        }
+                        Key.DirectionRight -> {
+                            if (paneHistory.canForward) {
+                                paneHistory.forward()
+                                splitScope.launch { listState.scrollToItem(0) }
+                                true
+                            } else false
+                        }
+                        else -> false
+                    }
+                } else false
+            }
             .padding(horizontal = 16.dp, vertical = 14.dp),
         horizontalArrangement = Arrangement.spacedBy(20.dp),
     ) {
-        // Left Glass Category Rail
+        // Left Grouped Glass Category Rail (Exhale-inspired inset cards)
         Column(
             modifier = Modifier
-                .width(248.dp)
+                .width(268.dp)
                 .fillMaxHeight()
                 .clip(railShape)
                 .then(
@@ -9076,53 +9119,106 @@ private fun DesktopSettingsScreen(
             )
 
             LazyColumn(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .drawSidebarPlate(railPlate, cornerRadius = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                items(DesktopSettingsSection.entries, key = { it.name }) { section ->
-                    val meta = remember(section) { section.meta() }
-                    val isSelected = settingsQuery.isBlank() && selectedSection == section
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .markSidebarPlate(railPlate, section.name)
-                            .clip(RoundedCornerShape(10.dp))
-                            .desktopHoverWash()
-                            .clickable {
-                                selectedSection = section
-                                if (settingsQuery.isNotBlank()) onQueryChange("")
-                                splitScope.launch { listState.scrollToItem(0) }
+                item(key = "rail-account") {
+                    SettingsRailAccountCard(
+                        accountName = railAccountName,
+                        subtitle = railAccountSubtitle,
+                        selected = settingsQuery.isBlank() && selectedSection == DesktopSettingsSection.ACCOUNT,
+                        onClick = { navigateSection(DesktopSettingsSection.ACCOUNT) },
+                    )
+                }
+                railGroups.forEachIndexed { groupIdx, groupSections ->
+                    item(key = "rail-group-$groupIdx") {
+                        SettingsRailCard {
+                            groupSections.forEachIndexed { rowIdx, section ->
+                                val meta = remember(section) { section.meta() }
+                                val isSelected = settingsQuery.isBlank() && selectedSection == section
+                                if (rowIdx > 0) {
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(start = 42.dp, end = 10.dp),
+                                        color = Color.White.copy(alpha = 0.06f),
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (isSelected) Color.White.copy(alpha = 0.11f) else Color.Transparent)
+                                        .desktopHoverWash()
+                                        .clickable { navigateSection(section) }
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(24.dp)
+                                            .clip(RoundedCornerShape(7.dp))
+                                            .background(meta.badgeColor.copy(alpha = if (isSelected) 0.96f else 0.78f)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = meta.icon,
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                    }
+                                    Text(
+                                        text = meta.title,
+                                        color = if (isSelected) Color.White else Color.White.copy(alpha = 0.80f),
+                                        fontSize = 13.sp,
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
                             }
-                            .padding(horizontal = 8.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Box(
+                        }
+                    }
+                }
+                item(key = "rail-about") {
+                    val aboutMeta = remember { DesktopSettingsSection.MISCELLANEOUS.meta() }
+                    val isAboutSelected = settingsQuery.isBlank() && selectedSection == DesktopSettingsSection.MISCELLANEOUS
+                    SettingsRailCard(highlighted = isAboutSelected) {
+                        Row(
                             modifier = Modifier
-                                .size(26.dp)
-                                .clip(RoundedCornerShape(7.dp))
-                                .background(meta.badgeColor.copy(alpha = if (isSelected) 0.95f else 0.78f)),
-                            contentAlignment = Alignment.Center,
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .desktopHoverWash()
+                                .clickable { navigateSection(DesktopSettingsSection.MISCELLANEOUS) }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Icon(
-                                imageVector = meta.icon,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(15.dp),
+                            Box(
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(if (isAboutSelected) DesktopAccent else aboutMeta.badgeColor),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = aboutMeta.icon,
+                                    contentDescription = null,
+                                    tint = if (isAboutSelected) Color.Black else Color.White,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
+                            Text(
+                                text = "About & Updates",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = if (isAboutSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
                             )
                         }
-                        Text(
-                            text = meta.title,
-                            color = if (isSelected) Color.White else Color.White.copy(alpha = 0.78f),
-                            fontSize = 13.sp,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
                     }
                 }
             }
@@ -9169,8 +9265,48 @@ private fun DesktopSettingsScreen(
                     } else {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
+                            if (paneHistory.canBack || paneHistory.canForward) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Box(
+                                        Modifier
+                                            .size(28.dp)
+                                            .clip(CircleShape)
+                                            .desktopHoverWash()
+                                            .clickable(enabled = paneHistory.canBack) {
+                                                paneHistory.back()
+                                                splitScope.launch { listState.scrollToItem(0) }
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            Icons.AutoMirrored.Rounded.ArrowBack,
+                                            contentDescription = "Previous section",
+                                            tint = Color.White.copy(alpha = if (paneHistory.canBack) 0.9f else 0.28f),
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                    Box(
+                                        Modifier
+                                            .size(28.dp)
+                                            .clip(CircleShape)
+                                            .desktopHoverWash()
+                                            .clickable(enabled = paneHistory.canForward) {
+                                                paneHistory.forward()
+                                                splitScope.launch { listState.scrollToItem(0) }
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            Icons.AutoMirrored.Rounded.ArrowForward,
+                                            contentDescription = "Next section",
+                                            tint = Color.White.copy(alpha = if (paneHistory.canForward) 0.9f else 0.28f),
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                }
+                            }
                             Box(
                                 modifier = Modifier
                                     .size(34.dp)
@@ -9204,7 +9340,10 @@ private fun DesktopSettingsScreen(
 
                 HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
 
-                CompositionLocalProvider(LocalSettingsQuery provides settingsQuery.trim()) {
+                CompositionLocalProvider(
+                    LocalSettingsQuery provides settingsQuery.trim(),
+                    LocalSettingsRowTarget provides rowTarget,
+                ) {
                 val displayedSections = if (settingsQuery.isNotBlank()) {
                     DesktopSettingsSection.entries
                 } else {
@@ -9217,6 +9356,7 @@ private fun DesktopSettingsScreen(
                 ) {
             displayedSections.forEach { section ->
             if (section == DesktopSettingsSection.PLAYBACK) item {
+                CompositionLocalProvider(LocalSettingsSectionKey provides section.name) {
                 SettingsGroup(DesktopStrings["playback", "Playback"]) {
                     SettingsToggle(
                         glyphIcon = RaagaIcons.Infinity,
@@ -9224,22 +9364,37 @@ private fun DesktopSettingsScreen(
                         title = DesktopStrings["autoplay", "Autoplay"],
                         subtitle = DesktopStrings["d_keep_the_music_going_with_similar_songs", "Keep the music going with similar songs"],
                         checked = autoplay,
+                        defaultValue = true,
                         onCheckedChange = onAutoplayChange,
                     )
                     if (!automix) {
                         if (settingsRowVisible(DesktopStrings["crossfade", "Crossfade"])) {
                             SettingsDivider()
-                            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    DesktopGlyph(icon = Icons.Rounded.GraphicEq, color = Color(0xFF007AFF))
-                                    Spacer(Modifier.width(12.dp))
-                                    Column {
-                                        Text(DesktopStrings["crossfade", "Crossfade"], style = MaterialTheme.typography.bodyMedium, color = Color.White)
-                                        Text(
-                                            if (crossfadeSeconds == 0) "Off" else "${crossfadeSeconds}s",
-                                            color = DesktopSecondary,
-                                            style = MaterialTheme.typography.bodySmall,
-                     )
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .settingsRowGlow(DesktopStrings["crossfade", "Crossfade"])
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        DesktopGlyph(icon = Icons.Rounded.GraphicEq, color = Color(0xFF007AFF))
+                                        Spacer(Modifier.width(12.dp))
+                                        Column {
+                                            Text(DesktopStrings["crossfade", "Crossfade"], style = MaterialTheme.typography.bodyMedium, color = Color.White)
+                                            Text(
+                                                if (crossfadeSeconds == 0) "Off" else "${crossfadeSeconds}s",
+                                                color = DesktopSecondary,
+                                                style = MaterialTheme.typography.bodySmall,
+                                            )
+                                        }
+                                    }
+                                    if (crossfadeSeconds != 0) {
+                                        SettingsResetChip(onReset = { onCrossfadeSecondsChange(0) })
                                     }
                                 }
                                 Spacer(Modifier.height(8.dp))
@@ -9264,6 +9419,7 @@ private fun DesktopSettingsScreen(
                             "Automatically calculates transition timing without a slider"
                         },
                         checked = automix,
+                        defaultValue = false,
                         onCheckedChange = onAutomixChange,
                     )
                     if (automix && settingsRowVisible(DesktopStrings["automix_performance", "Automix performance"], DesktopStrings["automix_performance_subtitle", "Sets how much CPU background analysis may use"])) {
@@ -9336,6 +9492,7 @@ private fun DesktopSettingsScreen(
                         },
                         onClick = onOpenReverb,
                     )
+                }
                 }
             }
             if (section == DesktopSettingsSection.LYRICS) item {
@@ -9987,6 +10144,9 @@ private fun DesktopSettingsScreen(
                 DesktopShortcutsEditor(filterQuery = settingsQuery)
             }
             if (section == DesktopSettingsSection.MISCELLANEOUS) item {
+                if (settingsQuery.isBlank() && onCheckForUpdates != null) {
+                    DesktopSettingsUpdatesHero(onCheckNow = onCheckForUpdates)
+                }
                 SettingsGroup("Community & Links") {
                     SettingsRow(
                         glyphIcon = RaagaIcons.Discord,
