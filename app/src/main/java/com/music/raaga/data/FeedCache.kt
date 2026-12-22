@@ -25,10 +25,14 @@ object FeedCache {
     }
 
     suspend fun getCachedHome(): List<HomeShelf>? = withContext(Dispatchers.IO) {
-        val dir = cacheDir ?: return@withContext null
+        getCachedHomeBlocking()
+    }
+
+    fun getCachedHomeBlocking(): List<HomeShelf>? {
+        val dir = cacheDir ?: return null
         val file = File(dir, "home_feed_cache.json")
-        if (!file.exists() || file.length() == 0L) return@withContext null
-        runCatching {
+        if (!file.exists() || file.length() == 0L) return null
+        return runCatching {
             val text = file.readText()
             val array = JSONArray(text)
             val shelves = ArrayList<HomeShelf>(array.length())

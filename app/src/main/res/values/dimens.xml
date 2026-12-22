@@ -37,4 +37,10 @@
     <dimen name="widget_pill_height">78dp</dimen>
     <dimen name="widget_pill_art">64dp</dimen>
     <dimen name="widget_button_pill">38dp</dimen>
+
+    <!-- The Spotify-style 4×2 dashboard widget: cover, shortcut tiles, and corner radii. -->
+    <dimen name="widget_dashboard_art_size">70dp</dimen>
+    <dimen name="widget_dashboard_art_radius">12dp</dimen>
+    <dimen name="widget_dashboard_tile_size">46dp</dimen>
+    <dimen name="widget_dashboard_tile_radius">9dp</dimen>
 </resources>

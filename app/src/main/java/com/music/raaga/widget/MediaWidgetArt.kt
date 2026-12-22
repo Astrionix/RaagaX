@@ -244,6 +244,146 @@ internal object MediaWidgetArt {
 
     private fun pillKey(key: String, widthPx: Int, heightPx: Int) = "pill|$key|$widthPx|$heightPx"
 
+    /**
+     * Dynamic liquid-glass-inspired backdrop for the 4×2 dashboard widget:
+     * a softly blurred cover tinted with a dark diagonal veil and a quiet
+     * top-lit hairline rim, baked at widget pixel size so RemoteViews stays
+     * smooth and crisp without runtime shaders.
+     */
+    suspend fun dashboardBackground(
+        context: Context,
+        artworkUrl: String?,
+        widthPx: Int,
+        heightPx: Int,
+        key: String?,
+        cornerRadiusPx: Float,
+    ): Bitmap {
+        key?.let { peekDashboardBackground(it, widthPx, heightPx) }?.let { return it }
+        val cover = if (key == null || isCoolingOff(key)) null else loadArtwork(context, artworkUrl, ROW_ART_PX)
+        val failed = cover == null && !artworkUrl.isNullOrBlank()
+        if (failed && key != null) failures[key] = SystemClock.elapsedRealtime()
+
+        val composed = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(composed)
+        if (cover == null) {
+            canvas.fillPlaceholder()
+        } else {
+            val workW = DASH_BG_WORKING_WIDTH_PX
+            val workH = (workW * heightPx / widthPx.coerceAtLeast(1)).coerceAtLeast(8)
+            val crop = Bitmap.createBitmap(workW * 4, workH * 4, Bitmap.Config.ARGB_8888)
+            Canvas(crop).fillCentreCropped(cover)
+            val small = crop.halvedTo(workH.toFloat())
+            if (small !== crop) crop.recycle()
+            val w = small.width
+            val h = small.height
+            val pixels = IntArray(w * h)
+            small.getPixels(pixels, 0, w, 0, 0, w, h)
+            blurInPlace(pixels, IntArray(pixels.size), w, h, (w * DASH_BG_BLUR_FRACTION).roundToInt().coerceAtLeast(2))
+            small.setPixels(pixels, 0, w, 0, 0, w, h)
+            canvas.drawBitmap(
+                small,
+                Rect(0, 0, w, h),
+                Rect(0, 0, widthPx, heightPx),
+                Paint().apply { isFilterBitmap = true },
+            )
+            small.recycle()
+        }
+
+        // Subtle glass darkening veil so text, buttons, and bottom shortcuts stay clear.
+        canvas.drawRect(
+            0f,
+            0f,
+            widthPx.toFloat(),
+            heightPx.toFloat(),
+            Paint().apply {
+                shader = LinearGradient(
+                    0f, 0f, widthPx.toFloat(), heightPx.toFloat(),
+                    intArrayOf(0x480E1118, 0x7A0C0E14, 0xA608090D.toInt()),
+                    floatArrayOf(0f, 0.5f, 1f),
+                    Shader.TileMode.CLAMP,
+                )
+            },
+        )
+        // Subtle specular sheen along top edge.
+        val sheenHeight = (heightPx * 0.28f).coerceAtLeast(12f)
+        canvas.drawRect(
+            0f,
+            0f,
+            widthPx.toFloat(),
+            sheenHeight,
+            Paint().apply {
+                shader = LinearGradient(
+                    0f, 0f, 0f, sheenHeight,
+                    intArrayOf(0x20FFFFFF, Color.TRANSPARENT),
+                    floatArrayOf(0f, 1f),
+                    Shader.TileMode.CLAMP,
+                )
+            },
+        )
+
+        val rounded = composed.withRoundedCorners(cornerRadiusPx)
+        composed.recycle()
+
+        // Hairline glass rim drawn inside the rounded bounds.
+        val strokePx = (context.resources.displayMetrics.density * 0.8f).coerceAtLeast(1f)
+        val inset = strokePx / 2f
+        Canvas(rounded).drawRoundRect(
+            RectF(inset, inset, widthPx - inset, heightPx - inset),
+            (cornerRadiusPx - inset).coerceAtLeast(0f),
+            (cornerRadiusPx - inset).coerceAtLeast(0f),
+            Paint().apply {
+                isAntiAlias = true
+                style = Paint.Style.STROKE
+                strokeWidth = strokePx
+                shader = LinearGradient(
+                    0f, 0f, 0f, heightPx.toFloat(),
+                    intArrayOf(0x48FFFFFF, 0x16FFFFFF, 0x10FFFFFF),
+                    floatArrayOf(0f, 0.35f, 1f),
+                    Shader.TileMode.CLAMP,
+                )
+            },
+        )
+        if (!failed && key != null) composites.put(dashBgKey(key, widthPx, heightPx), rounded)
+        return rounded
+    }
+
+    fun peekDashboardBackground(key: String, widthPx: Int, heightPx: Int): Bitmap? =
+        composites[dashBgKey(key, widthPx, heightPx)]?.takeIf { !it.isRecycled }
+
+    private fun dashBgKey(key: String, widthPx: Int, heightPx: Int) = "dashbg|$key|$widthPx|$heightPx"
+
+    /**
+     * Centre-cropped rounded square bitmap for the dashboard cover and its five
+     * bottom playlist shortcuts.
+     */
+    suspend fun roundedSquare(
+        context: Context,
+        artworkUrl: String?,
+        sizePx: Int,
+        cornerRadiusPx: Float,
+        key: String,
+    ): Bitmap? {
+        peekRoundedSquare(key, sizePx, cornerRadiusPx)?.let { return it }
+        if (artworkUrl.isNullOrBlank() || isCoolingOff(key)) return null
+        val cover = loadArtwork(context, artworkUrl, sizePx)
+        if (cover == null) {
+            failures[key] = SystemClock.elapsedRealtime()
+            return null
+        }
+        val square = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        Canvas(square).fillCentreCropped(cover)
+        val rounded = square.withRoundedCorners(cornerRadiusPx)
+        square.recycle()
+        composites.put(roundedSquareKey(key, sizePx, cornerRadiusPx), rounded)
+        return rounded
+    }
+
+    fun peekRoundedSquare(key: String, sizePx: Int, cornerRadiusPx: Float): Bitmap? =
+        composites[roundedSquareKey(key, sizePx, cornerRadiusPx)]?.takeIf { !it.isRecycled }
+
+    private fun roundedSquareKey(key: String, sizePx: Int, cornerRadiusPx: Float) =
+        "rsq|$key|$sizePx|${cornerRadiusPx.roundToInt()}"
+
     /** Drops every remembered composite — the last widget has just been removed. */
     fun clear() {
         composites.evictAll()
@@ -713,6 +853,9 @@ internal object MediaWidgetArt {
      * reads as its colours, not as a picture, like the player's backdrop.
      */
     private const val PILL_BLUR_FRACTION = 0.1f
+
+    private const val DASH_BG_WORKING_WIDTH_PX = 72
+    private const val DASH_BG_BLUR_FRACTION = 0.085f
 
     /** How far above the band the scrim starts, in bands. */
     private const val SCRIM_SCALE = 1.2f

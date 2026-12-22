@@ -46,6 +46,9 @@ sealed interface LinkRequest {
  */
 object MusicLink {
 
+    /** Extra carrying a playlist/album browseId from a home-screen widget shortcut. */
+    const val EXTRA_OPEN_BROWSE_ID = "raaga.openBrowseId"
+
     /**
      * Marks an intent as already read.
      *
@@ -63,7 +66,14 @@ object MusicLink {
 
     /** Reads an incoming intent, and reports whether it carried a request. */
     fun consume(intent: Intent?): Boolean {
-        if (intent == null || intent.getBooleanExtra(EXTRA_CONSUMED, false)) return false
+        if (intent == null) return false
+        val widgetBrowseId = intent.getStringExtra(EXTRA_OPEN_BROWSE_ID)?.trim()?.takeIf { it.isNotEmpty() }
+        if (widgetBrowseId != null) {
+            intent.removeExtra(EXTRA_OPEN_BROWSE_ID)
+            _pending.value = LinkRequest.Page(widgetBrowseId)
+            return true
+        }
+        if (intent.getBooleanExtra(EXTRA_CONSUMED, false)) return false
         val request = when (intent.action) {
             Intent.ACTION_VIEW -> intent.data?.let(::parse)
             Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)
