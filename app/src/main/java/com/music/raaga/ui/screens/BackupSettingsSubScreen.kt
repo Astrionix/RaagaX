@@ -28,7 +28,7 @@ import com.music.raaga.R
 import com.music.raaga.RaagaApplication
 import com.music.raaga.data.backup.*
 import com.music.raaga.data.settings.AppSettings
-import com.music.raaga.ui.theme.settingsSwitchColors
+import com.music.raaga.ui.components.LiquidGlassSwitch
 import kotlinx.coroutines.launch
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -88,13 +88,13 @@ fun BackupSettingsSubScreen(
                 icon = Icons.Rounded.Schedule,
                 title = stringResource(R.string.enable_automatic_backup),
                 trailing = {
-                    Switch(
+                    LiquidGlassSwitch(
                         checked = enabled,
                         onCheckedChange = { isChecked ->
                             AppSettings.setSmartBackupEnabled(isChecked)
                             SmartBackupManager.scheduleOrUpdateWork(context)
                         },
-                        colors = settingsSwitchColors(),
+                        colors = androidSettingsSwitchColors(),
                     )
                 },
                 onClick = {

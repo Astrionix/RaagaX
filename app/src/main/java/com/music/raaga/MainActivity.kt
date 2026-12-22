@@ -1168,6 +1168,29 @@ private fun RaagaApp(
             BottomTab(searchLabel, RaagaIcons.Search),
         )
     }
+    val showTabExplore by AppSettings.showTabExplore.collectAsStateWithLifecycle()
+    val showTabRadio by AppSettings.showTabRadio.collectAsStateWithLifecycle()
+    val showTabLibrary by AppSettings.showTabLibrary.collectAsStateWithLifecycle()
+    val visibleTabIds = remember(showTabExplore, showTabRadio, showTabLibrary) {
+        buildList {
+            add(TAB_HOME)
+            if (showTabExplore) add(TAB_EXPLORE)
+            if (showTabRadio) add(TAB_RADIO)
+            if (showTabLibrary) add(TAB_LIBRARY)
+            add(TAB_SEARCH)
+        }
+    }
+    val visibleTabs = remember(tabs, visibleTabIds) {
+        visibleTabIds.map { tabs[it] }
+    }
+    val selectedBarIndex = remember(visibleTabIds, selectedTab) {
+        visibleTabIds.indexOf(selectedTab).coerceAtLeast(0)
+    }
+    LaunchedEffect(visibleTabIds) {
+        if (selectedTab !in visibleTabIds) {
+            selectedTab = TAB_HOME
+        }
+    }
 
     val scope = rememberCoroutineScope()
 
@@ -4084,7 +4107,8 @@ private fun RaagaApp(
                 )
 
                 // One tab handler, whichever bar is drawing it.
-                val onTabSelected: (Int) -> Unit = { index ->
+                val onTabSelected: (Int) -> Unit = { barIndex ->
+                    val index = visibleTabIds.getOrElse(barIndex) { TAB_HOME }
                     viewModel.clearDetail()
                     viewModel.closeMoodGenre()
                     showSettings = false
@@ -4195,8 +4219,8 @@ private fun RaagaApp(
                     // controls dock into the tab bar rather than riding above it,
                     // and the pair folds together on scroll. See [GlassNavBar].
                     GlassNavBar(
-                        tabs = tabs,
-                        selectedIndex = selectedTab,
+                        tabs = visibleTabs,
+                        selectedIndex = selectedBarIndex,
                         onTabSelected = onTabSelected,
                         scrollConnection = navBarScroll,
                         song = miniPlayerSong,
@@ -4271,8 +4295,8 @@ private fun RaagaApp(
                         Spacer(Modifier.height(8.dp))
                     }
                     FloatingBottomBar(
-                        tabs = tabs,
-                        selectedIndex = selectedTab,
+                        tabs = visibleTabs,
+                        selectedIndex = selectedBarIndex,
                         hazeState = hazeState,
                         onTabSelected = onTabSelected,
                         onActiveTabTap = onActiveTabTap,

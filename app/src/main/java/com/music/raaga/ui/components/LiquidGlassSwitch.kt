@@ -28,6 +28,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -81,14 +82,25 @@ fun LiquidGlassSwitch(
     )
 
     // Glass track cavity brushes
+    val baseAccent = colors.checkedTrackColor.takeIf { it != Color.Unspecified } ?: AccentRed
     val trackBrush = if (checked) {
-        Brush.linearGradient(
-            colors = listOf(
-                Color(0xFFFF3358), // Luminous specular top-left bloom
-                AccentRed,         // Signature Raaga red body
-                Color(0xFFD61834)  // Rich shadow bottom-right
+        if (baseAccent == AccentRed) {
+            Brush.linearGradient(
+                colors = listOf(
+                    Color(0xFFFF3358), // Luminous specular top-left bloom
+                    AccentRed,         // Signature Raaga red body
+                    Color(0xFFD61834)  // Rich shadow bottom-right
+                )
             )
-        )
+        } else {
+            Brush.linearGradient(
+                colors = listOf(
+                    lerp(baseAccent, Color.White, 0.20f),
+                    baseAccent,
+                    lerp(baseAccent, Color.Black, 0.22f),
+                )
+            )
+        }
     } else {
         Brush.linearGradient(
             colors = listOf(
@@ -100,13 +112,23 @@ fun LiquidGlassSwitch(
 
     // Directional specular rim highlight (simulating overhead studio light source)
     val rimBorderBrush = if (checked) {
-        Brush.linearGradient(
-            colors = listOf(
-                Color.White.copy(alpha = 0.50f), // Top specular sheen
-                Color(0xFFFF8599).copy(alpha = 0.65f),
-                Color(0xFF7A0012).copy(alpha = 0.35f)  // Inset bottom shadow
+        if (baseAccent == AccentRed) {
+            Brush.linearGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = 0.50f), // Top specular sheen
+                    Color(0xFFFF8599).copy(alpha = 0.65f),
+                    Color(0xFF7A0012).copy(alpha = 0.35f)  // Inset bottom shadow
+                )
             )
-        )
+        } else {
+            Brush.linearGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = 0.50f),
+                    lerp(baseAccent, Color.White, 0.42f).copy(alpha = 0.65f),
+                    lerp(baseAccent, Color.Black, 0.45f).copy(alpha = 0.35f),
+                )
+            )
+        }
     } else {
         Brush.linearGradient(
             colors = listOf(

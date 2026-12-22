@@ -36,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -55,13 +56,17 @@ import com.music.raaga.wear.WatchUpdateState
  * right, opening [WearOsScreen].
  */
 @Composable
-internal fun WearOsSettingsRow(onClick: () -> Unit) {
+internal fun WearOsSettingsRow(
+    onClick: () -> Unit,
+    badgeColor: Color? = null,
+) {
     val context = LocalContext.current
     val watches by WatchInstaller.watches.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { WatchInstaller.refresh(context) }
     val list = watches.orEmpty()
     SettingsRow(
         icon = Icons.Rounded.Watch,
+        badgeColor = badgeColor,
         title = stringResource(R.string.wear_os_section),
         value = when {
             watches == null -> null

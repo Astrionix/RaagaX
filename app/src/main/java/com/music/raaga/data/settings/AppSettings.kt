@@ -792,6 +792,9 @@ object AppSettings {
     /** Streamlined compact navigation bar without text labels. */
     val compactNavIconsOnly = MutableStateFlow(false)
     val showNavTabLabels = MutableStateFlow(true)
+    val showTabExplore = MutableStateFlow(true)
+    val showTabRadio = MutableStateFlow(true)
+    val showTabLibrary = MutableStateFlow(true)
 
     /** Home feed section visibility preferences. */
     val showHomeRecents = MutableStateFlow(true)
@@ -1521,6 +1524,9 @@ object AppSettings {
         }.getOrDefault(LiquidGlassMode.FULL)
         compactNavIconsOnly.value = prefs.getBoolean(KEY_COMPACT_NAV_ICONS_ONLY, false)
         showNavTabLabels.value = !compactNavIconsOnly.value
+        showTabExplore.value = prefs.getBoolean(KEY_SHOW_TAB_EXPLORE, true)
+        showTabRadio.value = prefs.getBoolean(KEY_SHOW_TAB_RADIO, true)
+        showTabLibrary.value = prefs.getBoolean(KEY_SHOW_TAB_LIBRARY, true)
 
         showHomeRecents.value = prefs.getBoolean(KEY_SHOW_HOME_RECENTS, true)
         showHomeVideos.value = prefs.getBoolean(KEY_SHOW_HOME_VIDEOS, true)
@@ -2173,6 +2179,21 @@ object AppSettings {
     }
 
     fun setShowNavTabLabels(value: Boolean) = setCompactNavIconsOnly(!value)
+
+    fun setShowTabExplore(value: Boolean) {
+        showTabExplore.value = value
+        prefs.edit().putBoolean(KEY_SHOW_TAB_EXPLORE, value).apply()
+    }
+
+    fun setShowTabRadio(value: Boolean) {
+        showTabRadio.value = value
+        prefs.edit().putBoolean(KEY_SHOW_TAB_RADIO, value).apply()
+    }
+
+    fun setShowTabLibrary(value: Boolean) {
+        showTabLibrary.value = value
+        prefs.edit().putBoolean(KEY_SHOW_TAB_LIBRARY, value).apply()
+    }
 
     fun setShowHomeRecents(value: Boolean) {
         showHomeRecents.value = value
@@ -3449,6 +3470,9 @@ object AppSettings {
     private const val KEY_LIQUID_GLASS = "liquid_glass"
     private const val KEY_LIQUID_GLASS_MODE = "liquid_glass_mode"
     private const val KEY_COMPACT_NAV_ICONS_ONLY = "compact_nav_icons_only"
+    private const val KEY_SHOW_TAB_EXPLORE = "show_tab_explore"
+    private const val KEY_SHOW_TAB_RADIO = "show_tab_radio"
+    private const val KEY_SHOW_TAB_LIBRARY = "show_tab_library"
     private const val KEY_SHOW_HOME_RECENTS = "show_home_recents"
     private const val KEY_SHOW_HOME_VIDEOS = "show_home_videos"
     private const val KEY_SHOW_HOME_TOP_PICKS = "show_home_top_picks"

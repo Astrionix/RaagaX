@@ -43,7 +43,7 @@ import com.music.raaga.data.backup.DriveBackup
 import com.music.raaga.data.backup.RemoteDevice
 import com.music.raaga.data.backup.ReplaySync
 import androidx.compose.material3.Switch
-import com.music.raaga.ui.theme.settingsSwitchColors
+import com.music.raaga.ui.components.LiquidGlassSwitch
 import com.music.raaga.ui.icons.SfIcons
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -310,11 +310,11 @@ fun DriveBackupScreen(
                 subtitle = stringResource(R.string.drive_over_cellular_subtitle),
                 enabled = ready,
                 trailing = {
-                    Switch(
+                    LiquidGlassSwitch(
                         checked = settings.overCellular,
                         onCheckedChange = DriveBackup::setOverCellular,
                         enabled = ready,
-                        colors = settingsSwitchColors(),
+                        colors = androidSettingsSwitchColors(),
                     )
                 },
                 onClick = { DriveBackup.setOverCellular(!settings.overCellular) },
