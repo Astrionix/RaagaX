@@ -111,23 +111,23 @@ export const RAAGAX_CONFIG: ReleaseConfig = {
   },
   // Dedicated Desktop Applications Configuration (Windows, macOS, Linux)
   desktop: {
-    version: "v2.1.5",
-    releaseNotesUrl: "https://github.com/Astrionix/RaagaX/releases/tag/v2.1.5",
+    version: "v2.1.6",
+    releaseNotesUrl: "https://github.com/Astrionix/RaagaX/releases/tag/v2.1.6",
     windows: {
-      setupExe: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.5/Raaga-2.1.5-windows-setup.exe",
-      portableZip: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.5/Raaga-2.1.5-windows-setup.exe",
-      size: "~304 MB",
+      setupExe: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.6/Raaga-2.1.6-windows-setup.exe",
+      portableZip: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.6/Raaga-2.1.6-windows-setup.exe",
+      size: "~335 MB",
     },
     macOS: {
-      arm64Dmg: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.5/Raaga-2.1.5-macos-x64.dmg",
-      x64Dmg: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.5/Raaga-2.1.5-macos-x64.dmg",
-      size: "~321 MB",
+      arm64Dmg: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.6/Raaga-2.1.6-macos-x64.dmg",
+      x64Dmg: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.6/Raaga-2.1.6-macos-x64.dmg",
+      size: "~353 MB",
     },
     linux: {
-      appImage: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.5/Raaga-2.1.5-linux-x86_64.AppImage",
-      deb: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.5/Raaga-2.1.5-linux-amd64.deb",
-      rpm: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.5/Raaga-2.1.5-linux-amd64.deb",
-      size: "~308 MB",
+      appImage: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.6/Raaga-2.1.6-linux-x86_64.AppImage",
+      deb: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.6/Raaga-2.1.6-linux-amd64.deb",
+      rpm: "https://github.com/Astrionix/RaagaX/releases/download/v2.1.6/Raaga-2.1.6-linux-amd64.deb",
+      size: "~324–340 MB",
     },
   },
   stats: {
