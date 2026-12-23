@@ -704,18 +704,22 @@ compose.desktop {
                 "java.logging",
                 "java.management",
                 "java.naming",
+                // Required by javafx.web (jdeps on javafx-web-21.0.10).
+                "java.net.http",
                 "java.prefs",
                 "java.sql",
                 "java.xml",
                 "jdk.crypto.ec",
                 "jdk.httpserver",
-                // JavaFX WebEngine returns JavaScript objects through netscape.javascript.JSObject.
-                // Without this module the slim production runtime crashes in twkExecuteScript,
-                // while development runs work because the full JDK already contains it.
+                // JavaFX WebEngine returns JavaScript objects through netscape.javascript.JSObject
+                // and wraps DOM nodes using org.w3c.dom.xpath.XPathEvaluator. Without these modules
+                // the slim production runtime crashes in WebEngine.load/twkExecuteScript while
+                // development runs work because the full JDK already contains them.
                 "jdk.jsobject",
                 "jdk.localedata",
                 "jdk.security.auth",
                 "jdk.unsupported",
+                "jdk.xml.dom",
             )
 
             macOS {
