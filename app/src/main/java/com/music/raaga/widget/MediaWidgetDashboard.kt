@@ -8,8 +8,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.util.SizeF
+import android.util.TypedValue
 import android.view.View
 import android.widget.RemoteViews
 import com.music.raaga.MainActivity
@@ -114,13 +117,14 @@ class MediaWidgetDashboard : AppWidgetProvider() {
             val snapshot = MediaWidgetSnapshot.load(context)
             val shortcuts = WidgetShortcuts.load(context)
             val resources = context.resources
-            val coverSizePx = resources.getDimensionPixelSize(R.dimen.widget_dashboard_art_size)
             val coverRadiusPx = resources.getDimension(R.dimen.widget_dashboard_art_radius)
-            val tileSizeHintPx = resources.getDimensionPixelSize(R.dimen.widget_dashboard_tile_size)
+            val tileSizeHintDp = resources.getDimension(R.dimen.widget_dashboard_tile_size) / resources.displayMetrics.density
             val tileRadiusPx = resources.getDimension(R.dimen.widget_dashboard_tile_radius)
-            val tileGapPx = resources.getDimensionPixelSize(R.dimen.widget_dashboard_tile_gap)
-            val padHPx = resources.getDimensionPixelSize(R.dimen.widget_dashboard_padding_h)
+            val tileGapDp = resources.getDimension(R.dimen.widget_dashboard_tile_gap) / resources.displayMetrics.density
+            val padHDp = resources.getDimension(R.dimen.widget_dashboard_padding_h) / resources.displayMetrics.density
+            val maxCoverDp = resources.getDimension(R.dimen.widget_dashboard_art_size) / resources.displayMetrics.density
             val density = resources.displayMetrics.density
+            val fontScale = resources.configuration.fontScale.coerceIn(0.85f, 1.4f)
             val artKey = snapshot.artworkUrl
             val activeCanonical = snapshot.sourceBrowseId?.let(::canonicalBrowseKey)
 
@@ -132,8 +136,17 @@ class MediaWidgetDashboard : AppWidgetProvider() {
                 if (budget <= 0L) return
                 withTimeoutOrNull(budget) {
                     val size = measure(context, manager, id)
-                    val tileSizePx = ((size.widthPx - 2 * padHPx - 4 * tileGapPx) / SHORTCUT_IDS.size)
-                        .coerceIn(dpToPx(context, 48), maxOf(tileSizeHintPx, dpToPx(context, 84)))
+                    val metrics = DashboardWidgetLayout.compute(
+                        widthDp = size.widthDp,
+                        heightDp = size.heightDp,
+                        padHDp = padHDp,
+                        tileGapDp = tileGapDp,
+                        fontScale = fontScale,
+                        maxCoverDp = maxCoverDp,
+                        maxTileDp = maxOf(tileSizeHintDp, 84f),
+                    )
+                    val coverSizePx = (metrics.coverDp * density).roundToInt().coerceAtLeast(1)
+                    val tileSizePx = (metrics.tileDp * density).roundToInt().coerceAtLeast(1)
                     val cachedSurface = artKey?.let { MediaWidgetArt.peekDashboardSurface(it, size.widthPx, size.heightPx) }
                     val cachedCover = artKey?.let { MediaWidgetArt.peekRoundedSquare(it, coverSizePx, coverRadiusPx) }
                     val activeFlags = shortcuts.map { item ->
@@ -161,6 +174,7 @@ class MediaWidgetDashboard : AppWidgetProvider() {
                                 surface = cachedSurface ?: lastSurface[id],
                                 cover = cachedCover ?: lastCover[id],
                                 tiles = cachedTiles,
+                                metrics = metrics,
                             ),
                         )
                     }
@@ -208,6 +222,7 @@ class MediaWidgetDashboard : AppWidgetProvider() {
                             surface = surface,
                             cover = cover,
                             tiles = tiles,
+                            metrics = metrics,
                         ),
                     )
                 }
@@ -221,18 +236,48 @@ class MediaWidgetDashboard : AppWidgetProvider() {
             surface: MediaWidgetArt.DashboardSurface?,
             cover: Bitmap?,
             tiles: List<Bitmap?>,
+            metrics: DashboardWidgetLayout.Metrics,
         ): RemoteViews {
             val views = RemoteViews(context.packageName, R.layout.widget_media_dashboard)
+            val density = context.resources.displayMetrics.density
+            val padHPx = context.resources.getDimensionPixelSize(R.dimen.widget_dashboard_padding_h)
+            val padVPx = (metrics.padVDp * density).roundToInt().coerceAtLeast(0)
+            val tileSizePx = (metrics.tileDp * density).roundToInt().coerceAtLeast(1)
+            val playPadPx = (metrics.playDp * 0.18f * density).roundToInt().coerceAtLeast(1)
+
+            views.setViewPadding(R.id.widget_content, padHPx, padVPx, padHPx, padVPx)
+            views.setTextViewTextSize(R.id.widget_title, TypedValue.COMPLEX_UNIT_SP, metrics.titleSp)
+            views.setTextViewTextSize(R.id.widget_artist, TypedValue.COMPLEX_UNIT_SP, metrics.artistSp)
+            views.setViewPadding(R.id.widget_toggle, playPadPx, playPadPx, playPadPx, playPadPx)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                views.setViewLayoutWidth(R.id.widget_dash_cover, metrics.coverDp, TypedValue.COMPLEX_UNIT_DIP)
+                views.setViewLayoutHeight(R.id.widget_dash_cover, metrics.coverDp, TypedValue.COMPLEX_UNIT_DIP)
+                views.setViewLayoutWidth(R.id.widget_toggle, metrics.playDp, TypedValue.COMPLEX_UNIT_DIP)
+                views.setViewLayoutHeight(R.id.widget_toggle, metrics.playDp, TypedValue.COMPLEX_UNIT_DIP)
+                views.setViewLayoutWidth(R.id.widget_previous, metrics.skipDp, TypedValue.COMPLEX_UNIT_DIP)
+                views.setViewLayoutHeight(R.id.widget_previous, metrics.skipDp, TypedValue.COMPLEX_UNIT_DIP)
+                views.setViewLayoutWidth(R.id.widget_next, metrics.skipDp, TypedValue.COMPLEX_UNIT_DIP)
+                views.setViewLayoutHeight(R.id.widget_next, metrics.skipDp, TypedValue.COMPLEX_UNIT_DIP)
+                views.setViewLayoutWidth(R.id.widget_controls_gap_left, metrics.controlsGapDp, TypedValue.COMPLEX_UNIT_DIP)
+                views.setViewLayoutWidth(R.id.widget_controls_gap_right, metrics.controlsGapDp, TypedValue.COMPLEX_UNIT_DIP)
+                views.setViewLayoutMargin(R.id.widget_controls_row, RemoteViews.MARGIN_TOP, metrics.controlsMarginTopDp, TypedValue.COMPLEX_UNIT_DIP)
+                views.setViewLayoutMargin(R.id.widget_shortcut_row, RemoteViews.MARGIN_TOP, metrics.rowGapDp, TypedValue.COMPLEX_UNIT_DIP)
+                views.setViewLayoutWidth(R.id.widget_dash_logo, metrics.logoDp, TypedValue.COMPLEX_UNIT_DIP)
+                views.setViewLayoutHeight(R.id.widget_dash_logo, metrics.logoDp, TypedValue.COMPLEX_UNIT_DIP)
+            }
+
             surface?.let { views.setImageViewBitmap(R.id.widget_dash_bg, it.bitmap) }
             val inkColor = surface?.inkColor ?: DEFAULT_INK_COLOR
             views.setInt(R.id.widget_dash_logo, "setColorFilter", inkColor)
             views.setInt(R.id.widget_toggle, "setColorFilter", inkColor)
             if (cover != null) {
                 views.setImageViewBitmap(R.id.widget_dash_cover, cover)
+                views.setInt(R.id.widget_dash_cover, "setBackgroundResource", 0)
                 views.setViewPadding(R.id.widget_dash_cover, 0, 0, 0, 0)
             } else {
-                val pad = dpToPx(context, 22)
+                val pad = (metrics.coverDp * 0.24f * density).roundToInt().coerceAtLeast(1)
                 views.setImageViewResource(R.id.widget_dash_cover, R.drawable.ic_notification_logo)
+                views.setInt(R.id.widget_dash_cover, "setBackgroundResource", R.drawable.widget_dashboard_art_placeholder)
                 views.setViewPadding(R.id.widget_dash_cover, pad, pad, pad, pad)
             }
 
@@ -286,6 +331,7 @@ class MediaWidgetDashboard : AppWidgetProvider() {
             }
 
             SHORTCUT_IDS.forEachIndexed { index, viewId ->
+                views.setInt(viewId, "setMaxHeight", tileSizePx)
                 val item = shortcuts.getOrNull(index)
                 val tile = tiles.getOrNull(index)
                 if (item != null) {
@@ -360,24 +406,54 @@ class MediaWidgetDashboard : AppWidgetProvider() {
             runCatching { updateAppWidget(id, views) }
         }
 
-        private data class DashSize(val widthPx: Int, val heightPx: Int, val cornerRadiusPx: Float)
+        private data class DashSize(
+            val widthDp: Float,
+            val heightDp: Float,
+            val widthPx: Int,
+            val heightPx: Int,
+            val cornerRadiusPx: Float,
+        )
 
+        @Suppress("DEPRECATION")
         private fun measure(context: Context, manager: AppWidgetManager, id: Int): DashSize {
             val options = runCatching { manager.getAppWidgetOptions(id) }.getOrNull()
             val landscape =
                 context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-            val widthDp = options?.getInt(
-                if (landscape) AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH else AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH,
-            )?.takeIf { it > 0 } ?: FALLBACK_WIDTH_DP
-            val heightDp = options?.getInt(
-                if (landscape) AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT else AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT,
-            )?.takeIf { it > 0 } ?: FALLBACK_HEIGHT_DP
+            val reportedSizes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && options != null) {
+                runCatching {
+                    val list = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        options.getParcelableArrayList(AppWidgetManager.OPTION_APPWIDGET_SIZES, SizeF::class.java)
+                    } else {
+                        options.getParcelableArrayList<SizeF>(AppWidgetManager.OPTION_APPWIDGET_SIZES)
+                    }
+                    list?.filter { it.width >= 180f && it.height >= 100f }
+                }.getOrNull().orEmpty()
+            } else {
+                emptyList()
+            }
+            val exactSize = if (reportedSizes.isNotEmpty()) {
+                if (landscape) reportedSizes.maxByOrNull { it.width } else reportedSizes.minByOrNull { it.width }
+            } else {
+                null
+            }
+            val widthDp = exactSize?.width
+                ?: options?.getInt(
+                    if (landscape) AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH else AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH,
+                )?.takeIf { it > 0 }?.toFloat()
+                ?: FALLBACK_WIDTH_DP.toFloat()
+            val heightDp = exactSize?.height
+                ?: options?.getInt(
+                    if (landscape) AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT else AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT,
+                )?.takeIf { it > 0 }?.toFloat()
+                ?: FALLBACK_HEIGHT_DP.toFloat()
             val density = context.resources.displayMetrics.density
             val rawW = widthDp * density
             val rawH = heightDp * density
             val longest = maxOf(rawW, rawH)
             val scale = if (longest > MAX_BITMAP_PX) MAX_BITMAP_PX / longest else 1f
             return DashSize(
+                widthDp = widthDp,
+                heightDp = heightDp,
                 widthPx = (rawW * scale).roundToInt().coerceAtLeast(1),
                 heightPx = (rawH * scale).roundToInt().coerceAtLeast(1),
                 cornerRadiusPx = context.resources.getDimension(R.dimen.widget_dashboard_corner_radius) * scale,
@@ -409,5 +485,86 @@ class MediaWidgetDashboard : AppWidgetProvider() {
         private const val REQUEST_OPEN_PLAYER = 300
         private const val REQUEST_OPEN_HOME = 301
         private const val REQUEST_SHORTCUT_BASE = 310
+    }
+}
+
+/**
+ * Pure sizing calculator for [MediaWidgetDashboard], independent of Android APIs so unit tests
+ * can verify that tall launchers (Samsung One UI, Poco HyperOS) keep full proportions while
+ * shorter launchers (OnePlus OxygenOS/ColorOS) never clip the cover or Play/Pause circle.
+ */
+internal object DashboardWidgetLayout {
+
+    internal data class Metrics(
+        val padVDp: Float,
+        val rowGapDp: Float,
+        val tileDp: Float,
+        val topRowDp: Float,
+        val coverDp: Float,
+        val titleSp: Float,
+        val artistSp: Float,
+        val controlsMarginTopDp: Float,
+        val playDp: Float,
+        val skipDp: Float,
+        val controlsGapDp: Float,
+        val logoDp: Float,
+    )
+
+    fun compute(
+        widthDp: Float,
+        heightDp: Float,
+        padHDp: Float = 14f,
+        tileGapDp: Float = 8f,
+        fontScale: Float = 1f,
+        maxCoverDp: Float = 90f,
+        maxTileDp: Float = 84f,
+    ): Metrics {
+        val compact = heightDp < 168f
+        val padVDp = if (compact) 8f else 11f
+        val rowGapDp = if (compact) 5f else 8f
+        // Reserve a small cushion for OEM launcher padding/rounding differences (e.g. OxygenOS).
+        val effectiveH = (heightDp - 4f).coerceAtLeast(100f)
+        val interiorH = (effectiveH - 2f * padVDp - rowGapDp).coerceAtLeast(60f)
+
+        val titleSp = when {
+            interiorH < 126f -> 14.5f
+            compact -> 15.5f
+            else -> 17.5f
+        }
+        val artistSp = when {
+            interiorH < 126f -> 11.5f
+            compact -> 12f
+            else -> 13.5f
+        }
+        val controlsMarginTopDp = if (compact) 3f else 6f
+        val textHeightDp = (titleSp + artistSp) * 1.24f * fontScale.coerceIn(0.85f, 1.4f) + 2f
+
+        val widthTileDp = ((widthDp - 2f * padHDp - 4f * tileGapDp) / 5f).coerceIn(40f, maxTileDp)
+        val minTopRowDp = maxOf(interiorH * 0.54f, textHeightDp + controlsMarginTopDp + 36f)
+            .coerceAtMost(interiorH * 0.62f)
+        val tileDp = minOf(widthTileDp, (interiorH - minTopRowDp).coerceAtLeast(38f)).coerceAtLeast(38f)
+        val topRowDp = (interiorH - tileDp).coerceAtLeast(56f)
+
+        val coverDp = minOf(topRowDp, maxCoverDp).coerceIn(48f, maxCoverDp)
+        val controlsAvailDp = (topRowDp - textHeightDp - controlsMarginTopDp).coerceAtLeast(28f)
+        val playDp = controlsAvailDp.coerceIn(28f, 46f)
+        val skipDp = (playDp - 2f).coerceIn(26f, 44f)
+        val controlsGapDp = if (compact || widthDp < 330f) 12f else 16f
+        val logoDp = if (topRowDp < 74f) 21f else 24f
+
+        return Metrics(
+            padVDp = padVDp,
+            rowGapDp = rowGapDp,
+            tileDp = tileDp,
+            topRowDp = topRowDp,
+            coverDp = coverDp,
+            titleSp = titleSp,
+            artistSp = artistSp,
+            controlsMarginTopDp = controlsMarginTopDp,
+            playDp = playDp,
+            skipDp = skipDp,
+            controlsGapDp = controlsGapDp,
+            logoDp = logoDp,
+        )
     }
 }

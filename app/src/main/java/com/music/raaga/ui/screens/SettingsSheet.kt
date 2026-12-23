@@ -594,6 +594,17 @@ fun SettingsScreen(
         }
     }
 
+    if (activeCategory == SettingsCategory.SOFTWARE_UPDATE) {
+        AndroidSoftwareUpdateHero(
+            modifier = modifier,
+            contentPadding = contentPadding,
+            version = version,
+            checkingForUpdate = checkingForUpdate,
+            updateAvailable = updateAvailable,
+            onCheckForUpdate = onCheckForUpdate,
+            onForceCheckForUpdate = onForceCheckForUpdate,
+        )
+    } else {
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -2670,15 +2681,7 @@ fun SettingsScreen(
         }
     }
 
-    if (activeCategory == SettingsCategory.SOFTWARE_UPDATE) {
-        AndroidSoftwareUpdateHero(
-            version = version,
-            checkingForUpdate = checkingForUpdate,
-            updateAvailable = updateAvailable,
-            onCheckForUpdate = onCheckForUpdate,
-            onForceCheckForUpdate = onForceCheckForUpdate,
-        )
-    } else if (searching) {
+    if (searching) {
 if (shows(SettingsCategory.SOFTWARE_UPDATE)) {
         SearchableSettingsGroup(
             search,
@@ -2823,6 +2826,7 @@ if (shows(SettingsCategory.SOFTWARE_UPDATE)) {
                 .padding(top = 24.dp, bottom = 12.dp),
         )
         }
+    }
     }
 
     picking?.let { target ->
