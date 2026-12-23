@@ -35,6 +35,10 @@ fun main(args: Array<String>) {
         DesktopPoTokenHelperMain.run()
         return
     }
+    if ("--spotify-helper" in args) {
+        DesktopSpotifyHelperMain.run()
+        return
+    }
     DesktopWindowVisibility.install()
     Karaoke.autoWarmEnabled = false
     DesktopImageLoader.install()

@@ -326,14 +326,14 @@ internal object DesktopPoTokenProcessClient {
         return handle
     }
 
-    internal fun buildHelperCommand(): List<String>? {
+    internal fun buildHelperCommand(flag: String = HELPER_FLAG): List<String>? {
         val currentCmd = ProcessHandle.current().info().command().orElse(null)
         if (!currentCmd.isNullOrBlank()) {
             val file = File(currentCmd)
             val lower = file.name.lowercase()
             if (lower != "java" && lower != "java.exe" && lower != "javaw" && lower != "javaw.exe") {
-                // Packaged native jpackage launcher (`Raaga.exe` / `Raaga`): re-invoke with `--potoken-helper`.
-                return listOf(currentCmd, HELPER_FLAG)
+                // Packaged native jpackage launcher (`Raaga.exe` / `Raaga`): re-invoke with helper flag.
+                return listOf(currentCmd, flag)
             }
             val cp = System.getProperty("java.class.path")
             if (!cp.isNullOrBlank()) {
@@ -350,7 +350,7 @@ internal object DesktopPoTokenProcessClient {
                     "-XX:TieredStopAtLevel=1",
                     "-cp", cp,
                     "com.music.raaga.desktop.MainKt",
-                    HELPER_FLAG,
+                    flag,
                 )
             }
         }
