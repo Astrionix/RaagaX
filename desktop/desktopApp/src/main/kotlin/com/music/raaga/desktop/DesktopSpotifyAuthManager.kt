@@ -327,7 +327,47 @@ object DesktopSpotifyAuthManager {
     }
 
     /**
-     * Connects using an sp_dc Web Cookie.
+     * Opens the in-app JavaFX WebView Spotify login window (mirrors Android's SpotifyLoginScreen).
+     * Captures both `sp_dc` and the browser-minted web-player access token, then disposes the WebView.
+     */
+    fun startWebLogin() {
+        _authState.value = DesktopSpotifyAuthState.LoggingIn
+        scope.launch {
+            DesktopSpotifyWebLogin.openLoginDialog(
+                onSuccess = { spDc, harvested ->
+                    scope.launch {
+                        DesktopSpotifyToken.setCookie(spDc)
+                        if (harvested != null) {
+                            DesktopSpotifyToken.cacheToken(
+                                harvested.accessToken,
+                                harvested.expiresAtMs,
+                                harvested.clientId,
+                                harvested.clientToken,
+                            )
+                        }
+                        verifyWebSession()
+                    }
+                },
+                onCancelled = {
+                    _authState.value = DesktopSpotifyAuthState.LoggedOut
+                },
+                onError = { message ->
+                    _authState.value = DesktopSpotifyAuthState.Error(message)
+                },
+            )
+        }
+    }
+
+    /** Cancels an active WebView sign-in or OAuth attempt and returns to LoggedOut. */
+    fun cancelLogin() {
+        activeServer?.stop(0)
+        activeServer = null
+        DesktopSpotifyWebLogin.cancelLoginDialog()
+        _authState.value = DesktopSpotifyAuthState.LoggedOut
+    }
+
+    /**
+     * Connects using an sp_dc Web Cookie (harvests a real token via disposable WebView).
      */
     fun loginWithSpdc(spdc: String) {
         scope.launch {
@@ -345,7 +385,10 @@ object DesktopSpotifyAuthManager {
     private suspend fun verifyWebSession() = withContext(Dispatchers.IO) {
         val token = DesktopSpotifyToken.accessToken()
         if (token.isNullOrBlank()) {
-            _authState.value = DesktopSpotifyAuthState.LoggedOut
+            _authState.value = DesktopSpotifyAuthState.Error(
+                DesktopSpotifyToken.lastError
+                    ?: "Spotify could not verify your session. Please sign in with Spotify again.",
+            )
             return@withContext
         }
 
@@ -366,13 +409,19 @@ object DesktopSpotifyAuthManager {
                 product = profile.product,
                 isOAuth = false,
             )
+            // Keep Android-shared SpotifyAccount and Home shelves immediately in sync.
+            scope.launch {
+                runCatching { com.music.raaga.data.spotify.SpotifyAccount.refresh(true) }
+                runCatching { com.music.raaga.data.spotify.SpotifyHomeFeed.refresh(true) }
+            }
         } else {
-            _authState.value = DesktopSpotifyAuthState.LoggedIn(
-                userId = "spotify_web",
-                displayName = "Spotify Web Account",
-                avatarUrl = null,
-                product = null,
-                isOAuth = false,
+            val err = profileRes.exceptionOrNull()?.message
+            _authState.value = DesktopSpotifyAuthState.Error(
+                if (!err.isNullOrBlank()) {
+                    "Spotify could not load your profile ($err). Please sign in again."
+                } else {
+                    "Spotify returned an unauthorized/anonymous session. Please sign in with Spotify again."
+                },
             )
         }
     }
@@ -473,6 +522,7 @@ object DesktopSpotifyAuthManager {
         activeServer?.stop(0)
         activeServer = null
 
+        DesktopSpotifyWebLogin.cancelLoginDialog()
         val p = DesktopPersistence()
         p.saveString(KEY_ACCESS_TOKEN, "")
         p.saveString(KEY_REFRESH_TOKEN, "")
@@ -481,7 +531,9 @@ object DesktopSpotifyAuthManager {
         p.saveString(KEY_USER_NAME, "")
         p.saveString(KEY_USER_AVATAR, "")
         p.saveString(KEY_USER_PRODUCT, "")
-        DesktopSpotifyToken.setCookie("")
+        DesktopSpotifyToken.clearWebSession()
+        com.music.raaga.data.spotify.SpotifyAccount.clear()
+        scope.launch { runCatching { com.music.raaga.data.spotify.SpotifyHomeFeed.refresh(false) } }
 
         _authState.value = DesktopSpotifyAuthState.LoggedOut
     }

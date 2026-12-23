@@ -343,6 +343,9 @@ internal object DesktopSpotifyToken {
     @Volatile private var clientTokenExpiresAtMs = 0L
     @Volatile private var clientTokenCooldownUntilMs = 0L
     @Volatile private var session: Pair<String, String>? = null
+    @Volatile var lastError: String? = null
+        private set
+    private val mintLock = Any()
     private val _cookieFlow = MutableStateFlow(cookie())
     val cookieFlow: StateFlow<String> = _cookieFlow.asStateFlow()
 
@@ -355,49 +358,92 @@ internal object DesktopSpotifyToken {
         cachedAccessToken = null
         accessTokenExpiresAtMs = 0L
         accessCooldownUntilMs = 0L
+        cachedClientToken = null
+        clientTokenExpiresAtMs = 0L
+        clientTokenCooldownUntilMs = 0L
+        lastError = null
         _cookieFlow.value = clean
     }
 
-    @Synchronized
+    /** Stores a token (and optional client-token) harvested directly by the JavaFX WebView. */
+    fun cacheToken(token: String, expiresAtMs: Long, clientId: String?, clientToken: String? = null) {
+        cachedAccessToken = token
+        accessTokenExpiresAtMs = expiresAtMs
+        if (!clientId.isNullOrBlank()) cachedClientId = clientId
+        if (!clientToken.isNullOrBlank()) {
+            cachedClientToken = clientToken
+            clientTokenExpiresAtMs = expiresAtMs
+            clientTokenCooldownUntilMs = 0L
+        }
+        accessCooldownUntilMs = 0L
+        lastError = null
+    }
+
+    /** Clears Spotify's cached tokens and embedded WebView cookies without touching YouTube cookies. */
+    fun clearWebSession() {
+        setCookie("")
+        DesktopSpotifyWebLogin.clearSpotifyWebCookies()
+    }
+
     fun accessToken(): String? {
         val cookie = cookie().ifBlank { return null }
         val now = System.currentTimeMillis()
         cachedAccessToken?.let { if (now < accessTokenExpiresAtMs - 30_000) return it }
         if (now < accessCooldownUntilMs) return null
 
-        val secret = TOTP_SECRETS.maxByOrNull { it.key }
-        val code = secret?.let { totp(it.value, now / 1000) }
-        val query = buildList {
-            add("reason" to "init")
-            add("productType" to "web-player")
-            if (code != null && secret != null) {
-                add("totp" to code)
-                add("totpServer" to code)
-                add("totpVer" to secret.key.toString())
-            }
-        }.joinToString("&") { (name, value) -> "$name=${URLEncoder.encode(value, StandardCharsets.UTF_8)}" }
+        synchronized(mintLock) {
+            val freshNow = System.currentTimeMillis()
+            cachedAccessToken?.let { if (freshNow < accessTokenExpiresAtMs - 30_000) return it }
+            if (freshNow < accessCooldownUntilMs) return null
 
-        val body = canvasGet(
-            "$TOKEN_URL?$query",
-            mapOf(
-                "Cookie" to "sp_dc=$cookie",
-                "Referer" to "https://open.spotify.com/",
-                "App-Platform" to "WebPlayer",
-            ),
-        )
-        val root = body?.let { runCatching { json.parseToJsonElement(it).jsonObject }.getOrNull() }
-        val token = root?.get("accessToken")?.jsonPrimitive?.contentOrNull
-        if (token.isNullOrBlank()) {
-            accessCooldownUntilMs = now + TOKEN_FAILURE_COOLDOWN_MS
-            DesktopTrackLog.log("canvas: Spotify would not mint an access token")
-            return null
+            // 1. Primary: harvest a real browser-minted token via disposable JavaFX WebView
+            // (matches Android's SpotifyToken.harvestViaWebView and bypasses retired static TOTP).
+            val harvested = DesktopSpotifyWebLogin.harvestTokenBlocking(cookie)
+            if (harvested != null) {
+                cacheToken(
+                    harvested.accessToken,
+                    harvested.expiresAtMs,
+                    harvested.clientId,
+                    harvested.clientToken,
+                )
+                return harvested.accessToken
+            }
+
+            // 2. Fallback for headless environments without JavaFX WebView.
+            val secret = TOTP_SECRETS.maxByOrNull { it.key }
+            val code = secret?.let { totp(it.value, freshNow / 1000) }
+            val query = buildList {
+                add("reason" to "init")
+                add("productType" to "web-player")
+                if (code != null) {
+                    add("totp" to code)
+                    add("totpServer" to code)
+                    add("totpVer" to secret.key.toString())
+                }
+            }.joinToString("&") { (name, value) -> "$name=${URLEncoder.encode(value, StandardCharsets.UTF_8)}" }
+
+            val body = canvasGet(
+                "$TOKEN_URL?$query",
+                mapOf(
+                    "Cookie" to "sp_dc=$cookie",
+                    "Referer" to "https://open.spotify.com/",
+                    "App-Platform" to "WebPlayer",
+                ),
+            )
+            val root = body?.let { runCatching { json.parseToJsonElement(it).jsonObject }.getOrNull() }
+            val token = root?.get("accessToken")?.jsonPrimitive?.contentOrNull
+            if (token.isNullOrBlank()) {
+                accessCooldownUntilMs = freshNow + TOKEN_FAILURE_COOLDOWN_MS
+                lastError = "Spotify rejected the session cookie or WebView sign-in timed out. Please sign in again."
+                DesktopTrackLog.log("canvas: Spotify would not mint an access token (WebView + fallback failed)")
+                return null
+            }
+            val expiresAt = root["accessTokenExpirationTimestampMs"]
+                ?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: (freshNow + 3_600_000)
+            val clientId = root["clientId"]?.jsonPrimitive?.contentOrNull
+            cacheToken(token, expiresAt, clientId)
+            return token
         }
-        accessCooldownUntilMs = 0L
-        cachedAccessToken = token
-        accessTokenExpiresAtMs = root["accessTokenExpirationTimestampMs"]
-            ?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: (now + 3_600_000)
-        cachedClientId = root["clientId"]?.jsonPrimitive?.contentOrNull
-        return token
     }
 
     /**

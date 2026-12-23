@@ -3,13 +3,18 @@ package com.music.raaga.desktop
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
@@ -17,6 +22,12 @@ import java.util.regex.Pattern
 
 object DesktopSpotifyApiClient {
     private const val BASE_URL = "https://api.spotify.com/v1"
+    private const val GQL_URL = "https://api-partner.spotify.com/pathfinder/v2/query"
+    private const val PROFILE_OP_NAME = "profileAttributes"
+    private const val PROFILE_OP_HASH = "08ffb4730af3746e04a8301396f20875dbbce10c75243803091a9274eacc8ac0"
+    private const val WEB_PLAYER_UA =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
@@ -38,12 +49,25 @@ object DesktopSpotifyApiClient {
         Pattern.CASE_INSENSITIVE
     )
 
+    private fun Request.Builder.withSpotifyHeaders(token: String, clientToken: String?): Request.Builder {
+        header("Authorization", "Bearer $token")
+        header("Accept", "application/json")
+        if (!clientToken.isNullOrBlank()) {
+            header("client-token", clientToken)
+            header("App-Platform", "WebPlayer")
+            header("Origin", "https://open.spotify.com")
+            header("Referer", "https://open.spotify.com/")
+            header("User-Agent", WEB_PLAYER_UA)
+        }
+        return this
+    }
+
     private fun getJson(url: String, token: String): String? {
         return try {
+            val ct = DesktopSpotifyToken.clientToken()
             val req = Request.Builder()
                 .url(url)
-                .header("Authorization", "Bearer $token")
-                .header("Accept", "application/json")
+                .withSpotifyHeaders(token, ct)
                 .get()
                 .build()
             val (code, body) = http.newCall(req).execute().use { resp -> resp.code to resp.body.string() }
@@ -55,8 +79,7 @@ object DesktopSpotifyApiClient {
                 if (!refreshedToken.isNullOrBlank()) {
                     val retryReq = Request.Builder()
                         .url(url)
-                        .header("Authorization", "Bearer $refreshedToken")
-                        .header("Accept", "application/json")
+                        .withSpotifyHeaders(refreshedToken, DesktopSpotifyToken.clientToken())
                         .get()
                         .build()
                     val (retryCode, retryBody) = http.newCall(retryReq).execute().use { it.code to it.body.string() }
@@ -79,11 +102,66 @@ object DesktopSpotifyApiClient {
         }
     }
 
+    /** Calls Spotify's web-player Pathfinder GraphQL endpoint (same as Android — avoids /v1/me 429s). */
+    private fun fetchProfileViaPathfinder(accessToken: String): DesktopSpotifyUserProfile? {
+        val ct = DesktopSpotifyToken.clientToken()?.takeIf { it.isNotBlank() } ?: return null
+        val payload = buildJsonObject {
+            putJsonObject("variables") {}
+            put("operationName", PROFILE_OP_NAME)
+            putJsonObject("extensions") {
+                putJsonObject("persistedQuery") {
+                    put("version", 1)
+                    put("sha256Hash", PROFILE_OP_HASH)
+                }
+            }
+        }
+        val req = Request.Builder()
+            .url(GQL_URL)
+            .withSpotifyHeaders(accessToken, ct)
+            .post(payload.toString().toRequestBody(jsonMediaType))
+            .build()
+        return runCatching {
+            val (code, body) = http.newCall(req).execute().use { it.code to it.body.string() }
+            if (code !in 200..299) {
+                DesktopTrackLog.log("DesktopSpotifyApiClient: Pathfinder profileAttributes returned HTTP $code: ${body.take(240)}")
+                return null
+            }
+            val root = json.parseToJsonElement(body) as? kotlinx.serialization.json.JsonObject ?: return null
+            val profile = (root["data"] as? kotlinx.serialization.json.JsonObject)
+                ?.get("me")?.let { it as? kotlinx.serialization.json.JsonObject }
+                ?.get("profile")?.let { it as? kotlinx.serialization.json.JsonObject }
+                ?: return null
+            val id = profile["uri"]?.let { it as? kotlinx.serialization.json.JsonPrimitive }?.contentOrNull?.substringAfterLast(':')
+                ?: profile["username"]?.let { it as? kotlinx.serialization.json.JsonPrimitive }?.contentOrNull
+                ?: return null
+            val displayName = profile["name"]?.let { it as? kotlinx.serialization.json.JsonPrimitive }?.contentOrNull
+                ?.takeIf { it.isNotBlank() } ?: id
+            val avatarUrl = (profile["avatar"] as? kotlinx.serialization.json.JsonObject)
+                ?.get("sources")?.let { it as? kotlinx.serialization.json.JsonArray }
+                ?.mapNotNull { it as? kotlinx.serialization.json.JsonObject }
+                ?.maxByOrNull {
+                    (it["width"] as? kotlinx.serialization.json.JsonPrimitive)?.intOrNull ?: 0
+                }
+                ?.get("url")?.let { it as? kotlinx.serialization.json.JsonPrimitive }?.contentOrNull
+            DesktopSpotifyUserProfile(
+                id = id,
+                displayName = displayName,
+                email = null,
+                avatarUrl = avatarUrl,
+                product = null,
+            )
+        }.onFailure {
+            DesktopTrackLog.log("DesktopSpotifyApiClient: Pathfinder profileAttributes error: ${it.message}")
+        }.getOrNull()
+    }
+
     /**
-     * Fetches current logged in user profile.
+     * Fetches current logged in user profile (Pathfinder first for web-player tokens, Web API fallback for OAuth).
      */
     suspend fun getUserProfile(accessToken: String): Result<DesktopSpotifyUserProfile> = withContext(Dispatchers.IO) {
         try {
+            fetchProfileViaPathfinder(accessToken)?.let { return@withContext Result.success(it) }
+
             val body = getJson("$BASE_URL/me", accessToken)
                 ?: return@withContext Result.failure(Exception("Could not fetch user profile from Spotify /me"))
 
@@ -121,6 +199,29 @@ object DesktopSpotifyApiClient {
         val limit = 50
         var total = 0
         var hasNext = true
+
+        // For web-player sessions, prefer Pathfinder (same as Android — avoids /v1/me/tracks 429s).
+        if (!DesktopSpotifyToken.clientToken().isNullOrBlank()) {
+            val pf = runCatching {
+                com.music.raaga.data.spotify.SpotifyLibrary.tracks(
+                    com.music.raaga.data.spotify.SpotifyLibrary.LIKED_ID,
+                ) { page -> onProgress?.invoke(page.size, page.size) }
+            }.getOrNull()
+            if (pf != null) {
+                val mapped = pf.map { t ->
+                    DesktopSpotifyTrack(
+                        title = t.title,
+                        artist = t.artist,
+                        durationMs = t.durationMs.takeIf { it > 0 }?.toLong(),
+                        album = t.album,
+                        id = t.id,
+                        isrc = null,
+                    )
+                }
+                onProgress?.invoke(mapped.size, mapped.size)
+                return@withContext Result.success(mapped)
+            }
+        }
 
         try {
             while (hasNext) {
@@ -187,6 +288,30 @@ object DesktopSpotifyApiClient {
         val limit = 50
         var total = 0
         var hasNext = true
+
+        // For web-player sessions, prefer Pathfinder (same as Android — avoids /v1/me/playlists 429s).
+        if (!DesktopSpotifyToken.clientToken().isNullOrBlank()) {
+            val me = getUserProfile(accessToken).getOrNull()
+            val myUserId = me?.id.orEmpty()
+            val pf = runCatching { com.music.raaga.data.spotify.SpotifyLibrary.playlists() }.getOrNull()
+            if (pf != null) {
+                val mapped = pf
+                    .filterNot { it.id == com.music.raaga.data.spotify.SpotifyLibrary.LIKED_ID }
+                    .map { p ->
+                        DesktopSpotifyUserPlaylistSummary(
+                            id = p.id,
+                            name = p.name,
+                            description = null,
+                            coverArtUrl = p.imageUrl,
+                            trackCount = 0,
+                            isOwner = p.ownerId != null && (myUserId.isEmpty() || p.ownerId == myUserId),
+                            ownerName = p.owner ?: p.ownerId,
+                        )
+                    }
+                onProgress?.invoke(mapped.size, mapped.size)
+                return@withContext Result.success(mapped)
+            }
+        }
 
         try {
             val me = getUserProfile(accessToken).getOrNull()
@@ -258,6 +383,29 @@ object DesktopSpotifyApiClient {
         val limit = 50
         var total = 0
         var hasNext = true
+
+        // For web-player sessions, prefer Pathfinder (same as Android — avoids /v1/playlists/*/tracks 429s).
+        if (!DesktopSpotifyToken.clientToken().isNullOrBlank()) {
+            val pf = runCatching {
+                com.music.raaga.data.spotify.SpotifyLibrary.tracks(playlistId) { page ->
+                    onProgress?.invoke(page.size, page.size)
+                }
+            }.getOrNull()
+            if (pf != null) {
+                val mapped = pf.map { t ->
+                    DesktopSpotifyTrack(
+                        title = t.title,
+                        artist = t.artist,
+                        durationMs = t.durationMs.takeIf { it > 0 }?.toLong(),
+                        album = t.album,
+                        id = t.id,
+                        isrc = null,
+                    )
+                }
+                onProgress?.invoke(mapped.size, mapped.size)
+                return@withContext Result.success(mapped)
+            }
+        }
 
         try {
             while (hasNext) {

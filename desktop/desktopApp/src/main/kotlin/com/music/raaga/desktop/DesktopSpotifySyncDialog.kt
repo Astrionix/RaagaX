@@ -69,6 +69,7 @@ internal fun DesktopSpotifySyncDialog(
     onDismiss: () -> Unit,
     onLikedIdsChanged: ((Set<String>) -> Unit)? = null,
     onPlaylistsChanged: ((List<DesktopPlaylist>) -> Unit)? = null,
+    onOpenSpotifyLibrary: (() -> Unit)? = null,
 ) {
     var selectedTab by remember { mutableStateOf(0) }
     val authState by DesktopSpotifyAuthManager.authState.collectAsState()
@@ -104,13 +105,13 @@ internal fun DesktopSpotifySyncDialog(
                     Spacer(Modifier.width(10.dp))
                     Column {
                         Text(
-                            "Spotify Sync & Library Import",
+                            "Spotify",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = Color.White,
                         )
                         Text(
-                            "Direct Liked Songs Sync & Batch Playlist Import",
+                            "Account, Like Sync, Home Shelves, Canvas & Import",
                             style = MaterialTheme.typography.bodySmall,
                             color = DesktopSecondary,
                         )
@@ -160,6 +161,12 @@ internal fun DesktopSpotifySyncDialog(
                         isSyncing = isSyncing,
                         onLikedIdsChanged = onLikedIdsChanged,
                         onPlaylistsChanged = onPlaylistsChanged,
+                        onOpenSpotifyLibrary = onOpenSpotifyLibrary?.let { open ->
+                            {
+                                onDismiss()
+                                open()
+                            }
+                        },
                     )
                 } else {
                     LinkImportTab(
@@ -202,8 +209,10 @@ private fun AccountSyncTab(
     isSyncing: Boolean,
     onLikedIdsChanged: ((Set<String>) -> Unit)?,
     onPlaylistsChanged: ((List<DesktopPlaylist>) -> Unit)?,
+    onOpenSpotifyLibrary: (() -> Unit)? = null,
 ) {
     val scroll = rememberScrollState()
+    val scope = rememberCoroutineScope()
 
     Column(
         modifier = Modifier
@@ -218,6 +227,97 @@ private fun AccountSyncTab(
                     profile = authState,
                     onDisconnect = { DesktopSpotifyAuthManager.disconnect() },
                 )
+
+                // Android-parity Spotify controls: Live Like Sync, Library & Home refresh
+                val likeSync by DesktopAppUiHost.spotifyLikeSync.collectAsState()
+                val spotifyPlaylists by com.music.raaga.data.spotify.SpotifyAccount.playlists.collectAsState()
+                var refreshingFeed by remember { mutableStateOf(false) }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(SpotifyCardBg)
+                        .border(1.dp, SpotifyBorder, RoundedCornerShape(14.dp))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                "Sync likes with Spotify",
+                                color = Color.White,
+                                fontWeight = FontWeight.SemiBold,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Text(
+                                "♡ saves to and removes from your Spotify Liked Songs automatically",
+                                color = DesktopSecondary,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        SettingsGlassSwitch(
+                            checked = likeSync,
+                            onCheckedChange = DesktopAppUiHost::setSpotifyLikeSync,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (onOpenSpotifyLibrary != null) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(SpotifyGreen)
+                                    .clickable(onClick = onOpenSpotifyLibrary)
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    "Open Spotify Library (${spotifyPlaylists.size})",
+                                    color = Color.Black,
+                                    fontWeight = FontWeight.Bold,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color.White.copy(alpha = 0.08f))
+                                .clickable(enabled = !refreshingFeed) {
+                                    refreshingFeed = true
+                                    scope.launch {
+                                        runCatching { com.music.raaga.data.spotify.SpotifyAccount.refresh(true) }
+                                        runCatching { com.music.raaga.data.spotify.SpotifyHomeFeed.refresh(true) }
+                                        refreshingFeed = false
+                                    }
+                                }
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                if (refreshingFeed) "Refreshing…" else "Refresh Home",
+                                color = Color.White,
+                                fontWeight = FontWeight.Medium,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
+                    Text(
+                        "Your Spotify playlists, Top 50 Charts, and personalized Spotify Home shelves now appear directly in Home & Library (just like Android). Use the cards below only if you want to clone songs into Raaga/YouTube.",
+                        color = DesktopSecondary,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                    )
+                }
 
                 // Card 1: Liked Songs Direct Sync
                 LikedSongsSyncCard(
@@ -253,9 +353,13 @@ private fun AccountSyncTab(
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         CircularProgressIndicator(color = SpotifyGreen, modifier = Modifier.size(36.dp), strokeWidth = 3.dp)
                         Spacer(Modifier.height(14.dp))
-                        Text("Connecting to Spotify in your browser...", color = Color.White, fontWeight = FontWeight.Medium)
+                        Text("Signing in to Spotify...", color = Color.White, fontWeight = FontWeight.Medium)
                         Spacer(Modifier.height(4.dp))
-                        Text("Approve authorization in browser or return here", color = DesktopSecondary, style = MaterialTheme.typography.bodySmall)
+                        Text("Finish signing in inside the Spotify window or browser", color = DesktopSecondary, style = MaterialTheme.typography.bodySmall)
+                        Spacer(Modifier.height(14.dp))
+                        TextButton(onClick = { DesktopSpotifyAuthManager.cancelLogin() }) {
+                            Text("Cancel", color = DesktopSecondary)
+                        }
                     }
                 }
             }
@@ -756,6 +860,7 @@ private fun FullLibraryImportCard(
 @Composable
 private fun NotConnectedLoginCard(errorMessage: String?) {
     var spdcText by remember { mutableStateOf(DesktopSpotifyToken.cookie()) }
+    var showSpdcInput by remember { mutableStateOf(false) }
     var showClientIdInput by remember { mutableStateOf(false) }
     var clientIdText by remember { mutableStateOf(DesktopSpotifyAuthManager.getStoredClientId()) }
 
@@ -798,7 +903,7 @@ private fun NotConnectedLoginCard(errorMessage: String?) {
 
         Spacer(Modifier.height(16.dp))
 
-        // Method 1: sp_dc Web Cookie Login (Direct & Reliable)
+        // Method 1: In-app WebView Sign-In (Matches Android — no manual cookie copying)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -819,7 +924,7 @@ private fun NotConnectedLoginCard(errorMessage: String?) {
                 }
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    "Connect via Spotify Web Cookie (Recommended)",
+                    "Sign in with Spotify (Recommended)",
                     color = Color.White,
                     fontWeight = FontWeight.SemiBold,
                     style = MaterialTheme.typography.bodySmall,
@@ -827,45 +932,92 @@ private fun NotConnectedLoginCard(errorMessage: String?) {
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                "Open open.spotify.com in browser → press F12 → Application → Cookies → copy 'sp_dc':",
+                "Opens Spotify's login page inside Raaga — closes automatically after sign-in and harvests a real web-player token. Tip: email & password works most reliably.",
                 color = DesktopSecondary,
                 fontSize = 11.5.sp,
-                lineHeight = 15.sp,
+                lineHeight = 16.sp,
             )
-            Spacer(Modifier.height(8.dp))
-            BasicTextField(
-                value = spdcText,
-                onValueChange = { spdcText = it },
-                textStyle = MaterialTheme.typography.bodySmall.copy(color = Color.White),
-                cursorBrush = SolidColor(SpotifyGreen),
+            Spacer(Modifier.height(12.dp))
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Color.Black.copy(alpha = 0.35f))
-                    .padding(10.dp),
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(SpotifyGreen)
+                    .clickable { DesktopSpotifyAuthManager.startWebLogin() }
+                    .padding(vertical = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    "Sign in with Spotify",
+                    color = Color.Black,
+                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+
+        // Method 2: Manual sp_dc Web Cookie (still available, now uses WebView token harvesting too)
+        TextButton(onClick = { showSpdcInput = !showSpdcInput }) {
+            Text(
+                if (showSpdcInput) "▲ Hide sp_dc Web Cookie" else "▼ Or Connect with sp_dc Web Cookie",
+                color = DesktopSecondary,
+                style = MaterialTheme.typography.bodySmall,
             )
-            Spacer(Modifier.height(10.dp))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                Box(
+        }
+
+        AnimatedVisibility(visible = showSpdcInput) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.White.copy(alpha = 0.04f))
+                    .border(0.5.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(12.dp))
+                    .padding(12.dp),
+            ) {
+                Text(
+                    "Open open.spotify.com in browser → press F12 → Application → Cookies → copy 'sp_dc':",
+                    color = DesktopSecondary,
+                    fontSize = 11.5.sp,
+                    lineHeight = 15.sp,
+                )
+                Spacer(Modifier.height(8.dp))
+                BasicTextField(
+                    value = spdcText,
+                    onValueChange = { spdcText = it },
+                    textStyle = MaterialTheme.typography.bodySmall.copy(color = Color.White),
+                    cursorBrush = SolidColor(SpotifyGreen),
                     modifier = Modifier
+                        .fillMaxWidth()
                         .clip(RoundedCornerShape(8.dp))
-                        .background(if (spdcText.isNotBlank()) SpotifyGreen else Color.White.copy(alpha = 0.15f))
-                        .clickable(enabled = spdcText.isNotBlank()) { DesktopSpotifyAuthManager.loginWithSpdc(spdcText) }
-                        .padding(horizontal = 16.dp, vertical = 7.dp),
-                ) {
-                    Text(
-                        "Connect Web Session",
-                        color = if (spdcText.isNotBlank()) Color.Black else DesktopSecondary,
-                        fontWeight = FontWeight.Bold,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
+                        .background(Color.Black.copy(alpha = 0.35f))
+                        .padding(10.dp),
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (spdcText.isNotBlank()) SpotifyGreen else Color.White.copy(alpha = 0.15f))
+                            .clickable(enabled = spdcText.isNotBlank()) { DesktopSpotifyAuthManager.loginWithSpdc(spdcText) }
+                            .padding(horizontal = 16.dp, vertical = 7.dp),
+                    ) {
+                        Text(
+                            "Connect Web Session",
+                            color = if (spdcText.isNotBlank()) Color.Black else DesktopSecondary,
+                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
                 }
             }
         }
 
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(4.dp))
 
-        // Method 2: 1-Click OAuth with Custom Client ID option
+        // Method 3: 1-Click OAuth with Custom Client ID option
         TextButton(onClick = { showClientIdInput = !showClientIdInput }) {
             Text(
                 if (showClientIdInput) "▲ Hide Spotify Developer App Setup" else "▼ Or Log in with Spotify Developer App (OAuth)",
