@@ -7,6 +7,16 @@ import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
 
+/** Minimal track metadata read by [AdaptiveCrossfadeEngine]. */
+data class TransitionTrackInfo(
+    val id: String,
+    val durationMs: Long,
+    val title: String = "",
+    val artist: String = "",
+    val album: String = "",
+    val albumId: String = "",
+)
+
 /**
  * Intelligent transition engine for Raaga.
  *

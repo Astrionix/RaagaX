@@ -46,16 +46,17 @@ import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.max
 import java.util.Locale
 
 /**
  * Produces [TrackAnalysis] for tracks that are about to be mixed, and hands it
- * to [TransitionPlanner].
+ * to [MixPlanner].
  *
  * [analysisFor] is called from the crossfade watcher every tick, so it never
  * blocks or computes: it returns what is already known, and an unanalysed
- * track simply reads as no evidence, which the policy ladder answers with a
+ * track simply reads as no evidence, which the planner answers with a
  * plain fade.
  */
 @UnstableApi
@@ -179,7 +180,7 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
     /**
      * What is known about [trackId] right now: never a computation, never a
      * block. Returns an empty analysis for anything not yet finished, which
-     * [assessTransitionTier] reads as no evidence rather than as a failure.
+     * [MixPlanner] reads as no evidence rather than as a failure.
      */
     fun analysisFor(trackId: String): TrackAnalysis = results[trackId] ?: TrackAnalysis(trackId = trackId)
 
@@ -662,6 +663,8 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
             introEndTime = entry?.introEndTime ?: 0.0,
             mixInTime = entry?.mixInTime ?: 0.0,
             mixInCandidates = entry?.mixInCandidates.orEmpty(),
+            headBeats = grid?.let { BeatSide(it.beats, it.downbeats, it.bpm, it.beatConfidence) },
+            levelWindows = listOfNotNull(head.levelWindow),
         )
     }
 
@@ -996,27 +999,32 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
         val features = structural.features ?: return WholeTrack(empty(trackId, effectiveDuration))
 
         // Pass 2 (Phases 2 and 3, models): the Beat This! grid and the open-unmix vocal mask, over
-        // the head and tail only. A transition only ever reads the tail of the outgoing track and
-        // the head of the incoming one, and a track is both of those at different moments, so the
-        // middle is never decoded for this. Both models read the same decoded region, so the
-        // stereo buffer is paid for once.
-        val window = BeatTracker.WINDOW_SECONDS
-        val tailStart = max(0.0, effectiveDuration - window)
-        val head = region(openSource, 0.0, minOf(window, effectiveDuration), features)
-        // Between the two model passes, for the same reason as above. Not
-        // folded into the `tail` condition below: a head-only result would be
-        // written *and persisted* as if it were a whole-track one, freezing a
-        // deliberately partial answer in place of the complete one.
-        if (stopped) return WholeTrack(null)
-        val tail = if (tailStart > window / 2) region(openSource, tailStart, effectiveDuration, features) else null
-        // Last of the three. An abort during the tail pass leaves `tail` null,
-        // which is indistinguishable from a window the models found nothing in
-        // — and that one gets published, with the DSP estimate standing in. A
-        // result assembled out of a half-finished analysis is worse than none.
+        // the opening and the ending only. A transition only ever reads the tail of the outgoing
+        // track and the head of the incoming one, and a track is both of those at different
+        // moments, so the middle is never decoded for this. Both models read the same decoded
+        // window, so its stereo buffer is paid for once.
+        val span = modelWindowSeconds()
+        // Spans that the windows tile exactly, overlaps included: one window more
+        // here is a whole extra pass of both models.
+        val headEnd = minOf(effectiveDuration, HEAD_MODEL_WINDOWS * span - (HEAD_MODEL_WINDOWS - 1) * WINDOW_OVERLAP_SECONDS)
+        val tailStart = max(0.0, effectiveDuration - (TAIL_MODEL_WINDOWS * span - (TAIL_MODEL_WINDOWS - 1) * WINDOW_OVERLAP_SECONDS))
+        val regions = ArrayList<Region>()
+        for ((from, to) in modelWindows(headEnd, tailStart, effectiveDuration, span)) {
+            // Checked between windows: an abort leaves a window missing, which
+            // is indistinguishable from one the models found nothing in — and
+            // that would be published, and persisted, with the DSP estimate
+            // standing in. A result assembled out of a half-finished analysis
+            // is worse than none.
+            if (stopped) return WholeTrack(null)
+            region(openSource, from, to, features)?.let(regions::add)
+        }
         if (stopped) return WholeTrack(null)
 
-        val headGrid = head?.grid
-        val tailGrid = tail?.grid
+        val beats = seamBeats(regions)
+        val headSide = beatSide(beats, 0.0, headEnd)
+        val tailSide = beatSide(beats, tailStart, effectiveDuration)
+        val headGrid = headSide?.toGrid()
+        val tailGrid = tailSide?.toGrid()
 
         // The tail governs where the outgoing track is mixed out, so it takes precedence; the
         // head is what a track uses when it is the *incoming* side of a different transition.
@@ -1028,7 +1036,11 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
                 "conf=${leading?.beatConfidence ?: features.beatConfidence} " +
                 "key=${features.key} contentEnd=${features.contentEndTime} " +
                 "mixOutCandidates=${features.mixOutCandidates.size} " +
-                "vocalMask=${if (head?.vocalMask != null || tail?.vocalMask != null) "model" else "dsp"}",
+                "grid=${if (leading != null) "model" else "dsp"} " +
+                "beats=${headGrid?.beats?.size ?: 0}+${tailGrid?.beats?.size ?: 0} " +
+                "downbeats=${headGrid?.downbeats?.size ?: 0}+${tailGrid?.downbeats?.size ?: 0} " +
+                "vocalMask=${if (regions.any { it.vocalMask != null }) "model" else "dsp"} " +
+                "windows=${regions.size} vocalWindows=${regions.count { it.vocalWindow != null }}",
         )
 
         return WholeTrack(
@@ -1061,9 +1073,13 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
                 // the heuristic rather than to nothing matters because the policy reads an
                 // absent mask and a neutral one identically — as "no evidence" — so a failed model
                 // pass would otherwise silently discard the estimate Phase 1 already had.
-                vocalActivityMask = mergeMasks(features.energyCurve.size, head?.vocalMask, tail?.vocalMask)
-                    ?: features.vocalActivityMask,
+                vocalActivityMask = mergeMasks(features.energyCurve.size, regions.mapNotNull { it.vocalMask })
+                    ?: features.vocalActivityMask.map(::heuristicVocalOnModelScale),
                 vocalProbability = features.vocalProbability,
+                headBeats = headSide,
+                tailBeats = tailSide,
+                vocalWindows = regions.mapNotNull { it.vocalWindow },
+                levelWindows = regions.mapNotNull { it.levelWindow },
             ),
         )
     }
@@ -1079,6 +1095,105 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
         val seconds: Double,
         /** Only populated when the caller asked for it; see [region]'s `deriveFeatures`. */
         val features: TrackFeatures.Features? = null,
+        /** Where the decode really began (the extractor seeks to a sync sample at or before the ask). */
+        val start: Double = 0.0,
+        /** The vocal model's raw output over this window, for Automix's vocal check. */
+        val vocalWindow: CurveWindow? = null,
+        /** RMS level over this window, for the energy and loudness checks. */
+        val levelWindow: CurveWindow? = null,
+    )
+
+    /**
+     * Seconds of audio one model window covers: the vocal model's fixed input,
+     * which is the shorter of the two models' (the beat model's 1500 frames run
+     * to ~30 s). One window is then exactly one inference of each.
+     */
+    private fun modelWindowSeconds(): Double =
+        if (VocalSpectrogram.available) {
+            (VocalTracker.FIXED_FRAMES - 2) * VocalSpectrogram.hop / VocalSpectrogram.sampleRate
+        } else {
+            BeatTracker.WINDOW_SECONDS
+        }
+
+    /**
+     * The windows the models run over: [HEAD_MODEL_WINDOWS] from the start and
+     * [TAIL_MODEL_WINDOWS] up to the end, each [span] long and overlapping its
+     * neighbour by [WINDOW_OVERLAP_SECONDS] so the beat at a seam is seen from
+     * both sides. A short track, where the two spans meet, is covered once.
+     */
+    private fun modelWindows(headEnd: Double, tailStart: Double, duration: Double, span: Double): List<Pair<Double, Double>> {
+        val spans = if (tailStart <= headEnd) {
+            listOf(0.0 to duration)
+        } else {
+            listOf(0.0 to headEnd, tailStart to duration)
+        }
+        val windows = ArrayList<Pair<Double, Double>>()
+        for ((from, to) in spans) {
+            val length = to - from
+            if (length < 1.0) continue
+            if (length <= span) {
+                windows += from to to
+                continue
+            }
+            // As few windows as cover the span with at least the overlap between
+            // neighbours, spread evenly from its start to its end.
+            val count = ceil((length - WINDOW_OVERLAP_SECONDS) / (span - WINDOW_OVERLAP_SECONDS) - 1e-6).toInt()
+            val stride = (length - span) / (count - 1)
+            for (index in 0 until count) {
+                val start = from + index * stride
+                windows += start to minOf(to, start + span)
+            }
+        }
+        return windows
+    }
+
+    /** One beat list across the windows: at each overlap, the earlier window's beats before its midpoint, the later's after. */
+    private class Beats(val beats: List<Double>, val downbeats: List<Double>, val confidence: Double)
+
+    private fun seamBeats(regions: List<Region>): Beats {
+        val graded = regions.filter { it.grid != null }.sortedBy { it.start }
+        if (graded.isEmpty()) return Beats(emptyList(), emptyList(), 0.0)
+        val beats = ArrayList<Double>()
+        val downbeats = ArrayList<Double>()
+        var weighted = 0.0
+        var count = 0
+        for ((index, region) in graded.withIndex()) {
+            val grid = region.grid!!
+            val previous = graded.getOrNull(index - 1)
+            val next = graded.getOrNull(index + 1)
+            val from = previous?.let { (it.start + it.seconds + region.start) / 2 }
+                ?.takeIf { it > region.start } ?: Double.NEGATIVE_INFINITY
+            val until = next?.let { (region.start + region.seconds + it.start) / 2 }
+                ?.takeIf { it < region.start + region.seconds } ?: Double.POSITIVE_INFINITY
+            val kept = grid.beats.filter { it >= from && it < until }
+            beats += kept
+            downbeats += grid.downbeats.filter { it >= from && it < until }
+            weighted += grid.beatConfidence * kept.size
+            count += kept.size
+        }
+        return Beats(beats.sorted(), downbeats.sorted(), if (count > 0) weighted / count else 0.0)
+    }
+
+    /** The model's grid over [from]..[to], or null where it found too few beats there. */
+    private fun beatSide(all: Beats, from: Double, to: Double): BeatSide? {
+        val beats = all.beats.filter { it >= from && it <= to }
+        val bpm = BeatTracker.tempoFromBeats(beats)
+        if (bpm <= 0) return null
+        return BeatSide(
+            beats = beats,
+            downbeats = all.downbeats.filter { it >= from && it <= to },
+            bpm = bpm,
+            confidence = all.confidence,
+        )
+    }
+
+    private fun BeatSide.toGrid() = BeatTracker.Grid(
+        beats = beats,
+        downbeats = downbeats,
+        bpm = bpm,
+        beatInterval = 60 / bpm,
+        firstBeat = beats.first(),
+        beatConfidence = confidence,
     )
 
     /**
@@ -1129,12 +1244,45 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
         // process was dying. Same reasoning [derived] already had, one level further out.
         val inputs = regionInputs(stereo, seconds, deriveFeatures)
 
+        val vocalValues = if (features != null) vocalValues(stereo) else null
         return Region(
             grid = inputs.forModel?.let { tracker.track(it, offsetSeconds = actualStart) },
-            vocalMask = features?.let { vocalMask(stereo, it, actualStart) },
+            vocalMask = if (features != null && vocalValues != null) vocalMask(vocalValues, features, actualStart) else null,
             seconds = seconds,
             features = inputs.derived,
+            start = actualStart,
+            vocalWindow = vocalValues?.let { CurveWindow(actualStart, VocalSpectrogram.frameRate, it) },
+            // Every region, the head pass's included: it is what says where a song's sound
+            // really starts (see MixPlanner.soundStart), and it costs one pass over the samples.
+            levelWindow = levelCurve(stereo, actualStart),
         )
+    }
+
+    /**
+     * RMS of the stereo mix in frames of 1 / [LEVEL_FRAME_RATE] s, on the
+     * [levelFromRms] scale (stored in hundredths, so it has to fit 0..1). Every
+     * fourth sample: plenty for a level, and a quarter of the reads.
+     */
+    private fun levelCurve(stereo: AudioDecoder.StereoPcm, actualStart: Double): CurveWindow? {
+        val frame = (stereo.sampleRate / LEVEL_FRAME_RATE).toInt()
+        if (frame <= 0) return null
+        val count = stereo.left.size / frame
+        if (count <= 0) return null
+        val values = FloatArray(count)
+        for (index in 0 until count) {
+            var sum = 0.0
+            var n = 0
+            var sample = index * frame
+            val end = sample + frame
+            while (sample < end) {
+                val mixed = (stereo.left[sample] + stereo.right[sample]) * 0.5f
+                sum += mixed * mixed
+                n++
+                sample += 4
+            }
+            values[index] = levelFromRms(kotlin.math.sqrt(sum / n)).toFloat()
+        }
+        return CurveWindow(actualStart, LEVEL_FRAME_RATE, values)
     }
 
     /** A region's model input, and its DSP features when the caller asked for them. */
@@ -1189,13 +1337,8 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
      * below the policy's own VOCAL_ACTIVE_THRESHOLD, so unmeasured material can never trip vocal
      * logic in either direction.
      */
-    private fun vocalMask(
-        stereo: AudioDecoder.StereoPcm,
-        features: TrackFeatures.Features,
-        actualStart: Double,
-    ): DoubleArray? {
-        val curve = features.energyCurve
-        if (curve.isEmpty() || !VocalSpectrogram.available) return null
+    private fun vocalValues(stereo: AudioDecoder.StereoPcm): FloatArray? {
+        if (!VocalSpectrogram.available) return null
 
         // The beat model's window is longer than the vocal model's fixed input, so the region is
         // trimmed rather than handed over whole — [VocalTracker.track] refuses anything wider than
@@ -1207,7 +1350,16 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
         val left = if (maxSamples < stereo.left.size) stereo.left.copyOf(maxSamples) else stereo.left
         val right = if (maxSamples < stereo.right.size) stereo.right.copyOf(maxSamples) else stereo.right
 
-        val values = vocals.track(left, right, stereo.sampleRate) ?: return null
+        return vocals.track(left, right, stereo.sampleRate)
+    }
+
+    private fun vocalMask(
+        values: FloatArray,
+        features: TrackFeatures.Features,
+        actualStart: Double,
+    ): DoubleArray? {
+        val curve = features.energyCurve
+        if (curve.isEmpty()) return null
 
         val mask = DoubleArray(curve.size) { NEUTRAL_VOCAL }
         for (index in curve.indices) {
@@ -1222,10 +1374,10 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
      * which the caller answers by keeping the DSP heuristic rather than reporting a mask of
      * nothing but [NEUTRAL_VOCAL].
      */
-    private fun mergeMasks(size: Int, head: DoubleArray?, tail: DoubleArray?): List<Double>? {
-        if (size <= 0 || (head == null && tail == null)) return null
+    private fun mergeMasks(size: Int, masks: List<DoubleArray>): List<Double>? {
+        if (size <= 0 || masks.isEmpty()) return null
         val merged = DoubleArray(size) { NEUTRAL_VOCAL }
-        for (source in listOfNotNull(head, tail)) {
+        for (source in masks) {
             for (index in merged.indices) {
                 if (index < source.size && source[index] != NEUTRAL_VOCAL) merged[index] = source[index]
             }
@@ -1266,7 +1418,14 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
          * design, so absence of measurement is never mistaken for absence of a vocal, or for the
          * presence of one.
          */
-        const val NEUTRAL_VOCAL = 0.5
+        const val NEUTRAL_VOCAL = 0.2
+
+        /** Model windows over the opening (~45 s) and the ending (~68 s); see [modelWindowSeconds]. */
+        const val HEAD_MODEL_WINDOWS = 2
+        const val TAIL_MODEL_WINDOWS = 3
+
+        /** Overlap between neighbouring model windows, so a beat on a seam is seen from both sides. */
+        const val WINDOW_OVERLAP_SECONDS = 1.0
 
         /**
          * How much more than the average-bitrate estimate of the opening window

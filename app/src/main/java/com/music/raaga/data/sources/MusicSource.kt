@@ -21,6 +21,8 @@ data class StreamFormat(
     val kbps: Int? = null,
     val sampleRateHz: Int? = null,
     val bitDepth: Int? = null,
+    /** Whether [kbps] was inferred from tier/measurement rather than explicitly declared. */
+    val kbpsInferred: Boolean = false,
 ) {
     /**
      * Whether this is a bit-exact copy of the master the source holds.

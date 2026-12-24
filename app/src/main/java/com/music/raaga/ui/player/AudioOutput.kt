@@ -22,8 +22,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.raaga.R
+import com.music.raaga.data.connect.AndroidConnect
 import com.music.raaga.playback.AudioOutputStatus
 import com.music.raaga.playback.AudioRouting
+import com.music.raaga.playback.cast.CastController
+import com.music.raaga.wear.WearBridge
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
@@ -164,6 +167,13 @@ internal fun outputLabel(device: AudioRouting.Device, accountName: String?): Str
  */
 @Composable
 internal fun rememberAudioOutputName(accountName: String?): String {
+    // Off-device first: while a PC, Cast receiver or watch plays, no local output is heard.
+    val activeRemote by AndroidConnect.manager.activeRemoteDevice.collectAsStateWithLifecycle()
+    val cast by CastController.state.collectAsStateWithLifecycle()
+    val watch by WearBridge.watchOutput.collectAsStateWithLifecycle()
+    activeRemote?.name?.takeIf { it.isNotBlank() }?.let { return it }
+    cast.connectedName?.takeIf { it.isNotBlank() }?.let { return it }
+    if (watch.active) watch.name?.takeIf { it.isNotBlank() }?.let { return it }
     val outputs = rememberAudioOutputs()
     val active = outputs.firstOrNull { it.isActive }
         ?: return if (accountName.isNullOrBlank()) {

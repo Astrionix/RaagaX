@@ -951,7 +951,15 @@ internal fun SourceEditorAlert(
             // that was true before and is why Test was never mandatory — while
             // a URL nothing can be made of is not.
             if (thenSave) {
-                if (isNew) SourceRegistry.add(found) else SourceRegistry.update(found)
+                val stored = runCatching {
+                    if (isNew) SourceRegistry.add(found) else SourceRegistry.update(found)
+                }
+                if (stored.isFailure) {
+                    statusIsGood = false
+                    status = stored.exceptionOrNull()?.message ?: unreadable
+                    busy = false
+                    return@launch
+                }
                 onSaved()
             }
         }

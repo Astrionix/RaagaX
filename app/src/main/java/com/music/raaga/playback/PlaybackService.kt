@@ -924,6 +924,11 @@ class PlaybackService : MediaLibraryService() {
             // the last thing that happens before the process goes idle.
             if (isPlaying) prefetchAround(exoPlayer) else cancelPrefetch()
             if (isPlaying) lookForBetterCopy(exoPlayer)
+            updateSmartBufferHold(exoPlayer)
+            // Buffering begins when the track actually plays, not when it is
+            // merely cued: a paused queue restored at boot should not spend
+            // data on a song nobody has started.
+            if (isPlaying) maybeStartSmartBuffer()
             savePlaybackState(exoPlayer)
             // Not strictly needed for the glyph — onPlayWhenReadyChanged has
             // already flipped that — but this is where hasNext/hasPrevious and
@@ -1047,6 +1052,10 @@ class PlaybackService : MediaLibraryService() {
                 mediaItem.mediaId == swappingMediaId
             ) {
                 swappingMediaId = null
+                // A stream swap replaced the playing item; its URI now identifies
+                // the upgraded stream. Restart the buffer copy for the new one
+                // instead of leaving the old copy registered for a stream nothing reads.
+                maybeStartSmartBuffer()
                 return
             }
 
@@ -1141,8 +1150,22 @@ class PlaybackService : MediaLibraryService() {
             // The player this fired on, which is by definition the one the
             // session is currently pointed at.
             val exoPlayer = player ?: return
+            // A stall is the one moment the background copy must get out of
+            // the way; a resumed track is when it may continue.
+            updateSmartBufferHold(exoPlayer)
             if (state == Player.STATE_ENDED) {
                 SleepTimer.cancel()
+                val endedId = smartBufferFor ?: exoPlayer.currentMediaItem?.mediaId
+                smartBufferJob?.cancel()
+                smartBufferJob = null
+                smartBufferFor = null
+                smartBufferUri = null
+                SmartTrackBuffer.setHolding(false)
+                endedId?.let { id ->
+                    SmartTrackBuffer.unmarkManifestTracked(id)
+                    manifestTracked.remove(id)
+                }
+                SmartTrackBuffer.forget(endedId)
                 // The queue ran dry, so no transition will ever close the last
                 // track out. Without this its history entry keeps whatever
                 // watchtime the 30-second sampler happened to have reported and
@@ -1389,6 +1412,7 @@ class PlaybackService : MediaLibraryService() {
         // state lives.
         NerdStats.forgetLastSession()
         QualityUpgrade.forgetLastSession()
+        SmartTrackBuffer.init(this)
 
         setMediaNotificationProvider(
             DefaultMediaNotificationProvider.Builder(this)
@@ -1459,6 +1483,17 @@ class PlaybackService : MediaLibraryService() {
                 }
             }
         }
+
+        androidx.core.content.ContextCompat.registerReceiver(
+            this,
+            screenStateReceiver,
+            android.content.IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
+            },
+            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
 
         bluetoothTracker.start()
         scope.launch {
@@ -1790,19 +1825,56 @@ class PlaybackService : MediaLibraryService() {
             ),
         ) { dataSpec ->
             streamResolver.resolveDataSpec(dataSpec).also { resolved ->
-                mediaIdIn(dataSpec.uri)?.let { StreamContainer.served(it, resolved.uri.toString()) }
-                AudioCache.recordServed(dataSpec, resolved.uri.toString())
+                val resolvedUrl = resolved.uri.toString()
+                val mediaId = mediaIdIn(dataSpec.uri)
+                // Describe the rendition from StreamChoice/QualityUpgrade so
+                // SmartTrackBuffer knows the real bitrate even when the CDN URL
+                // omits it, and keys each copy strictly to its exact playback URI.
+                val described = mediaId?.let { StreamChoice.of(it) }
+                    ?.takeIf { it.url == resolvedUrl }
+                    ?: QualityUpgrade.forcedStream(dataSpec.uri)
+                        ?.takeIf { it.url == resolvedUrl }
+                val previousResolved = SmartTrackBuffer.resolvedStreamOf(dataSpec.uri.toString())?.url
+                SmartTrackBuffer.recordResolvedStream(
+                    playbackUri = dataSpec.uri.toString(),
+                    url = resolvedUrl,
+                    headers = resolved.httpRequestHeaders,
+                    format = described?.format,
+                    durationSec = described?.durationSec,
+                )
+                if (previousResolved != resolvedUrl) {
+                    TrackLog.d(
+                        "Raaga",
+                        "smart buffer source: ${SmartBufferProtocol.describeUrl(dataSpec.uri.toString())} -> " +
+                            "${SmartBufferProtocol.describeUrl(resolvedUrl)} " +
+                            "(${described?.format?.summary ?: "format unknown"})",
+                        about = mediaId,
+                    )
+                }
+                mediaId?.let { StreamContainer.served(it, resolvedUrl) }
+                AudioCache.recordServed(dataSpec, resolvedUrl)
             }
         }
         // Read-ahead resolves streams through the same chain the player does.
         // smb:// tracks read straight off the share below the cache (so they
         // cache and seek like HTTP); everything else flows as before, and the
         // YouTube resolver never sees a scheme it cannot answer.
-        val defaultDataSourceFactory = SmbDataSource.RoutingFactory(
-            DefaultDataSource.Factory(this, resolvingFactory),
+        val defaultDataSourceFactory = SmartTrackBuffer.DataSourceFactory(
+            SmbDataSource.RoutingFactory(
+                DefaultDataSource.Factory(this, resolvingFactory),
+            ),
+            enabled = { AppSettings.smartTrackBuffering.value },
         )
         AudioCache.setUpstream(defaultDataSourceFactory)
-        mediaSourceFactory = DefaultMediaSourceFactory(AudioCache.playbackFactory(defaultDataSourceFactory))
+        val playbackDataSourceFactory = SmartTrackBuffer.DataSourceFactory(
+            SmbDataSource.RoutingFactory(
+                DefaultDataSource.Factory(this, resolvingFactory),
+            ),
+            mediaIdProvider = { smartBufferFor },
+            renditionKeyProvider = { smartBufferUri },
+            enabled = { AppSettings.smartTrackBuffering.value },
+        )
+        mediaSourceFactory = DefaultMediaSourceFactory(AudioCache.playbackFactory(playbackDataSourceFactory))
             .setLoadErrorHandlingPolicy(PermanentAwareLoadErrorPolicy())
 
         configuredFloatOutput = shouldEnableFloatOutput()
@@ -2060,6 +2132,27 @@ class PlaybackService : MediaLibraryService() {
 
                 override fun outgoing(lowPassHz: Float, highPassHz: Float) =
                     spareFilter.setCutoffs(lowPassHz, highPassHz)
+
+                override fun incomingEq(lowDb: Float, midDb: Float, highDb: Float) =
+                    activeFilter.setEq(lowDb, midDb, highDb)
+
+                override fun outgoingEq(lowDb: Float, midDb: Float, highDb: Float) =
+                    spareFilter.setEq(lowDb, midDb, highDb)
+
+                override fun incomingLeadMs(): Long = activeFilter.leadUs / 1000
+
+                override fun outgoingLeadMs(): Long = spareFilter.leadUs / 1000
+
+                override fun incomingEcho(delaySeconds: Float, send: Float, dry: Float) =
+                    activeFilter.setEcho(delaySeconds, send, dry)
+
+                override fun outgoingEcho(delaySeconds: Float, send: Float, dry: Float) =
+                    spareFilter.setEcho(delaySeconds, send, dry)
+
+                override fun parkEchoes() {
+                    activeFilter.parkEcho()
+                    spareFilter.parkEcho()
+                }
             },
             analysisRunningFor = { item -> trackAnalyzer.isAnalysing(item.mediaId) },
             versionSwapActive = { versionSwapJob?.isActive == true },
@@ -2961,6 +3054,19 @@ class PlaybackService : MediaLibraryService() {
         exoPlayer.addMediaItems(restored)
     }
 
+    private val screenStateReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val playing = player?.let {
+                it.mediaItemCount > 0 && (it.playWhenReady || AppSettings.lockScreenWhenPaused.value)
+            } == true
+            when (intent.action) {
+                Intent.ACTION_SCREEN_OFF -> com.music.raaga.ui.lockscreen.LockScreenController.onScreenOff(context, playing)
+                Intent.ACTION_SCREEN_ON -> com.music.raaga.ui.lockscreen.LockScreenController.onScreenOn(context, playing)
+                Intent.ACTION_USER_PRESENT -> com.music.raaga.ui.lockscreen.LockScreenController.onUserPresent()
+            }
+        }
+    }
+
     private fun toggleFavoriteFromNotification(videoId: String) {
         favoriteActionJob?.cancel()
         val previous = LikeState.overrides.value[videoId] ?: LikeStatus.INDIFFERENT
@@ -3417,11 +3523,199 @@ class PlaybackService : MediaLibraryService() {
         // the sampler in [reportProgress].
         cancelStaleUpgradeJob()
         lookForBetterCopy(exoPlayer)
+        maybeStartSmartBuffer()
         // Covers crossfades too: a blended advance never reaches
         // onMediaItemTransition, and [adoptPlayer] calls this handler by hand.
         publishWidgetState()
         loadLyricsForCurrentTrack()
         if (exoPlayer.isPlaying) startLyricsTicker()
+    }
+
+    // ── Smart Track Buffering ───────────────────────────────────────────────
+
+    /** The background copy of the playing track, if one is being filled. */
+    private var smartBufferJob: Job? = null
+
+    /** Which track [smartBufferJob] is copying. */
+    private var smartBufferFor: String? = null
+
+    /** Which playback URI [smartBufferJob] is copying; a rendition swap changes it under one track. */
+    private var smartBufferUri: String? = null
+
+    /**
+     * Tracks whose buffer could not be built this session.
+     *
+     * A failure is not retried on every pause/resume — the next visit to the
+     * track is a new decision, but the same play of the same track is not.
+     */
+    private val smartBufferFailed = mutableSetOf<String>()
+
+    /**
+     * Media ids whose resolved stream is a DASH or HLS manifest. Their audio
+     * lives in individual segment files opened through separate
+     * [DataSource.open] calls, not in the manifest URL itself. Segments for
+     * these tracks are cached on first read by
+     * [SmartTrackBuffer.downloadSegment] and served locally thereafter,
+     * including after network loss.
+     */
+    private val manifestTracked = mutableSetOf<String>()
+
+    /**
+     * Starts copying the playing track, if Smart Track Buffering is on and the
+     * track is not already local.
+     */
+    private fun maybeStartSmartBuffer() {
+        val currentId = player?.currentMediaItem?.mediaId
+        val currentUri = player?.currentMediaItem?.localConfiguration?.uri?.toString()
+        if (SmartTrackBuffer.bufferTargetChanged(smartBufferFor, smartBufferUri, currentId, currentUri)) {
+            val previous = smartBufferFor
+            TrackLog.d(
+                "Raaga",
+                "smart buffer target changed ${smartBufferUri?.let(SmartBufferProtocol::describeUrl)}" +
+                    " -> ${currentUri?.let(SmartBufferProtocol::describeUrl)}",
+                about = previous,
+            )
+            smartBufferJob?.cancel()
+            smartBufferJob = null
+            SmartTrackBuffer.setHolding(false)
+            SmartTrackBuffer.forget(previous)
+            previous?.let { id ->
+                SmartTrackBuffer.unmarkManifestTracked(id)
+                manifestTracked.remove(id)
+            }
+            smartBufferFor = null
+            smartBufferUri = null
+            manifestTracked.clear()
+            smartBufferFailed.clear()
+        }
+        if (!AppSettings.smartTrackBuffering.value) return
+        val p = player ?: return
+        if (!p.playWhenReady) return
+        val item = p.currentMediaItem ?: return
+        val mediaId = item.mediaId.takeIf { it.isNotBlank() } ?: return
+        val uri = item.localConfiguration?.uri ?: return
+        val uriText = uri.toString()
+        if (smartBufferFor == mediaId && smartBufferJob?.isActive == true) return
+        if (smartBufferFor == mediaId && SmartTrackBuffer.hasCopy(mediaId)) return
+        if (mediaId in smartBufferFailed) return
+        when (uri.scheme) {
+            "file", "content", "smb" -> return
+        }
+        if (Downloads.verifiedSavedUri(mediaId) != null) return
+        if (AudioCache.isFullyCached(uri)) return
+
+        smartBufferFor = mediaId
+        smartBufferUri = uriText
+        TrackLog.d(
+            "Raaga",
+            "smart buffering $mediaId (${SmartBufferProtocol.describeUrl(uriText)})",
+            about = mediaId,
+        )
+        smartBufferJob = scope.launch(TrackLog.about(mediaId)) {
+            val stream = runCatching { withContext(Dispatchers.IO) { smartBufferStream(mediaId, uri) } }
+                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+                .getOrNull()
+            if (stream == null) {
+                TrackLog.d("Raaga", "no stream to buffer for $mediaId", about = mediaId)
+                smartBufferFailed += mediaId
+                return@launch
+            }
+            TrackLog.d(
+                "Raaga",
+                "smart buffer stream for $mediaId: ${SmartBufferProtocol.describeUrl(stream.url)}",
+                about = mediaId,
+            )
+            if (StreamContainer.manifestMimeOf(stream.url) != null) {
+                TrackLog.d(
+                    "Raaga",
+                    "manifest stream for $mediaId: segments will be cached on first read",
+                    about = mediaId,
+                )
+                SmartTrackBuffer.markManifestTracked(mediaId, smartBufferUri, stream)
+                manifestTracked += mediaId
+                return@launch
+            }
+            val file = SmartTrackBuffer.download(mediaId, uriText, stream)
+            if (file == null) smartBufferFailed += mediaId
+        }
+    }
+
+    /**
+     * The stream playback is actually reading, so the copy is the same audio
+     * rather than a second resolution that could land on another rendition.
+     */
+    private suspend fun smartBufferStream(mediaId: String, uri: Uri): SmartTrackBuffer.Stream? {
+        val playbackUri = uri.toString()
+        val playerOwned = uri.authority == "watch" || uri.authority == "source"
+        if (playerOwned) {
+            SmartTrackBuffer.awaitResolvedStream(playbackUri)?.let { return it }
+            TrackLog.d(
+                "Raaga",
+                "no resolved stream for ${SmartBufferProtocol.describeUrl(playbackUri)} after the wait; falling back",
+                about = mediaId,
+            )
+        }
+        SmartTrackBuffer.resolvedStreamOf(playbackUri)?.let { return it }
+        QualityUpgrade.forcedStream(uri)?.let {
+            return SmartTrackBuffer.Stream(it.url, it.headers, it.format, it.durationSec)
+        }
+        StreamChoice.of(mediaId)?.let {
+            return SmartTrackBuffer.Stream(it.url, it.headers, it.format, it.durationSec)
+        }
+        val fallback = try {
+            fallbackStream(mediaId, uri)
+        } catch (e: Throwable) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            TrackLog.w("Raaga", "fallback stream for $mediaId failed: ${e.message}", about = mediaId)
+            null
+        }
+        return SmartTrackBuffer.resolvedStreamOf(playbackUri) ?: fallback
+    }
+
+    private suspend fun fallbackStream(mediaId: String, uri: Uri): SmartTrackBuffer.Stream? =
+        when (uri.authority) {
+            "watch" -> {
+                val videoId = uri.getQueryParameter("v") ?: return null
+                val url = StreamResolver.resolve(videoId)
+                SmartTrackBuffer.Stream(
+                    url = url,
+                    headers = StreamResolver.mediaHeadersFor(url),
+                    format = SmartBufferProtocol.formatFromUrl(url),
+                )
+            }
+            "source" -> SourceResolver.resolve(uri)?.let {
+                SmartTrackBuffer.Stream(it.url, it.headers, it.format, it.durationSec)
+            }
+            else -> when (uri.scheme) {
+                "http", "https" -> SmartTrackBuffer.Stream(
+                    url = uri.toString(),
+                    format = SmartBufferProtocol.formatFromUrl(uri.toString()),
+                )
+                else -> null
+            }
+        }
+
+    /** Tells the buffer whether playback is starving. */
+    private fun updateSmartBufferHold(exoPlayer: ExoPlayer) {
+        val starving = exoPlayer.playWhenReady &&
+            exoPlayer.playbackState == Player.STATE_BUFFERING &&
+            exoPlayer.currentPosition > 0
+        SmartTrackBuffer.setHolding(starving)
+    }
+
+    /** Stops buffering without interrupting the track. */
+    private fun stopSmartBuffer() {
+        val current = smartBufferFor ?: player?.currentMediaItem?.mediaId
+        smartBufferJob?.cancel()
+        smartBufferJob = null
+        smartBufferFor = null
+        smartBufferUri = null
+        SmartTrackBuffer.setHolding(false)
+        current?.let { id ->
+            SmartTrackBuffer.unmarkManifestTracked(id)
+            manifestTracked.remove(id)
+        }
+        SmartTrackBuffer.forget(current)
     }
 
     /** The background hunt for a better copy of whatever is playing. */
@@ -4654,7 +4948,7 @@ class PlaybackService : MediaLibraryService() {
             // fetch Automix makes that neither of those two gates, and a
             // megabyte pulled for an analysis that will not run is a megabyte
             // taken off the connection the party is syncing over.
-            if (!ListenTogether.state.value.inParty) {
+            if (!ListenTogether.state.value.inParty && !StreamContainer.isManifest(stream.url)) {
                 launch(Dispatchers.IO) {
                     AudioCache.warmRange(Uri.parse(upgradedUri), 0, ANALYSIS_HEAD_BYTES)
                 }
@@ -4919,7 +5213,16 @@ class PlaybackService : MediaLibraryService() {
         // ```
         if (buffered >= wantedThrough || audition.bufferedPercentage >= 100) {
             // Measured: "buffered through 23466ms" with 2.7kB actually cached, and the swap then looped.
-            if (bytesLoaded < MIN_PROVEN_LOAD_BYTES) return Audition.Waiting
+            // A short track (or short tail left of one) can be wholly buffered in under a megabyte;
+            // scale its byte floor by remaining duration at a 32 kbps floor so tiny bogus headers still wait.
+            val minBytes = if (audition.bufferedPercentage >= 100) {
+                val remainingMs = (length - (player?.currentPosition ?: 0L)).coerceAtLeast(0L)
+                (remainingMs * MIN_SHORT_TRACK_BYTES_PER_SECOND / 1000)
+                    .coerceIn(MIN_SHORT_TRACK_BYTES, MIN_PROVEN_LOAD_BYTES)
+            } else {
+                MIN_PROVEN_LOAD_BYTES
+            }
+            if (bytesLoaded < minBytes) return Audition.Waiting
             return Audition.Ready(buffered)
         }
         return Audition.Waiting
@@ -6654,6 +6957,11 @@ class PlaybackService : MediaLibraryService() {
             AppSettings.skipSilence.collect { on -> eachPlayer { it.skipSilenceEnabled = on } }
         }
         scope.launch {
+            AppSettings.smartTrackBuffering.collect { on ->
+                if (on) maybeStartSmartBuffer() else stopSmartBuffer()
+            }
+        }
+        scope.launch {
             // Re-evaluate the already queued next track immediately when this
             // preference changes, instead of waiting for another timeline event.
             AppSettings.preferMusicOnly.drop(1).collect {
@@ -7085,6 +7393,8 @@ class PlaybackService : MediaLibraryService() {
                     discordRpc = null
 
                     if (token == null) return@collectLatest
+                    // The user agent asks the WebView provider the first time.
+                    withContext(Dispatchers.IO) { com.music.raaga.data.discord.SuperProperties.userAgent }
                     discordRpc = DiscordRPC(this@PlaybackService, token)
                     // A presence that only appeared at the next track change
                     // would make turning the switch on look like it had done
@@ -7400,6 +7710,10 @@ class PlaybackService : MediaLibraryService() {
         serviceLyricsJob = null
         serviceLyrics = null
         cancelPrefetch()
+        smartBufferJob?.cancel()
+        smartBufferJob = null
+        smartBufferFor = null
+        smartBufferUri = null
         trackAnalyzer.release()
         loudnessRetryJob?.cancel()
         loudnessEnhancer?.release()
@@ -7456,6 +7770,7 @@ class PlaybackService : MediaLibraryService() {
                 runCatching { rpc.closeRPC() }
             }
         }
+        runCatching { unregisterReceiver(screenStateReceiver) }
         scope.cancel()
         crossfade?.release()
         crossfade = null
@@ -7472,6 +7787,8 @@ class PlaybackService : MediaLibraryService() {
         // is not a reason to leave either behind.
         spare?.release()
         spare = null
+        manifestTracked.clear()
+        SmartTrackBuffer.release()
         AudioOutputStatus.reset()
         NerdStats.forgetLastSession()
         super.onDestroy()
@@ -9477,6 +9794,10 @@ class PlaybackService : MediaLibraryService() {
 
         /** Loaded media bytes an audition needs before its buffered position is believed. */
         const val MIN_PROVEN_LOAD_BYTES = UPGRADE_HEADER_BYTES
+
+        /** The floor for a fully buffered short track: 32 kbps, below any real stream. */
+        const val MIN_SHORT_TRACK_BYTES_PER_SECOND = 4_000L
+        const val MIN_SHORT_TRACK_BYTES = 16L * 1024
 
         /**
          * Opening fetched after an upgrade so the track stays analysable. Four

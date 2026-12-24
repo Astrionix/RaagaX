@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.os.Build
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
@@ -24,7 +25,9 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.Brush
@@ -58,6 +61,8 @@ import com.music.raaga.data.settings.AppSettings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.floor
@@ -312,17 +317,21 @@ fun rememberArtworkMesh(
     imageUrl: String?,
     canvasFrame: Bitmap? = null,
     artPx: Int = CARD_ART_PX,
-): ArtworkMesh? = rememberArtworkMesh(imageUrl, canvasFrame, artPx, seed = null)
+): ArtworkMesh? {
+    val frame by rememberUpdatedState(canvasFrame)
+    return rememberArtworkMesh(imageUrl, { frame }, artPx, seed = null)
+}
 
 @Composable
 internal fun rememberArtworkMesh(
     imageUrl: String?,
-    canvasFrame: Bitmap?,
+    canvasFrame: () -> Bitmap?,
     artPx: Int,
     seed: ArtworkMesh?,
     clipKey: Any? = imageUrl,
 ): ArtworkMesh? {
     val context = LocalContext.current
+    val currentFrame by rememberUpdatedState(canvasFrame)
     // Keep the old single displayed mesh, but scope clip-derived pixels to the
     // clip owner and let the backdrop fade to fallback when a still is missing.
     var mesh by remember(imageUrl, clipKey) {
@@ -344,13 +353,16 @@ internal fun rememberArtworkMesh(
         }
     }
 
-    LaunchedEffect(imageUrl, clipKey, canvasFrame) {
-        val frame = canvasFrame ?: return@LaunchedEffect
-        val found = withContext(Dispatchers.Default) {
-            if (isLikelyBlackFrame(frame)) null else meshOf(frame, imageUrl?.hashCode() ?: 0)
-        } ?: return@LaunchedEffect
-        mesh = found
-        if (clipKey != null) lastClipMesh = ClipMesh(clipKey, found)
+    LaunchedEffect(imageUrl, clipKey) {
+        // One frame read at a time, always the newest: a frame landing while
+        // the last is still being read replaces any waiting behind it.
+        snapshotFlow { currentFrame() }.filterNotNull().conflate().collect { frame ->
+            val found = withContext(Dispatchers.Default) {
+                if (isLikelyBlackFrame(frame)) null else meshOf(frame, imageUrl?.hashCode() ?: 0)
+            } ?: return@collect
+            mesh = found
+            if (clipKey != null) lastClipMesh = ClipMesh(clipKey, found)
+        }
     }
     return mesh
 }
@@ -418,8 +430,10 @@ internal fun ArtworkMeshBackdrop(
     currentIsOutgoing: Boolean = false,
     directSelection: Pair<Long, QueueEntryIdentity>? = null,
     directStill: Boolean = false,
+    live: Boolean = false,
 ) {
     val reduceAnimation by AppSettings.reduceAnimation.collectAsStateWithLifecycle()
+    val following by rememberUpdatedState(live)
     val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
     // RenderEffect only; below API 31 `blur` is a no-op. It is not missed here —
     // the CPU-side interpolation is what carries the smoothness.
@@ -442,7 +456,11 @@ internal fun ArtworkMeshBackdrop(
             appliedDirect = directSelection
             return@LaunchedEffect
         }
-        incoming?.let { shown = it }
+        val interrupted = incoming != null
+        incoming?.let { pending ->
+            val base = shown
+            shown = if (base != null && !fadingToFallback) blendedMesh(base, pending, fade.value) else pending
+        }
         incoming = null
         fadingToFallback = false
         val current = shown
@@ -455,7 +473,11 @@ internal fun ArtworkMeshBackdrop(
         incoming = next
         fadingToFallback = next == null
         fade.snapTo(0f)
-        fade.animateTo(1f, tween(MESH_FADE_MS, easing = FastOutSlowInEasing))
+        fade.animateTo(
+            1f,
+            if (interrupted || following) tween(MESH_LIVE_FADE_MS, easing = LinearEasing)
+            else tween(MESH_FADE_MS, easing = FastOutSlowInEasing),
+        )
         shown = next
         incoming = null
         fadingToFallback = false
@@ -505,6 +527,30 @@ internal fun ArtworkMeshBackdrop(
             ),
         )
     }
+}
+
+/** [from] with [to] laid over it at [amount], baking the mid-fade frame so rapid mesh changes don't jump. */
+private fun blendedMesh(from: ArtworkMesh, to: ArtworkMesh, amount: Float): ArtworkMesh {
+    val t = amount.coerceIn(0f, 1f)
+    if (t >= 1f) return to
+    if (t <= 0f) return from
+    val a = from.image
+    val b = to.image
+    if (a.width != b.width || a.height != b.height) return to
+    val count = a.width * a.height
+    val left = IntArray(count).also { a.readPixels(it, 0, 0, a.width, a.height) }
+    val right = IntArray(count).also { b.readPixels(it, 0, 0, b.width, b.height) }
+    val out = IntArray(count) { i ->
+        val l = left[i]
+        val r = right[i]
+        fun channel(shift: Int): Int {
+            val x = l shr shift and 0xFF
+            val y = r shr shift and 0xFF
+            return (x + (y - x) * t).roundToInt().coerceIn(0, 255)
+        }
+        (channel(24) shl 24) or (channel(16) shl 16) or (channel(8) shl 8) or channel(0)
+    }
+    return ArtworkMesh(Bitmap.createBitmap(out, a.width, a.height, Bitmap.Config.ARGB_8888).asImageBitmap())
 }
 
 private data class DrawnMesh(
@@ -706,6 +752,9 @@ private const val MESH_TEX = 32
  * a frame actually put it.
  */
 private const val MESH_FADE_MS = 900
+
+/** Each step of a mesh following an animated cover live without flicker. */
+private const val MESH_LIVE_FADE_MS = 100
 
 /**
  * The most rows and columns of [source] that are actually looked at.

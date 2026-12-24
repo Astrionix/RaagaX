@@ -66,11 +66,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeDown
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.CastConnected
+import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.Laptop
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Tv
+import androidx.compose.material.icons.rounded.Watch
 import com.music.raaga.data.connect.AndroidConnect
+import com.music.raaga.playback.cast.CastController
+import com.music.raaga.wear.WearBridge
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -357,6 +363,7 @@ private fun NerdStatsLines(song: Song) {
     val nerdStats by NerdStats.current.collectAsStateWithLifecycle()
     val smartFadeOn by AppSettings.smartFadeEnabled.collectAsStateWithLifecycle()
     val smartAnalysis by AppSettings.smartAnalysis.collectAsStateWithLifecycle()
+    val automixDetail by AppSettings.automixDetail.collectAsStateWithLifecycle()
     // A party doesn't mix, and doesn't analyse for one either — see
     // [com.music.raaga.playback.CrossfadeController]. So the two flows above
     // simply stop moving there, and the stats line has to say why rather than
@@ -406,6 +413,7 @@ private fun NerdStatsLines(song: Song) {
                     inParty -> stringResource(R.string.automix_stopped_in_party)
                     song.isVideoOrigin ->
                         stringResource(R.string.automix_not_supported_video)
+                    automixDetail != null -> automixDetail!!
                     else -> stringResource(
                         R.string.automix_analysis_status,
                         smartAnalysis.current.localizedLabel(),
@@ -597,7 +605,7 @@ private const val SCRUBBER_LABELS_DODGED = true
 /** The volume bar's two speakers, drawn as the bottom row's glyphs are. */
 @Composable
 @ReadOnlyComposable
-private fun brightRowInk(): Color = when {
+internal fun brightRowInk(): Color = when {
     !BOTTOM_ROW_BRIGHT -> VibrantChromeInk
     LocalChromeSoftened.current -> SoftenedChromeInk
     else -> BrightChromeInk
@@ -606,7 +614,7 @@ private fun brightRowInk(): Color = when {
 /** [BrightChromeInk] a touch down, about 2.75x, for [LocalChromeSoftened]. */
 private val SoftenedChromeInk = Color(0xFFA2A2A2)
 
-private fun Modifier.brightRowChrome(chrome: Boolean): Modifier = vibrantChrome(chrome)
+internal fun Modifier.brightRowChrome(chrome: Boolean): Modifier = vibrantChrome(chrome)
 
 /**
  * The seek and volume bars dodged as the bottom row's glyphs are, rather than
@@ -632,11 +640,11 @@ private fun sliderChromeInk(): Color =
 private const val SLIDER_TRACK_ALPHA = 0.6f
 
 /** Played, unplayed and the Automix window, in the bars' ink. */
-private data class SliderInk(val active: Color, val inactive: Color, val marker: Color)
+internal data class SliderInk(val active: Color, val inactive: Color, val marker: Color)
 
 /** Null where the bars are drawn as they always were. */
 @Composable
-private fun sliderInk(): SliderInk? =
+internal fun sliderInk(): SliderInk? =
     if (LocalPlayerChrome.current && SLIDERS_DODGED) {
         SliderInk(
             active = sliderChromeInk(),
@@ -1110,7 +1118,7 @@ internal fun CircleGlyph(
  * glyphs like fast-forward and the queue list.
  */
 @Composable
-private fun TransportGlyph(
+internal fun TransportGlyph(
     @DrawableRes icon: Int,
     contentDescription: String,
     size: androidx.compose.ui.unit.Dp,
@@ -1196,14 +1204,14 @@ private fun TransportGlyph(
 }
 
 /** The skip glyphs' width, and their touch box, beside the larger play button. */
-private val PLAYER_SKIP_ICON_SIZE = 53.dp
+internal val PLAYER_SKIP_ICON_SIZE = 53.dp
 private val PLAYER_SKIP_TOUCH_SIZE = 53.dp
 
 /**
  * The skip glyphs are drawn a little flatter than they are wide, so the pair
  * reads lower and longer next to the play button without losing any width.
  */
-private const val PLAYER_SKIP_HEIGHT_SCALE = 0.85f
+internal const val PLAYER_SKIP_HEIGHT_SCALE = 0.85f
 
 private val BOTTOM_ACTION_SIZE = 44.dp
 private val BOTTOM_ACTIVE_TILE_SIZE = 35.dp
@@ -1344,9 +1352,17 @@ private fun OutputPartyPill(
     val badge = rememberPartyBadge()
     val shown by AppSettings.showListenTogetherButton.collectAsStateWithLifecycle()
     val outputStatus by AudioOutputStatus.current.collectAsStateWithLifecycle()
-    val (outputIcon, outputIconSize) = when (outputStatus.routeKind) {
-        AudioRouting.Kind.PHONE -> RaagaIcons.AirPlay to PILL_OUTPUT_AIRPLAY_SIZE
-        AudioRouting.Kind.HDMI -> Icons.Rounded.Tv to PILL_OUTPUT_WIDE_SIZE
+    val cast by CastController.state.collectAsStateWithLifecycle()
+    val watch by WearBridge.watchOutput.collectAsStateWithLifecycle()
+    val remotePeer by AndroidConnect.manager.activeRemoteDevice.collectAsStateWithLifecycle()
+    val (outputIcon, outputIconSize) = when {
+        cast.connectedName != null -> Icons.Rounded.CastConnected to PILL_OUTPUT_WIDE_SIZE
+        watch.active -> Icons.Rounded.Watch to PILL_OUTPUT_AIRPLAY_SIZE
+        remotePeer != null -> (
+            if (remotePeer?.form == "desktop") Icons.Rounded.Computer else Icons.Rounded.Laptop
+            ) to PILL_OUTPUT_WIDE_SIZE
+        outputStatus.routeKind == AudioRouting.Kind.PHONE -> RaagaIcons.AirPlay to PILL_OUTPUT_AIRPLAY_SIZE
+        outputStatus.routeKind == AudioRouting.Kind.HDMI -> Icons.Rounded.Tv to PILL_OUTPUT_WIDE_SIZE
         else -> Icons.Rounded.Headphones to PILL_HEADPHONES_SIZE
     }
     if (!shown && !badge.inParty) {
@@ -1545,6 +1561,7 @@ internal fun OutputCaption(
 
     val badge = rememberPartyBadge()
     val outputName = rememberAudioOutputName(accountName)
+    val remotePeer by AndroidConnect.manager.activeRemoteDevice.collectAsStateWithLifecycle()
     val outputStatus by AudioOutputStatus.current.collectAsStateWithLifecycle()
     val nerdStats by NerdStats.current.collectAsStateWithLifecycle()
     // What the route is *capable* of, read off the negotiated AudioTrack —
@@ -1582,7 +1599,7 @@ internal fun OutputCaption(
     val captionModifier = Modifier
         .fillMaxWidth(0.65f)
         .clickable { if (badge.inParty) onOpenMembers() else onOpenOutput() }
-    if (!badge.inParty && isHiResOutput) {
+    if (!badge.inParty && remotePeer == null && isHiResOutput) {
         ShimmerText(
             text = outputName,
             style = MaterialTheme.typography.labelSmall.copy(
@@ -1662,7 +1679,7 @@ private fun rememberPartyBadge(): PartyBadge {
 private val BOTTOM_ICON_SIZE = 26.dp
 
 @Composable
-private fun BottomGlyph(
+internal fun BottomGlyph(
     icon: ImageVector?,
     contentDescription: String,
     onClick: () -> Unit,

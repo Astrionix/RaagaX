@@ -77,6 +77,7 @@ import androidx.compose.material.icons.rounded.Laptop
 import androidx.compose.material.icons.rounded.LayersClear
 import androidx.compose.material.icons.rounded.LibraryBooks
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PhotoLibrary
@@ -85,6 +86,7 @@ import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.QueryStats
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.ShortText
 import androidx.compose.material.icons.rounded.Speed
@@ -96,6 +98,7 @@ import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.viewinterop.AndroidView
 import com.music.raaga.AppIcon
+import com.music.raaga.ui.lockscreen.LockScreenAccess
 import com.music.raaga.ui.components.ReverbControls
 import androidx.compose.material.icons.rounded.Animation
 import androidx.compose.material.icons.rounded.BarChart
@@ -137,6 +140,7 @@ import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.SignalCellularAlt
+import androidx.compose.material.icons.rounded.SmartButton
 import androidx.compose.material.icons.rounded.SmartDisplay
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.SurroundSound
@@ -268,6 +272,7 @@ enum class SettingsCategory(
     LOCAL_MUSIC(R.string.local_music, Icons.Rounded.Folder, Color(0xFFF59E0B)),
     APPEARANCE(R.string.appearance, Icons.Rounded.Palette, Color(0xFFEC4899)),
     DISPLAY_EFFECTS(R.string.settings_display_effects, Icons.Rounded.AutoAwesome, Color(0xFF8B5CF6)),
+    LOCK_SCREEN(R.string.lock_screen, Icons.Rounded.Lock, Color(0xFF0EA5E9)),
     FONTS_AND_ICONS(R.string.settings_group_fonts_icons, Icons.Rounded.TextFields, Color(0xFFF43F5E)),
     LYRICS(R.string.settings_lyrics, Icons.AutoMirrored.Rounded.Notes, Color(0xFF06B6D4)),
     CONTENT_PREFERENCES(R.string.settings_home_content, Icons.Rounded.Home, Color(0xFFF97316)),
@@ -325,6 +330,7 @@ fun SettingsScreen(
     val crossfadeMode by AppSettings.crossfadeMode.collectAsStateWithLifecycle()
     val crossfadeSeconds by AppSettings.crossfadeSeconds.collectAsStateWithLifecycle()
     val smartFade by AppSettings.smartFadeEnabled.collectAsStateWithLifecycle()
+    val automixSameAlbum by AppSettings.automixSameAlbum.collectAsStateWithLifecycle()
     val automixPerformance by AppSettings.automixPerformanceMode.collectAsStateWithLifecycle()
     val bitPerfectMode by AppSettings.bitPerfectMode.collectAsStateWithLifecycle()
     val bitPerfectStatus by BitPerfectOutput.status.collectAsStateWithLifecycle()
@@ -345,6 +351,7 @@ fun SettingsScreen(
         )
     }
     val skipSilence by AppSettings.skipSilence.collectAsStateWithLifecycle()
+    val smartTrackBuffering by AppSettings.smartTrackBuffering.collectAsStateWithLifecycle()
     val dolbyAtmos by AppSettings.dolbyAtmos.collectAsStateWithLifecycle()
     // A property of the hardware, so it is read once rather than remembered
     // against a key that can never change — see [DeviceCodecs.playsDolbyAtmos],
@@ -430,6 +437,13 @@ fun SettingsScreen(
     val localMusicFolderUri by AppSettings.localMusicFolderUri.collectAsStateWithLifecycle()
     val highPerformanceMode by AppSettings.highPerformanceMode.collectAsStateWithLifecycle()
     val performanceRefreshRate by AppSettings.performanceRefreshRate.collectAsStateWithLifecycle()
+    val lockScreenPlayer by AppSettings.lockScreenPlayer.collectAsStateWithLifecycle()
+    val lockScreenWhenPaused by AppSettings.lockScreenWhenPaused.collectAsStateWithLifecycle()
+    val lockScreenLargeClock by AppSettings.lockScreenLargeClock.collectAsStateWithLifecycle()
+    val lockScreenAnimatedArtwork by AppSettings.lockScreenAnimatedArtwork.collectAsStateWithLifecycle()
+    val lockScreenTallArtwork by AppSettings.lockScreenTallArtwork.collectAsStateWithLifecycle()
+    val lockScreenQuickActions by AppSettings.lockScreenQuickActions.collectAsStateWithLifecycle()
+    val lockScreenKeepAwake by AppSettings.lockScreenKeepAwake.collectAsStateWithLifecycle()
     val currentDisplay = LocalView.current.display
     val supportedRefreshRates = remember(currentDisplay) {
         currentDisplay.supportedPerformanceRefreshRates()
@@ -1261,10 +1275,12 @@ fun SettingsScreen(
             footer = stringResource(R.string.bit_perfect_bypassed_footer).takeIf { bitPerfectReady },
         ) {
             val automixTitle = stringResource(R.string.automix)
+            val automixSameAlbumTitle = stringResource(R.string.automix_same_album)
             val artTransitionTitle = stringResource(R.string.automix_art_transition)
             val miniArtTransitionTitle = stringResource(R.string.automix_mini_art_transition)
             row(
                 automixTitle, "automix", "smart fade", "dj", "transitions",
+                automixSameAlbumTitle.takeIf { smartFade }, "album".takeIf { smartFade }, "gapless".takeIf { smartFade },
                 artTransitionTitle.takeIf { smartFade }, miniArtTransitionTitle.takeIf { smartFade },
             ) {
                 BypassedByBitPerfect(bitPerfectReady) {
@@ -1283,6 +1299,15 @@ fun SettingsScreen(
                     )
                     if (smartFade) {
                         val artwork by AppSettings.autoMixArtwork.collectAsStateWithLifecycle()
+                        SettingsSubRow(
+                            title = automixSameAlbumTitle,
+                            subtitle = stringResource(R.string.automix_same_album_subtitle),
+                            checked = automixSameAlbum,
+                            onCheckedChange = AppSettings::setAutomixSameAlbum,
+                            enabled = !bitPerfectReady,
+                            indent = ICON_SIZE + ICON_GAP,
+                            subtitleEndPadding = 12.dp,
+                        )
                         SettingsSubRow(
                             title = artTransitionTitle,
                             subtitle = stringResource(R.string.automix_art_transition_subtitle),
@@ -1383,6 +1408,22 @@ fun SettingsScreen(
                         onClick = { AppSettings.setSkipSilence(!skipSilence) },
                     )
                 }
+            }
+            val smartTrackBufferingTitle = stringResource(R.string.smart_track_buffering)
+            row(smartTrackBufferingTitle, "buffer", "buffering", "offline", "download", "network", "storage") {
+                SettingsRow(
+                    icon = Icons.Rounded.Download,
+                    title = smartTrackBufferingTitle,
+                    subtitle = stringResource(R.string.smart_track_buffering_subtitle),
+                    trailing = {
+                        Switch(
+                            checked = smartTrackBuffering,
+                            onCheckedChange = AppSettings::setSmartTrackBuffering,
+                            colors = settingsSwitchColors(),
+                        )
+                    },
+                    onClick = { AppSettings.setSmartTrackBuffering(!smartTrackBuffering) },
+                )
             }
             val playNextOnSwipeTitle = stringResource(R.string.play_next_on_swipe)
             row(playNextOnSwipeTitle, "swipe", "queue") {
@@ -1705,6 +1746,177 @@ fun SettingsScreen(
                     onClick = { AppSettings.setUseStarFavorite(!useStarFavorite) },
                 )
             }
+        }
+    }
+
+    if (shows(SettingsCategory.LOCK_SCREEN)) SearchableSettingsGroup(
+        search,
+        header = stringResource(R.string.lock_screen),
+        footer = stringResource(R.string.lock_screen_footer),
+    ) {
+        val lockScreenPlayerTitle = stringResource(R.string.lock_screen_player)
+        row(lockScreenPlayerTitle, "lock screen", "lockscreen", "keyguard", "player") {
+            val context = LocalContext.current
+            var lockAccess by remember { mutableStateOf(LockScreenAccess.granted(context)) }
+            var enableOnReturn by rememberSaveable { mutableStateOf(false) }
+            androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                lockAccess = LockScreenAccess.granted(context)
+                if (enableOnReturn) {
+                    enableOnReturn = false
+                    if (lockAccess) AppSettings.setLockScreenPlayer(true)
+                }
+            }
+            val setLockScreenPlayer: (Boolean) -> Unit = { on ->
+                when {
+                    !on -> AppSettings.setLockScreenPlayer(false)
+                    lockAccess -> AppSettings.setLockScreenPlayer(true)
+                    else -> {
+                        enableOnReturn = true
+                        LockScreenAccess.openNextMissing(context)
+                    }
+                }
+            }
+            SettingsRow(
+                icon = Icons.Rounded.Lock,
+                title = lockScreenPlayerTitle,
+                subtitle = stringResource(R.string.lock_screen_player_subtitle),
+                trailing = {
+                    Switch(
+                        checked = lockScreenPlayer,
+                        onCheckedChange = setLockScreenPlayer,
+                        colors = settingsSwitchColors(),
+                    )
+                },
+                onClick = { setLockScreenPlayer(!lockScreenPlayer) },
+            )
+            if (lockScreenPlayer && !lockAccess) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { LockScreenAccess.openNextMissing(context) }
+                        .padding(start = ROW_INSET, end = ROW_INSET, top = 4.dp, bottom = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.lock_screen_player_permission),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = stringResource(R.string.lock_screen_player_permission_subtitle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Chevron()
+                }
+            }
+        }
+        val lockScreenWhenPausedTitle = stringResource(R.string.lock_screen_when_paused)
+        row(lockScreenWhenPausedTitle, "paused", "lock screen") {
+            SettingsRow(
+                icon = Icons.Rounded.PlayCircle,
+                title = lockScreenWhenPausedTitle,
+                subtitle = stringResource(R.string.lock_screen_when_paused_subtitle),
+                trailing = {
+                    Switch(
+                        checked = lockScreenWhenPaused,
+                        onCheckedChange = AppSettings::setLockScreenWhenPaused,
+                        enabled = lockScreenPlayer,
+                        colors = settingsSwitchColors(),
+                    )
+                },
+                onClick = { if (lockScreenPlayer) AppSettings.setLockScreenWhenPaused(!lockScreenWhenPaused) },
+            )
+        }
+        val lockScreenClockTitle = stringResource(R.string.lock_screen_clock)
+        row(lockScreenClockTitle, "clock", "time", "lock screen") {
+            SettingsRow(
+                icon = Icons.Rounded.Schedule,
+                title = lockScreenClockTitle,
+                subtitle = stringResource(R.string.lock_screen_clock_subtitle),
+            )
+            SegmentedControl(
+                options = listOf(
+                    stringResource(R.string.lock_screen_clock_large),
+                    stringResource(R.string.lock_screen_clock_compact),
+                ),
+                selectedIndex = if (lockScreenLargeClock) 0 else 1,
+                onSelect = { AppSettings.setLockScreenLargeClock(it == 0) },
+                enabled = lockScreenPlayer,
+                modifier = Modifier.padding(start = ROW_INSET, end = ROW_INSET, bottom = 14.dp),
+            )
+        }
+        val lockScreenAnimatedArtworkTitle = stringResource(R.string.lock_screen_animated_artwork)
+        row(lockScreenAnimatedArtworkTitle, "canvas", "animated", "video", "lock screen") {
+            SettingsRow(
+                icon = Icons.Rounded.Animation,
+                title = lockScreenAnimatedArtworkTitle,
+                subtitle = stringResource(R.string.lock_screen_animated_artwork_subtitle),
+                trailing = {
+                    Switch(
+                        checked = lockScreenAnimatedArtwork,
+                        onCheckedChange = AppSettings::setLockScreenAnimatedArtwork,
+                        enabled = lockScreenPlayer,
+                        colors = settingsSwitchColors(),
+                    )
+                },
+                onClick = { if (lockScreenPlayer) AppSettings.setLockScreenAnimatedArtwork(!lockScreenAnimatedArtwork) },
+            )
+        }
+        val lockScreenTallArtworkTitle = stringResource(R.string.lock_screen_tall_artwork)
+        row(lockScreenTallArtworkTitle, "artwork", "portrait", "cover", "lock screen") {
+            SettingsRow(
+                icon = Icons.Rounded.Fullscreen,
+                title = lockScreenTallArtworkTitle,
+                subtitle = stringResource(R.string.lock_screen_tall_artwork_subtitle),
+                trailing = {
+                    Switch(
+                        checked = lockScreenTallArtwork,
+                        onCheckedChange = AppSettings::setLockScreenTallArtwork,
+                        enabled = lockScreenPlayer,
+                        colors = settingsSwitchColors(),
+                    )
+                },
+                onClick = { if (lockScreenPlayer) AppSettings.setLockScreenTallArtwork(!lockScreenTallArtwork) },
+            )
+        }
+        val lockScreenQuickActionsTitle = stringResource(R.string.lock_screen_quick_actions)
+        row(lockScreenQuickActionsTitle, "flashlight", "torch", "camera", "lock screen") {
+            SettingsRow(
+                icon = Icons.Rounded.SmartButton,
+                title = lockScreenQuickActionsTitle,
+                subtitle = stringResource(R.string.lock_screen_quick_actions_subtitle),
+                trailing = {
+                    Switch(
+                        checked = lockScreenQuickActions,
+                        onCheckedChange = AppSettings::setLockScreenQuickActions,
+                        enabled = lockScreenPlayer,
+                        colors = settingsSwitchColors(),
+                    )
+                },
+                onClick = { if (lockScreenPlayer) AppSettings.setLockScreenQuickActions(!lockScreenQuickActions) },
+            )
+        }
+        val lockScreenKeepAwakeTitle = stringResource(R.string.lock_screen_keep_awake)
+        row(lockScreenKeepAwakeTitle, "awake", "screen on", "timeout", "lock screen") {
+            SettingsRow(
+                icon = Icons.Rounded.Brightness4,
+                title = lockScreenKeepAwakeTitle,
+                subtitle = stringResource(R.string.lock_screen_keep_awake_subtitle),
+                trailing = {
+                    Switch(
+                        checked = lockScreenKeepAwake,
+                        onCheckedChange = AppSettings::setLockScreenKeepAwake,
+                        enabled = lockScreenPlayer,
+                        colors = settingsSwitchColors(),
+                    )
+                },
+                onClick = { if (lockScreenPlayer) AppSettings.setLockScreenKeepAwake(!lockScreenKeepAwake) },
+            )
         }
     }
 
@@ -2420,6 +2632,23 @@ fun SettingsScreen(
                         )
                     },
                     onClick = { com.music.raaga.data.connect.LanConnect.setEnabled(!raagaConnectAutoDiscovery) },
+                )
+            }
+            val downloadPcTitle = stringResource(R.string.connect_download_pc)
+            row(downloadPcTitle, "download", "pc", "desktop", "windows", "macos", "linux", "mac") {
+                val context = LocalContext.current
+                SettingsRow(
+                    icon = Icons.Rounded.Download,
+                    title = downloadPcTitle,
+                    subtitle = stringResource(R.string.connect_download_pc_subtitle),
+                    onClick = {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://raaga.me"))
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            )
+                        }
+                    },
                 )
             }
         }
@@ -4003,6 +4232,8 @@ private fun SettingsCategoryList(
         CategoryRow(SettingsCategory.APPEARANCE)
         RowDivider(startInset = BADGE_TEXT_INSET)
         CategoryRow(SettingsCategory.DISPLAY_EFFECTS)
+        RowDivider(startInset = BADGE_TEXT_INSET)
+        CategoryRow(SettingsCategory.LOCK_SCREEN)
         RowDivider(startInset = BADGE_TEXT_INSET)
         CategoryRow(SettingsCategory.FONTS_AND_ICONS)
         RowDivider(startInset = BADGE_TEXT_INSET)
