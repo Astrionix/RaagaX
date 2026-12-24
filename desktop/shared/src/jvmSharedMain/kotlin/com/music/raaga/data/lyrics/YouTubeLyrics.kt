@@ -26,12 +26,44 @@ object YouTubeMusicLyrics {
             ?: return@withContext null
         val params = (endpoint["params"] as? JsonPrimitive)?.contentOrNull
         val page = runCatching { Innertube.browse(browseId, params) }.getOrNull() ?: return@withContext null
-        val shelf = page.objectsNamed("musicDescriptionShelfRenderer").firstOrNull()
-            ?: return@withContext null
-        val text = shelf["description"]?.youtubeStrings()?.joinToString("").orEmpty().trim()
-        text.lineSequence().map(String::trim).filter(String::isNotEmpty)
-            .map { LyricLine(0L, it) }.toList().takeIf { it.isNotEmpty() }
+        timedLyrics(page)?.let { return@withContext it }
+        plainLyrics(page)
     }
+}
+
+/** YouTube Music's timed lyrics, where present. */
+internal fun timedLyrics(page: JsonObject): List<LyricLine>? {
+    val data = findArray(page, "timedLyricsData") ?: return null
+    return data.mapNotNull { element ->
+        val line = element as? JsonObject ?: return@mapNotNull null
+        val text = (line["lyricLine"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        if (text.isEmpty()) return@mapNotNull null
+        val cue = line["cueRange"] as? JsonObject
+        val start = (cue?.get("startTimeMilliseconds") as? JsonPrimitive)
+            ?.contentOrNull?.toLongOrNull() ?: return@mapNotNull null
+        val end = (cue?.get("endTimeMilliseconds") as? JsonPrimitive)
+            ?.contentOrNull?.toLongOrNull()
+        LyricLine(start, if (isInstrumentalMark(text)) "" else text, sungUntilMs = end)
+    }.sortedBy { it.timeMs }.withoutDoubledGaps().takeIf { lines -> lines.any { !it.isGap } }
+}
+
+/** The untimed description shelf the web client returns. */
+internal fun plainLyrics(page: JsonObject): List<LyricLine>? {
+    val shelf = page.objectsNamed("musicDescriptionShelfRenderer").firstOrNull()
+        ?: return null
+    val text = shelf["description"]?.youtubeStrings()?.joinToString("").orEmpty().trim()
+    return text.lineSequence().map(String::trim).filter(String::isNotEmpty)
+        .map { LyricLine(0L, if (isInstrumentalMark(it)) "" else it) }.toList()
+        .withoutDoubledGaps().dropWhile { it.isGap }.dropLastWhile { it.isGap }
+        .takeIf { it.isNotEmpty() }
+}
+
+/** First array named [name] anywhere in [element], depth-first. */
+private fun findArray(element: JsonElement, name: String): JsonArray? = when (element) {
+    is JsonObject -> (element[name] as? JsonArray)
+        ?: element.values.firstNotNullOfOrNull { findArray(it, name) }
+    is JsonArray -> element.firstNotNullOfOrNull { findArray(it, name) }
+    else -> null
 }
 
 /** Timed YouTube transcript/captions for the exact playing video. */

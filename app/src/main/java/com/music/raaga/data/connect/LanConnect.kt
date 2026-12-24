@@ -94,6 +94,7 @@ object LanConnect {
     private const val DRIFT_MS = 250L
     private const val SEEK_GRACE_MS = 1_500L
     private const val SETTINGS_GRACE_MS = 3_000L
+    private const val FOLLOW_DELAY_MS = 400L
 
     private val _peers = MutableStateFlow<List<ConnectPeer>>(emptyList())
     val peers: StateFlow<List<ConnectPeer>> = _peers.asStateFlow()
@@ -268,14 +269,7 @@ object LanConnect {
             if (c == null || currentItem == null || (!phoneActivelyPlaying && peerActive)) {
                 // Attach cleanly as remote viewer when phone is idle or paused behind active remote playback.
                 if (_speakerPeer.value != null) leavePeer(resumeHere = false)
-                _speakerPeer.value = id
-                _activeRemoteDevice.value = peer
-                _remoteStatus.value = peer.state
-                peerQueue = peer.queue
-                _remoteQueue.value = peer.queue
-                remoteStatusAtMs = peer.stateAt
-                _speakerVolume.value = peer.state?.volume
-                speakerWantsPlay = peer.state?.playing == true
+                attachAsRemoteViewer(id, peer)
                 return@post
             }
             if (!isPortableTrackId(currentItem.mediaId)) {
@@ -301,6 +295,41 @@ object LanConnect {
         }
     }
 
+    private fun attachAsRemoteViewer(id: String, peer: ConnectPeer) {
+        _speakerPeer.value = id
+        _activeRemoteDevice.value = peer
+        _remoteStatus.value = peer.state
+        peerQueue = peer.queue
+        _remoteQueue.value = peer.queue
+        remoteStatusAtMs = peer.stateAt
+        _speakerVolume.value = peer.state?.volume
+        speakerWantsPlay = peer.state?.playing == true
+    }
+
+    /**
+     * A desktop playing music of its own while this phone is idle: the phone
+     * attaches silently as its remote slightly delayed so its queue report lands too.
+     */
+    private fun followPeerSoon(id: String) {
+        main.postDelayed({ followPeer(id) }, FOLLOW_DELAY_MS)
+    }
+
+    private fun followPeer(id: String) {
+        val peer = _peers.value.firstOrNull { it.id == id } ?: return
+        val state = peer.state?.takeIf { it.active && it.playing } ?: return
+        if (_speakerPeer.value != null) return
+        if (CastController.state.value.casting || WearBridge.watchOutput.value.active) return
+        if (com.music.raaga.data.listentogether.ListenTogether.state.value.inParty) return
+        val c = controllerRef
+        val phonePlaying = c != null && c.currentMediaItem != null &&
+            c.playWhenReady && c.playbackState != Player.STATE_IDLE && c.playbackState != Player.STATE_ENDED
+        if (phonePlaying) return
+        if (state.track?.let { isPortableTrackId(it.id) } != true) return
+        c?.pause()
+        c?.stop()
+        attachAsRemoteViewer(id, peer)
+    }
+
     fun leavePeer(resumeHere: Boolean = true) {
         main.post {
             val peerId = _speakerPeer.value ?: return@post
@@ -308,6 +337,9 @@ object LanConnect {
             val lastQueue = peerQueue ?: _remoteQueue.value
             val wasPlaying = speakerWantsPlay
             val position = remotePositionNow()
+            // Pause first: the desktop stops on a Release only for music this
+            // phone sent it, not for its own that this phone took up.
+            sessions[peerId]?.send(Control("pause"))
             sessions[peerId]?.send(Release(stop = true))
             clearSpeakerState()
             controllerRef?.let { c ->
@@ -966,6 +998,8 @@ object LanConnect {
         )
         _peers.update { list -> list.filterNot { it.id == hello.id } + peer }
         sessions[hello.id]?.send(AddonsRequest)
+        // Ask the desktop to report State + Queue right away so we can follow active PC playback.
+        sessions[hello.id]?.send(Control("sync"))
         startPublishing()
     }
 
@@ -988,8 +1022,11 @@ object LanConnect {
         when (message) {
             is State -> {
                 val now = SystemClock.elapsedRealtime()
+                val before = _peers.value.firstOrNull { it.id == from }?.state
                 updatePeer(from) { it.copy(state = message, stateAt = now) }
                 if (_speakerPeer.value == from) onSpeakerState(message, now)
+                val wasPlaying = before?.active == true && before.playing
+                if (message.active && message.playing && !wasPlaying) followPeerSoon(from)
             }
 
             is Queue -> {

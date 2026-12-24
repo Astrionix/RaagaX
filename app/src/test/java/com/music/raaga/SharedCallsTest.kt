@@ -207,4 +207,19 @@ class SharedCallsTest {
         repeat(400) { at -> shared.get("q$at", { "" }) { Result.success("a") } }
         assertTrue("held ${shared.size()}", shared.size() <= 128)
     }
+
+    @Test
+    fun `a producer that throws is reported as a failure and asked again`() = runBlocking {
+        val calls = AtomicInteger()
+        val shared = shared<String>(ttlMs = 60_000)
+
+        repeat(2) {
+            val answer = shared.get("boom", { "" }) {
+                calls.incrementAndGet()
+                throw IllegalStateException("module crashed")
+            }
+            assertTrue(answer.isFailure)
+        }
+        assertEquals(2, calls.get())
+    }
 }

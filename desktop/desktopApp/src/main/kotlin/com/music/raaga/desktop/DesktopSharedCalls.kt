@@ -37,7 +37,13 @@ internal class DesktopSharedCalls<T : Any>(
             // to discard.
             if (entries.size >= MAX_ENTRIES) prune()
             val entry = Entry(
-                scope.async(start = CoroutineStart.LAZY) { block() },
+                scope.async(start = CoroutineStart.LAZY) {
+                    try {
+                        block()
+                    } catch (error: Throwable) {
+                        Result.failure(error)
+                    }
+                },
                 System.currentTimeMillis(),
             )
             val raced = entries.putIfAbsent(key, entry)
@@ -54,7 +60,14 @@ internal class DesktopSharedCalls<T : Any>(
                     entries.remove(key, entry)
                 }
             }
-            return entry.deferred.await()
+            return try {
+                entry.deferred.await().also { result ->
+                    if (result.isFailure) entries.remove(key, entry)
+                }
+            } catch (error: Throwable) {
+                if (entry.deferred.isCompleted) entries.remove(key, entry)
+                throw error
+            }
         }
     }
 

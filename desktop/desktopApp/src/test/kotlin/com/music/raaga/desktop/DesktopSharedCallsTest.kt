@@ -28,4 +28,19 @@ class DesktopSharedCallsTest {
 
         assertTrue(calls.size() <= 128, "cache held ${calls.size()} completed calls")
     }
+
+    @Test
+    fun `a producer that throws is reported as a failure and asked again`() = runBlocking {
+        val calls = DesktopSharedCalls<String>(60_000, CoroutineScope(SupervisorJob() + Dispatchers.Default))
+        var attempts = 0
+
+        repeat(2) {
+            val answer = calls.get("boom") {
+                attempts++
+                throw IllegalStateException("module crashed")
+            }
+            assertTrue(answer.isFailure)
+        }
+        assertEquals(2, attempts)
+    }
 }
