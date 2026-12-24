@@ -3,6 +3,7 @@ package com.music.raaga.ui.player
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -15,7 +16,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -42,6 +45,8 @@ import com.music.raaga.data.model.CARD_ART_PX
 import com.music.raaga.data.model.artworkAt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.withContext
 import kotlin.math.floor
 import kotlin.math.roundToInt
@@ -190,7 +195,18 @@ fun rememberArtworkMesh(
      */
     artPx: Int = CARD_ART_PX,
 ): ArtworkMesh? {
+    val frame by rememberUpdatedState(canvasFrame)
+    return rememberArtworkMesh(imageUrl, { frame }, artPx)
+}
+
+@Composable
+internal fun rememberArtworkMesh(
+    imageUrl: String?,
+    canvasFrame: () -> ImageBitmap?,
+    artPx: Int = CARD_ART_PX,
+): ArtworkMesh? {
     val context = LocalPlatformContext.current
+    val currentFrame by rememberUpdatedState(canvasFrame)
     // The last mesh that was on screen, whatever it was read from. A cover
     // the cache has never seen decodes *over* this instead of blanking the
     // backdrop to nothing for the beat the decode takes — which is the
@@ -252,18 +268,19 @@ fun rememberArtworkMesh(
         }
     }
 
-    LaunchedEffect(canvasFrame) {
-        val frame = canvasFrame ?: return@LaunchedEffect
-        // Reject frames that are too dark or uniform — they are almost always
-        // the first read after a surface recreation, before ExoPlayer has
-        // decoded real content.  A frame whose mean luminance is below this
-        // threshold is discarded; the last valid mesh is kept instead.
-        val found = withContext(Dispatchers.Default) {
-            if (isLikelyBlackFrame(frame)) null else meshOf(frame, imageUrl?.hashCode() ?: 0)
-        } ?: return@LaunchedEffect
-        mesh = found
-        meshUrl = imageUrl
-        if (imageUrl != null) lastClipMesh = ClipMesh(imageUrl, found)
+    LaunchedEffect(imageUrl) {
+        snapshotFlow { currentFrame() }.filterNotNull().conflate().collect { frame ->
+            // Reject frames that are too dark or uniform — they are almost always
+            // the first read after a surface recreation, before ExoPlayer has
+            // decoded real content.  A frame whose mean luminance is below this
+            // threshold is discarded; the last valid mesh is kept instead.
+            val found = withContext(Dispatchers.Default) {
+                if (isLikelyBlackFrame(frame)) null else meshOf(frame, imageUrl?.hashCode() ?: 0)
+            } ?: return@collect
+            mesh = found
+            meshUrl = imageUrl
+            if (imageUrl != null) lastClipMesh = ClipMesh(imageUrl, found)
+        }
     }
     return mesh
 }
@@ -310,8 +327,10 @@ fun ArtworkMeshBackdrop(
     seam: () -> Dp = { 0.dp },
     /** What the surface is before any artwork has been read. */
     fallback: Color = FallbackBackdrop,
+    live: Boolean = false,
 ) {
     val reduceAnimation by PlayerSettings.reduceAnimation.collectAsStateWithLifecycle()
+    val following by rememberUpdatedState(live)
 
     // The mesh on screen, and the one fading in over it. Two states rather than
     // one animated value because what crossfades here is a pair of bitmaps, not
@@ -323,11 +342,11 @@ fun ArtworkMeshBackdrop(
 
     LaunchedEffect(mesh) {
         val next = mesh ?: return@LaunchedEffect
-        // A change arriving mid-fade. Whatever was fading in has been on screen
-        // for a while and is what the new one should fade *from*; leaving it in
-        // [incoming] would restart the fade from the mesh before it, and a clip
-        // sending frames faster than the fade runs would never settle at all.
-        incoming?.let { shown = it }
+        val interrupted = incoming != null
+        incoming?.let { pending ->
+            val base = shown
+            shown = if (base != null) blendedMesh(base, pending, fade.value) else pending
+        }
         incoming = null
         val current = shown
         if (next === current) return@LaunchedEffect
@@ -340,7 +359,11 @@ fun ArtworkMeshBackdrop(
         }
         incoming = next
         fade.snapTo(0f)
-        fade.animateTo(1f, tween(MESH_FADE_MS, easing = FastOutSlowInEasing))
+        fade.animateTo(
+            1f,
+            if (interrupted || following) tween(MESH_LIVE_FADE_MS, easing = LinearEasing)
+            else tween(MESH_FADE_MS, easing = FastOutSlowInEasing),
+        )
         shown = next
         incoming = null
     }
@@ -371,6 +394,28 @@ fun ArtworkMeshBackdrop(
             ),
         )
     }
+}
+
+private fun blendedMesh(from: ArtworkMesh, to: ArtworkMesh, amount: Float): ArtworkMesh {
+    val t = amount.coerceIn(0f, 1f)
+    if (t >= 1f) return to
+    if (t <= 0f) return from
+    val a = from.image
+    val b = to.image
+    if (a.width != b.width || a.height != b.height) return to
+    val left = a.argbPixels()
+    val right = b.argbPixels()
+    val out = IntArray(left.size) { i ->
+        val l = left[i]
+        val r = right[i]
+        fun channel(shift: Int): Int {
+            val x = l shr shift and 0xFF
+            val y = r shr shift and 0xFF
+            return (x + (y - x) * t).roundToInt().coerceIn(0, 255)
+        }
+        (channel(24) shl 24) or (channel(16) shl 16) or (channel(8) shl 8) or channel(0)
+    }
+    return ArtworkMesh(imageBitmapOf(out, a.width, a.height))
 }
 
 /**
@@ -588,6 +633,7 @@ private const val MESH_BLUR_PASSES = 3
  * a frame actually put it.
  */
 private const val MESH_FADE_MS = 900
+private const val MESH_LIVE_FADE_MS = 100
 
 /**
  * The most rows and columns of [source] that are actually looked at.

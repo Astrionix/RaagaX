@@ -293,6 +293,12 @@ private const val SUBVIEW_STATUS_SCRIM_MIN_ALPHA = 0.40f
  */
 private const val MESH_REFRESH_MS = 3_000L
 
+/** How often the default theme's mesh re-reads a playing clip for smooth live updates. */
+private const val MESH_LIVE_REFRESH_MS = 100L
+
+/** Small frame read size for the 10Hz live mesh path. */
+private const val MESH_LIVE_CAPTURE_PX = 64
+
 /** How long the mesh's seam takes to reach a clip's edge, in step with the clip's own fade. */
 private const val MESH_SEAM_MOVE_MS = 320
 
@@ -320,8 +326,11 @@ private fun PlayerMeshBackdrop(
     canvasFrame: () -> ImageBitmap?,
     seamTarget: () -> Dp,
     alpha: () -> Float,
+    modifier: Modifier = Modifier,
 ) {
-    val mesh = key(trackKey) { rememberArtworkMesh(imageUrl, canvasFrame(), ART_PX) }
+    val currentFrame = rememberUpdatedState(canvasFrame)
+    val live by remember { derivedStateOf { currentFrame.value() != null } }
+    val mesh = key(trackKey) { rememberArtworkMesh(imageUrl, { currentFrame.value() }, ART_PX) }
     val currentSeamTarget by rememberUpdatedState(seamTarget)
     val seam = remember { Animatable(Snapshot.withoutReadObservation { seamTarget() }, Dp.VectorConverter) }
     // Glides to a clip's edge as the clip fades in, and is put straight where
@@ -338,9 +347,14 @@ private fun PlayerMeshBackdrop(
     ArtworkMeshBackdrop(
         mesh = mesh,
         seam = { seam.value },
-        modifier = Modifier.graphicsLayer { this.alpha = alpha() },
+        modifier = modifier.graphicsLayer { this.alpha = alpha() },
+        live = live && !reduceAnimationNow(),
     )
 }
+
+@Composable
+private fun reduceAnimationNow(): Boolean =
+    PlayerSettings.reduceAnimation.collectAsStateWithLifecycle().value
 
 /** The legacy theme's backdrop, in a scope of its own for the same reason. */
 @Composable
@@ -917,9 +931,13 @@ fun NowPlayingScreen(
     // Both meshes follow a playing clip's colours. The blurred still cover has
     // nothing to re-tint, and each read is a GPU readback.
     val tintsOffClip = playerTheme != PlayerTheme.SIMPLE
-    // How often those colours are re-read — see CanvasArtworkPlayer's
-    // refreshFrameEveryMs.
-    val meshRefreshMs = MESH_REFRESH_MS.takeIf { tintsOffClip }
+    val reduceAnimation by PlayerSettings.reduceAnimation.collectAsStateWithLifecycle()
+    val meshRefreshMs = when {
+        !tintsOffClip -> null
+        playerTheme == PlayerTheme.DEFAULT && !reduceAnimation -> MESH_LIVE_REFRESH_MS
+        else -> MESH_REFRESH_MS
+    }
+    val meshCapturePx = if (meshRefreshMs == MESH_LIVE_REFRESH_MS) MESH_LIVE_CAPTURE_PX else CANVAS_FRAME_CAPTURE_PX
     // The lyric slot above the scrubber: the tallest line it holds — titleMedium's
     // own line box — and the 4dp each of them is padded by above and below.
     val lyricSlotHeight = with(density) {
@@ -1298,7 +1316,8 @@ fun NowPlayingScreen(
     // still-art full-bleed preference. Other providers and static artwork keep
     // answering to that preference exactly as before.
     val heroMode = spotifyCanvasOnPhone ||
-        (fullBleedArt && playerFillsWindow(windowWidth))
+        (fullBleedArt && (playerFillsWindow(windowWidth) ||
+            (!landscapePlayerAvailable(windowWidth, windowHeight) && tabletSizedPlayer(windowWidth))))
 
     // Whether there's a still image to blow out — a placeholder tile is a card
     // or it is nothing, and going full-bleed with one would just tint the top
@@ -1646,10 +1665,8 @@ fun NowPlayingScreen(
     // queue in turn, and in landscape none of them has anything to do — the
     // sleeve never has to get out of anything's way.
     val landscape = landscapePlayerAvailable(windowWidth, windowHeight)
-    // Tablet-sized players use the full-cover blur in all three states. On a
-    // phone only the lyrics and queue replace the main player's seam-aware,
-    // reflected mesh; the main player deliberately keeps its existing look.
-    val tabletArtworkBackdrop = tabletSizedPlayer(windowWidth)
+    val tabletArtworkBackdrop = tabletSizedPlayer(windowWidth) && !heroMode &&
+        playerTheme != PlayerTheme.LEGACY
     // Owned by the song-level player composition, not by any one screen state.
     // Opening lyrics/queue, and rotating into or out of landscape, therefore
     // reuse the same tiny pre-blurred bitmap instead of running a screen-sized
@@ -1858,7 +1875,14 @@ fun NowPlayingScreen(
                 },
                 background = { backgroundModifier ->
                     val hazeBg = backgroundModifier.hazeSource(playerHaze)
-                    if (!fullBleedArt || !PlayerPlatform.host.FullBleedStageBackdrop(remoteArt, hazeBg)) {
+                    if (playerTheme == PlayerTheme.LEGACY) {
+                        LegacyMeshBackdrop(
+                            imageUrl = remoteArt,
+                            canvasFrame = { canvasFrame },
+                            trackKey = song.videoId,
+                            modifier = hazeBg,
+                        )
+                    } else if (!fullBleedArt || !PlayerPlatform.host.FullBleedStageBackdrop(remoteArt, hazeBg)) {
                         // The whole screen is the sheets' frost source: there is
                         // no full-bleed banner here to be it instead.
                         fullArtworkBlurContent(hazeBg)
@@ -2218,6 +2242,11 @@ fun NowPlayingScreen(
                     // Compose layer around it.
                     presentationAlpha = { (1f - 2f * p()).coerceIn(0f, 1f) * dockFade() },
                     onRenderedChanged = { canvasRendered = it },
+                    frameCapturePx = if (!clipFullscreen && !tabletArtworkBackdrop && tintsOffClip) {
+                        meshCapturePx
+                    } else {
+                        0
+                    },
                     onFrameCaptured = {
                         if (!clipFullscreen && !tabletArtworkBackdrop &&
                             !lyricsOpen && !queueOpen && !queueDragging
@@ -3106,6 +3135,7 @@ fun NowPlayingScreen(
                                 pausedForTransition = lyricsOpen || queueOpen || queueDragging ||
                                     collapseStarted || dockMoving,
                                 onRenderedChanged = { canvasRendered = it },
+                                frameCapturePx = if (!tabletArtworkBackdrop && tintsOffClip) meshCapturePx else 0,
                                 onFrameCaptured = {
                                     if (!tabletArtworkBackdrop && !lyricsOpen && !queueOpen) {
                                         canvasFrame = it

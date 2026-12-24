@@ -191,4 +191,41 @@ class AdvancedAutomixPlannerTest {
         assertEquals(bars.toInt().toDouble(), bars, 1e-6, "overlap of $bars bars")
         assertTrue(!plan.phaseLock, "phase correction must not pulse AudioTrack speed while audible")
     }
+
+    @Test
+    fun aMidSongOutroDoesNotPullTheMixIntoTheMiddle() {
+        val current = track("mid-outro", 120.0, "C major", vocal = 0.1).copy(
+            outroStartTime = 90.0,
+            mixOutTime = 90.0,
+            mixOutCandidates = listOf(MixCandidate(90.0, 0.99, "outro_start")),
+            energyCurve = emptyList(),
+        )
+        val next = track("in-track", 120.0, "C major", vocal = 0.1)
+        val plan = plan(current, next, advanced = true)
+        assertTrue(
+            plan.transitionStart >= 0.75 * current.duration - 1e-6,
+            "mid-song outro pulled mix to ${plan.transitionStart}s",
+        )
+        assertTrue(plan.transitionEnd >= current.duration - 20.0, "ended early at ${plan.transitionEnd}s")
+    }
+
+    @Test
+    fun everySmartMixStartsInTheLastQuarter() {
+        val next = track("next-track", 120.0, "C major", vocal = 0.1)
+        for (duration in listOf(45.0, 60.0, 90.0, 180.0, 240.0)) {
+            for (outro in listOf(0.0, 0.3, 0.5, 0.7, 0.9).map { it * duration }) {
+                for (advanced in listOf(false, true)) {
+                    val current = track("out-$duration", 120.0, "C major", vocal = 0.1, duration = duration).copy(
+                        outroStartTime = outro,
+                        mixOutCandidates = listOf(MixCandidate(outro, 0.95, "outro_start")),
+                    )
+                    val p = plan(current, next, advanced = advanced)
+                    assertTrue(
+                        p.transitionStart >= 0.75 * duration - 1e-6,
+                        "advanced=$advanced duration=$duration outro=$outro started at ${p.transitionStart}",
+                    )
+                }
+            }
+        }
+    }
 }

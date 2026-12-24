@@ -1366,7 +1366,8 @@ fun planTransition(
     phraseBars: Int = 0,
     mixWindow: Boolean = false,
 ): TransitionPlan {
-    val plan = planTransitionInner(
+    val length = max(duration.orZero(), trackDurationSeconds(currentTrack))
+    val rawPlan = planTransitionInner(
         analysis = analysis,
         nextAnalysis = nextAnalysis,
         currentTrack = currentTrack,
@@ -1380,11 +1381,43 @@ fun planTransition(
         advanced = advanced,
         phraseBars = phraseBars,
     )
+    val plan = if (mode == CrossfadeMode.SMART) {
+        clampToLastQuarter(
+            rawPlan,
+            length = length,
+            contentEnd = analysis.contentEndTime.orZero().takeIf { it in 1.0..length } ?: length,
+            playbackTime = max(0.0, currentTime.orZero()),
+        )
+    } else {
+        rawPlan
+    }
     if (!mixWindow) return plan
     return clampToMixWindow(
         plan,
-        length = max(duration.orZero(), trackDurationSeconds(currentTrack)),
+        length = length,
         playbackTime = max(0.0, currentTime.orZero()),
+    )
+}
+
+/**
+ * No Automix blend starts before [LAST_PART_SHARE] (75%) of the outgoing song
+ * (bounded only by the song's audible sound if a long silent tail ends earlier).
+ */
+private fun clampToLastQuarter(
+    plan: TransitionPlan,
+    length: Double,
+    contentEnd: Double,
+    playbackTime: Double,
+): TransitionPlan {
+    if (plan.blocked || length <= 0.0) return plan
+    val lastPart = min(LAST_PART_SHARE * length, max(0.0, contentEnd - 0.3))
+    if (plan.transitionStart >= lastPart - 1e-6 || plan.transitionEnd <= lastPart) return plan
+    val end = plan.transitionEnd.coerceAtLeast(lastPart)
+    return plan.copy(
+        shouldStart = playbackTime >= lastPart,
+        transitionStart = lastPart,
+        transitionEnd = end,
+        fadeSeconds = (end - lastPart).coerceAtLeast(0.0),
     )
 }
 

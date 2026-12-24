@@ -87,6 +87,9 @@ fun speedUpBetween(outgoingBpm: Double, incomingBpm: Double): Double {
  */
 const val VOCAL_ACTIVE_THRESHOLD = 0.6
 
+/** A mix starts in the last quarter of the outgoing song; an outro before then is ignored. */
+const val LAST_PART_SHARE = 0.75
+
 /**
  * How much of the outgoing track's remaining *music* a transition may skip by
  * ending before its content does. A transition is allowed to leave a short
@@ -404,7 +407,10 @@ fun rankMixOutCandidates(
 ): List<RankedMixCandidate> {
     val end = resolveContentEnd(analysis, contentEnd, duration)
     if (end <= 0) return emptyList()
+    val songDuration = max(end, duration.orZero().takeIf { it > 0 } ?: analysis.duration.orZero())
+    val lastPart = min(LAST_PART_SHARE * songDuration, max(0.0, end - 0.3))
     return mixOutCandidatesOf(analysis, end)
+        .filter { it.type == "content_end" || it.time >= lastPart - 1e-6 }
         .map { candidate ->
             val measured = audibleSecondsBetween(analysis, candidate.time, end)
             // With no energy curve there is no way to tell skipped music from skipped silence, so
