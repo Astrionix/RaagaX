@@ -58,8 +58,6 @@
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
 
-    <uses-permission android:name="android.permission.DISABLE_KEYGUARD" />
-
     <application
         android:name=".RaagaApplication"
         android:allowBackup="true"
@@ -473,22 +471,6 @@
             android:screenOrientation="portrait"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:theme="@style/Theme.Raaga" />
-
-        <activity
-            android:name=".ui.player.LockScreenPlayerActivity"
-            android:exported="true"
-            android:showWhenLocked="true"
-            android:turnScreenOn="true"
-            android:inheritShowWhenLocked="true"
-            android:excludeFromRecents="true"
-            android:launchMode="singleInstance"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
-            android:theme="@style/Theme.Raaga.LockScreen">
-            <intent-filter>
-                <action android:name="com.music.raaga.action.LOCK_SCREEN_PLAYER" />
-                <category android:name="android.intent.category.DEFAULT" />
-            </intent-filter>
-        </activity>
 
         <service
             android:name=".playback.PlaybackService"

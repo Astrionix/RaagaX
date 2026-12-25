@@ -9,6 +9,12 @@
 -dontobfuscate
 -keepattributes SourceFile,LineNumberTable,Signature,InnerClasses,EnclosingMethod,Exceptions,*Annotation*
 
+# Keep BuildConfig fields accessible via reflection in ListenTogether and SupabaseActivityClient.
+-keep class com.music.raaga.BuildConfig { *; }
+
+# Keep FFmpeg audio decoder JNI callbacks if present.
+-keep class com.music.raaga.playback.audio.FfmpegAudioDecoder { *; }
+
 # ---- Script engines and extractors ------------------------------------------
 # Rhino compiles and runs YouTube's player JavaScript and binds Java classes into
 # it reflectively; NewPipe and InnerTubeX drive it and parse with nanojson/jsoup.
@@ -67,4 +73,5 @@
     public static int w(...);
     public static int e(...);
     public static int wtf(...);
+    public static int println(...);
 }

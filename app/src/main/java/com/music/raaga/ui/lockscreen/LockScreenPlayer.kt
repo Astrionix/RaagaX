@@ -103,7 +103,6 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import coil3.compose.AsyncImage
 import com.music.raaga.R
-import com.music.raaga.auth.AuthStore
 import com.music.raaga.data.LikeState
 import com.music.raaga.data.canvas.CanvasSource
 import com.music.raaga.data.lyrics.EmbeddedLyrics
@@ -872,7 +871,9 @@ private fun MediaCard(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val signedIn = remember(context) { AuthStore(context).let { it.cookie != null || it.sessions.isNotEmpty() } }
+    val signedIn = remember {
+        com.music.raaga.RaagaApplication.authStore.let { it.cookie != null || it.sessions.isNotEmpty() }
+    }
     val likeOverrides by LikeState.overrides.collectAsStateWithLifecycle()
     val liked = likeOverrides[song.videoId] == LikeStatus.LIKE
 

@@ -165,7 +165,7 @@ class LockScreenActivity : ComponentActivity() {
 
     private fun requestUnlock(then: (() -> Unit)?) {
         val keyguard = getSystemService(KEYGUARD_SERVICE) as? KeyguardManager
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O_MR1 || keyguard == null || !keyguard.isKeyguardLocked) {
+        if (keyguard == null || !keyguard.isKeyguardLocked) {
             then?.invoke()
             dismissToSystemLockScreen()
             return
