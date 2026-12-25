@@ -38,4 +38,12 @@ class DesktopUpdateCheckerTest {
         assertFalse(DesktopUpdateChecker.isNewer("2.1.6", "2.1.6"))
         assertFalse(DesktopUpdateChecker.isNewer("2.1.5", "2.1.6"))
     }
+
+    @Test
+    fun detachedProcessBuilderUsesReadableNullRedirectAndStarts() {
+        val isWin = System.getProperty("os.name").contains("win", ignoreCase = true)
+        val cmd = if (isWin) arrayOf("cmd.exe", "/c", "exit", "0") else arrayOf("sh", "-c", "exit 0")
+        val process = DesktopUpdateChecker.detachedProcessBuilder(*cmd).start()
+        assertTrue(process.waitFor() == 0)
+    }
 }

@@ -247,21 +247,17 @@ internal object DesktopUpdateChecker {
                             appendLine("del /f /q \"%~f0\" >nul 2>&1")
                         },
                     )
-                    ProcessBuilder("cmd.exe", "/c", script.absolutePath)
-                        .redirectInput(ProcessBuilder.Redirect.DISCARD)
-                        .redirectOutput(ProcessBuilder.Redirect.DISCARD)
-                        .redirectError(ProcessBuilder.Redirect.DISCARD)
-                        .start()
+                    detachedProcessBuilder("cmd.exe", "/c", script.absolutePath).start()
                 }
                 os.contains("mac") -> {
-                    ProcessBuilder("open", file.absolutePath).start()
+                    detachedProcessBuilder("open", file.absolutePath).start()
                 }
                 else -> {
                     if (file.name.endsWith(".AppImage", ignoreCase = true)) {
                         file.setExecutable(true)
-                        ProcessBuilder(file.absolutePath).start()
+                        detachedProcessBuilder(file.absolutePath).start()
                     } else {
-                        ProcessBuilder("xdg-open", file.absolutePath).start()
+                        detachedProcessBuilder("xdg-open", file.absolutePath).start()
                     }
                 }
             }
@@ -269,6 +265,22 @@ internal object DesktopUpdateChecker {
         } catch (e: Exception) {
             _downloadState.value = DownloadState.Failed("Failed to launch installer: ${e.message}")
         }
+    }
+
+    /**
+     * Builds a detached [ProcessBuilder] whose stdin reads EOF from the platform null device.
+     * Note: [ProcessBuilder.Redirect.DISCARD] has type `WRITE`, so passing it to `redirectInput`
+     * throws `IllegalArgumentException: Redirect invalid for reading: WRITE`.
+     */
+    internal fun detachedProcessBuilder(
+        vararg command: String,
+        osName: String = System.getProperty("os.name"),
+    ): ProcessBuilder {
+        val nullDevice = if (osName.contains("win", ignoreCase = true)) "NUL" else "/dev/null"
+        return ProcessBuilder(*command)
+            .redirectInput(ProcessBuilder.Redirect.from(File(nullDevice)))
+            .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+            .redirectError(ProcessBuilder.Redirect.DISCARD)
     }
 
     /** Strips raw Markdown syntax from GitHub release notes and truncates on a clean boundary. */
