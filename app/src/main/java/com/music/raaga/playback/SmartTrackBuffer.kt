@@ -317,7 +317,7 @@ object SmartTrackBuffer {
      * Whether [mediaId]'s resolved stream is a manifest whose segments are
      * eligible for segment-level caching.
      */
-    internal fun isManifestTracked(mediaId: String): Boolean = mediaId in manifestTracked
+    internal fun isManifestTracked(mediaId: String): Boolean = synchronized(lock) { mediaId in manifestTracked }
 
     /**
      * Whether an opened HTTP(S) URL should be treated as a manifest segment.
@@ -428,7 +428,7 @@ object SmartTrackBuffer {
      * no longer playing.
      */
     internal fun unmarkManifestTracked(mediaId: String) {
-        manifestTracked -= mediaId
+        synchronized(lock) { manifestTracked -= mediaId }
     }
 
     private fun clearManifestStateLocked(

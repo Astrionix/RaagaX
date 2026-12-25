@@ -345,6 +345,7 @@ class AddonSource(
             },
             sampleRateHz = answer.sampleRateHz,
             bitDepth = answer.bits,
+            kbpsInferred = answer.kbps == null,
         )
     }
 

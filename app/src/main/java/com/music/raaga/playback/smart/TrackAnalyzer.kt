@@ -26,6 +26,8 @@ package com.music.raaga.playback.smart
 import android.content.Context
 import android.media.MediaDataSource
 import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
 import android.os.Process
 import android.util.Log
 import androidx.media3.common.util.UnstableApi
@@ -80,7 +82,27 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
      * flight, rather than latched when the party starts, so joining one stops
      * the work already running instead of only the work not yet queued.
      */
-    private val stopped: Boolean get() = ListenTogether.state.value.inParty
+    private val stopped: Boolean
+        get() = ListenTogether.state.value.inParty || com.music.raaga.playback.Karaoke.enabled.value
+
+    @Volatile
+    private var thermalStatus = 0
+
+    private val thermalWatch by lazy {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            context.getSystemService(PowerManager::class.java)?.let { power ->
+                thermalStatus = power.currentThermalStatus
+                power.addThermalStatusListener(Runnable::run) { thermalStatus = it }
+            }
+        }
+    }
+
+    private val overheated: Boolean
+        get() {
+            thermalWatch
+            return Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                thermalStatus >= PowerManager.THERMAL_STATUS_SEVERE
+        }
 
     /**
      * Resolved on first use, not at construction, for the reason [AnalysisStore]
@@ -337,6 +359,7 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
             cache.requestAnalysisHead(analysisUri)
             return
         }
+        if (overheated) return
         if (!running.add(trackId)) return
 
         executor.execute {

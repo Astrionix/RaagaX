@@ -83,6 +83,9 @@ class LoudnessProcessor : FloatAudioProcessor {
     var holdLimiter: Boolean = false
 
     @Volatile
+    private var blendTrim: Float = 1f
+
+    @Volatile
     var targetLufs: Float = DEFAULT_TARGET_LUFS
 
     @Volatile
@@ -101,6 +104,12 @@ class LoudnessProcessor : FloatAudioProcessor {
     /** Linear gain the samples are being multiplied by, and what it is heading for. */
     private var currentGain = 1f
     private var targetGain = 1f
+    private var currentTrim = 1f
+
+    /** Headroom trim taken off overlapping crossfade decks, glided cleanly. */
+    fun setBlendTrim(value: Float) {
+        blendTrim = value.coerceIn(MIN_BLEND_TRIM, 1f)
+    }
 
     /** Per-sample one-pole coefficient, derived from the rate in [configure]. */
     private var glide = 0f
@@ -153,17 +162,23 @@ class LoudnessProcessor : FloatAudioProcessor {
         // feature off mid-track releases the gain the way every other control
         // here releases one instead of stepping the level.
         val aim = if (enabled) targetGain else 1f
+        val trimAim = blendTrim
 
         // The common steady state: nothing to move towards and nothing being
         // applied. Costs one comparison and touches no samples, which is what
         // keeps a disabled or unity-gain track bit-transparent through here.
-        if (!holdLimiter && aim == 1f && currentGain == 1f) return
+        if (!holdLimiter && aim == 1f && currentGain == 1f && trimAim >= 1f && currentTrim >= 1f - GLIDE_SETTLED) {
+            currentTrim = 1f
+            return
+        }
 
         var gain = currentGain
+        var trim = currentTrim
         val rate = glide
         for (i in 0 until sampleCount) {
             gain += (aim - gain) * rate
-            var s = block.samples[i] * gain
+            trim += (trimAim - trim) * rate
+            var s = block.samples[i] * gain * trim
             if (s > LIMIT) s = LIMIT
             else if (s < -LIMIT) s = -LIMIT
             block.samples[i] = s
@@ -171,6 +186,7 @@ class LoudnessProcessor : FloatAudioProcessor {
         // Snap once the glide is within a hair of its aim, so `currentGain`
         // reaches exactly 1f and the fast path above can engage again.
         currentGain = if (kotlin.math.abs(aim - gain) < GLIDE_SETTLED) aim else gain
+        currentTrim = if (kotlin.math.abs(trimAim - trim) < GLIDE_SETTLED) trimAim else trim
     }
 
     private fun applyPendingPrime() {
@@ -301,6 +317,8 @@ class LoudnessProcessor : FloatAudioProcessor {
         fromCache = false
         currentGain = 1f
         targetGain = 1f
+        blendTrim = 1f
+        currentTrim = 1f
         sinceRecompute = 0
         publishSnapshot()
     }
@@ -317,6 +335,8 @@ class LoudnessProcessor : FloatAudioProcessor {
          * default case needs no headroom argument at all.
          */
         const val LIMIT = 0.985f
+
+        const val MIN_BLEND_TRIM = 0.5f
 
         const val DEFAULT_TARGET_LUFS = -14f
 

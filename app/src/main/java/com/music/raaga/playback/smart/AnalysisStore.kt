@@ -79,6 +79,7 @@ class AnalysisStore(private val context: Context) {
             // way, and a wrong beat grid is worse than none — so it is dropped
             // and re-earned rather than migrated.
             require(stored.version == SCHEMA_VERSION) { "schema ${stored.version}" }
+            require(stored.trackId.isEmpty() || stored.trackId == trackId) { "track mismatch" }
             stored.toAnalysis(trackId)
         }
             .onFailure {
@@ -141,6 +142,7 @@ class AnalysisStore(private val context: Context) {
     @Serializable
     private data class Stored(
         val version: Int = SCHEMA_VERSION,
+        val trackId: String = "",
         val duration: Double = 0.0,
         val bpm: Double = 0.0,
         val beatInterval: Double = 0.0,
@@ -201,6 +203,7 @@ class AnalysisStore(private val context: Context) {
 
         companion object {
             fun of(analysis: TrackAnalysis) = Stored(
+                trackId = analysis.trackId,
                 duration = analysis.duration,
                 bpm = analysis.bpm,
                 beatInterval = analysis.beatInterval,

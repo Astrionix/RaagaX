@@ -417,8 +417,14 @@ class TransitionFilterProcessor : BaseAudioProcessor() {
         lowState.fill(0f)
         highState.fill(0f)
         eqState.fill(0f)
+        filterStateDirty = false
+        eqStateDirty = false
         currentLowPassHz = targetLowPassHz
         currentHighPassHz = targetHighPassHz
+        currentLowDb = targetLowDb
+        currentMidDb = targetMidDb
+        currentHighDb = targetHighDb
+        updateEqCoefficients()
         // Whatever the ring holds is from before the seek; start it clean.
         echoSeenGeneration = echoGeneration - 1
     }

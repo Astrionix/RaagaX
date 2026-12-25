@@ -800,6 +800,8 @@ class CrossfadeController(
         AppSettings.smartMixInProgress.value = false
         AppSettings.smartMixBlend.value = null
         AppSettings.automixDetail.value = null
+        AppSettings.smartTransitionWindow.value = null
+        AppSettings.automixMetadata.value = null
         filters.open()
         filters.parkEchoes()
         onBlendHeadroom(1f)
@@ -976,8 +978,16 @@ class CrossfadeController(
         }
         lastSmartPlan = null
 
-        if (AppSettings.crossfadeMode.value == com.music.raaga.data.settings.CrossfadeMode.OFF) return
-        if (configuredFadeMs() <= 0L) return
+        if (AppSettings.crossfadeMode.value == com.music.raaga.data.settings.CrossfadeMode.OFF) {
+            AppSettings.smartTransitionWindow.value = null
+            AppSettings.automixMetadata.value = null
+            return
+        }
+        if (configuredFadeMs() <= 0L) {
+            AppSettings.smartTransitionWindow.value = null
+            AppSettings.automixMetadata.value = null
+            return
+        }
         // Repeat-all over a one-item queue resolves "next" to the current item:
         // blending it would be the same recording played against itself.
         if (isSelfTransition(player.currentMediaItemIndex, plannedNextIndex)) return
@@ -1135,9 +1145,9 @@ class CrossfadeController(
                 introFadeInStartMs = (plan.incomingCueTime * 1000).roundToLong(),
                 introFadeInEndMs = (plan.incomingCueTime * 1000).roundToLong() + plan.fadeMs,
                 transitionDurationMs = plan.fadeMs,
-                style = plan.transitionStyle.name,
-                tempoA = currentAnalysis.bpm.toFloat(),
-                tempoB = nextAnalysis.bpm.toFloat(),
+                style = plan.mixStyleName,
+                tempoA = (currentAnalysis.tailBeats?.bpm ?: currentAnalysis.bpm).toFloat(),
+                tempoB = (nextAnalysis.headBeats?.bpm ?: nextAnalysis.bpm).toFloat(),
                 nextTrackTitle = nextItem.mediaMetadata.title?.toString(),
                 nextTrackArtist = nextItem.mediaMetadata.artist?.toString(),
                 nextTrackThumbnail = nextItem.mediaMetadata.artworkUri?.toString(),
@@ -1613,8 +1623,8 @@ class CrossfadeController(
         AppSettings.smartMixInProgress.value = isRealMix()
         // The bar fills to the end through the first half of the blend, which
         // would run straight over the marker for the transition now under way.
+        // Keep automixMetadata alive across the blend so LiveMix/DSP panels stay active until finish()/bail().
         AppSettings.smartTransitionWindow.value = null
-        AppSettings.automixMetadata.value = null
         phase = Phase.FADING
         AutoMixVisualFeed.start(visualGeneration, audioSeconds = 0.0)
     }
@@ -2102,6 +2112,8 @@ class CrossfadeController(
         AppSettings.smartMixInProgress.value = false
         AppSettings.smartMixBlend.value = null
         AppSettings.automixDetail.value = null
+        AppSettings.smartTransitionWindow.value = null
+        AppSettings.automixMetadata.value = null
         if (!handedOff && phase != Phase.FADING) {
             // Nothing was ever audible; no ramp to run.
             finish()
@@ -2112,6 +2124,9 @@ class CrossfadeController(
         // lifted out. Dropping a 24 dB/octave filter in one buffer is the click
         // this ramp exists to avoid.
         filters.open()
+        if (!handedOff && phase == Phase.FADING && lanes.echo) {
+            tracks.outgoingEcho(lanes.echoSecondsF, 0f, 1f)
+        }
         // Whichever track is *not* the session's is the one ramped away: the
         // outgoing tail after the handoff, the incoming track before it.
         if (handedOff) incoming?.volume = 1f else outgoing?.volume = 1f
@@ -2137,6 +2152,8 @@ class CrossfadeController(
         AppSettings.smartMixInProgress.value = false
         AppSettings.smartMixBlend.value = null
         AppSettings.automixDetail.value = null
+        AppSettings.smartTransitionWindow.value = null
+        AppSettings.automixMetadata.value = null
         // Before anything else: a transition that never handed off leaves the
         // outgoing player as the session, and it must not pause at the end of
         // its track for a blend that is not coming.

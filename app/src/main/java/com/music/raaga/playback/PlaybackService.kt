@@ -83,6 +83,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.guava.future
 import com.music.raaga.playback.audio.DspChain
 import com.music.raaga.playback.audio.PrecisionAudioSink
+import com.music.raaga.playback.dsd.DsdExtractorsFactory
 import com.music.raaga.playback.audio.bitperfect.AndroidIdleReleaseScheduler
 import com.music.raaga.playback.audio.bitperfect.BitPerfectAudioSink
 import com.music.raaga.playback.audio.bitperfect.BitPerfectOutput
@@ -1163,7 +1164,6 @@ class PlaybackService : MediaLibraryService() {
                 SmartTrackBuffer.setHolding(false)
                 endedId?.let { id ->
                     SmartTrackBuffer.unmarkManifestTracked(id)
-                    manifestTracked.remove(id)
                 }
                 SmartTrackBuffer.forget(endedId)
                 // The queue ran dry, so no transition will ever close the last
@@ -1774,6 +1774,33 @@ class PlaybackService : MediaLibraryService() {
                     .setHttpRequestHeaders(headers)
                     .build()
             }
+            // If the cache already holds a partial YouTube prefix from a prior
+            // session after StreamChoice expired, let YouTube finish that entry
+            // cleanly rather than splicing a module FLAC/AAC tail mid-stream.
+            if (AudioCache.heldByYouTube(dataSpec.key ?: AudioCache.cacheKeyOf(dataSpec.uri))) {
+                val streamUrl = try {
+                    runBlocking(about) {
+                        withTimeout(RESOLVE_TIMEOUT_MS) { StreamResolver.resolve(videoId) }
+                    }
+                } catch (e: TimeoutCancellationException) {
+                    throw java.io.IOException("Stream resolution timed out for $videoId", e)
+                }
+                val headers = StreamResolver.mediaHeadersFor(streamUrl)
+                NerdStats.recordSource(videoId, "YouTube")
+                StreamChoice.remember(videoId, SourceStream(streamUrl, headers = headers), substituted = false)
+                if (QualityUpgrade.couldStillUpgrade(videoId, dataSpec.uri)) {
+                    val pending = QualityUpgrade.settledForLess(
+                        mediaId = videoId,
+                        target = SourceResolver.targetIn(dataSpec.uri),
+                        playing = NerdStats.pickedBitrateKbps(videoId)?.let { StreamFormat(kbps = it) },
+                    )
+                    if (!pending) NerdStats.onLosslessRaceEnd(videoId)
+                }
+                return@Resolver dataSpec.buildUpon()
+                    .setUri(Uri.parse(streamUrl))
+                    .setHttpRequestHeaders(headers)
+                    .build()
+            }
             val won = runBlocking(about) {
                 resolveWithModulePriority(
                     videoId = videoId,
@@ -1817,7 +1844,7 @@ class PlaybackService : MediaLibraryService() {
         // well would not override that — OkHttpDataSource *appends* the
         // factory's agent after the request's, and the fetch would go out
         // carrying two contradictory User-Agent headers.
-        val resolvingFactory = ResolvingDataSource.Factory(
+        fun resolvingFactory(reopenManifests: Boolean) = ResolvingDataSource.Factory(
             // Wrapped behind DefaultDataSource so local file:// Tidal DASH manifests open without OkHttp rejecting file schemes.
             DefaultDataSource.Factory(
                 this,
@@ -1851,7 +1878,17 @@ class PlaybackService : MediaLibraryService() {
                         about = mediaId,
                     )
                 }
-                mediaId?.let { StreamContainer.served(it, resolvedUrl) }
+                mediaId?.let {
+                    StreamContainer.served(it, resolvedUrl)
+                    if (reopenManifests && DirectSourceGate.isActive() &&
+                        dataSpec.uri.scheme == "raaga" && dataSpec.uri.host == "watch" &&
+                        QualityUpgrade.cacheTag(dataSpec.uri) == null &&
+                        !StreamContainer.hasManifestReopenMarker(dataSpec.uri.toString()) &&
+                        StreamContainer.isManifest(resolvedUrl)
+                    ) {
+                        throw ManifestSourceRequired()
+                    }
+                }
                 AudioCache.recordServed(dataSpec, resolvedUrl)
             }
         }
@@ -1861,20 +1898,23 @@ class PlaybackService : MediaLibraryService() {
         // YouTube resolver never sees a scheme it cannot answer.
         val defaultDataSourceFactory = SmartTrackBuffer.DataSourceFactory(
             SmbDataSource.RoutingFactory(
-                DefaultDataSource.Factory(this, resolvingFactory),
+                DefaultDataSource.Factory(this, resolvingFactory(reopenManifests = false)),
             ),
             enabled = { AppSettings.smartTrackBuffering.value },
         )
         AudioCache.setUpstream(defaultDataSourceFactory)
         val playbackDataSourceFactory = SmartTrackBuffer.DataSourceFactory(
             SmbDataSource.RoutingFactory(
-                DefaultDataSource.Factory(this, resolvingFactory),
+                DefaultDataSource.Factory(this, resolvingFactory(reopenManifests = true)),
             ),
             mediaIdProvider = { smartBufferFor },
             renditionKeyProvider = { smartBufferUri },
             enabled = { AppSettings.smartTrackBuffering.value },
         )
-        mediaSourceFactory = DefaultMediaSourceFactory(AudioCache.playbackFactory(playbackDataSourceFactory))
+        mediaSourceFactory = DefaultMediaSourceFactory(
+            AudioCache.playbackFactory(playbackDataSourceFactory),
+            DsdExtractorsFactory(),
+        )
             .setLoadErrorHandlingPolicy(PermanentAwareLoadErrorPolicy())
 
         configuredFloatOutput = shouldEnableFloatOutput()
@@ -2155,6 +2195,19 @@ class PlaybackService : MediaLibraryService() {
                 }
             },
             analysisRunningFor = { item -> trackAnalyzer.isAnalysing(item.mediaId) },
+            onArmIncoming = { item, _ ->
+                val targetLufs = AppSettings.loudnessTargetLufs.value
+                val enabled = AppSettings.loudnessNormalization.value
+                spareDspChain?.loudness?.let { chain ->
+                    chain.targetLufs = targetLufs
+                    chain.enabled = enabled
+                    chain.prime(item.mediaId, null)
+                }
+            },
+            onBlendHeadroom = { trim ->
+                activeDspChain?.loudness?.setBlendTrim(trim)
+                spareDspChain?.loudness?.setBlendTrim(trim)
+            },
             versionSwapActive = { versionSwapJob?.isActive == true },
             isOffline = { NetworkMonitor.isCurrentlyOffline() },
             isItemPlayableOffline = ::isItemPlayableOffline,
@@ -3057,7 +3110,9 @@ class PlaybackService : MediaLibraryService() {
     private val screenStateReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             val playing = player?.let {
-                it.mediaItemCount > 0 && (it.playWhenReady || AppSettings.lockScreenWhenPaused.value)
+                it.mediaItemCount > 0 &&
+                    it.playbackState != Player.STATE_ENDED &&
+                    (it.playWhenReady || AppSettings.lockScreenWhenPaused.value)
             } == true
             when (intent.action) {
                 Intent.ACTION_SCREEN_OFF -> com.music.raaga.ui.lockscreen.LockScreenController.onScreenOff(context, playing)
@@ -3551,16 +3606,6 @@ class PlaybackService : MediaLibraryService() {
     private val smartBufferFailed = mutableSetOf<String>()
 
     /**
-     * Media ids whose resolved stream is a DASH or HLS manifest. Their audio
-     * lives in individual segment files opened through separate
-     * [DataSource.open] calls, not in the manifest URL itself. Segments for
-     * these tracks are cached on first read by
-     * [SmartTrackBuffer.downloadSegment] and served locally thereafter,
-     * including after network loss.
-     */
-    private val manifestTracked = mutableSetOf<String>()
-
-    /**
      * Starts copying the playing track, if Smart Track Buffering is on and the
      * track is not already local.
      */
@@ -3581,11 +3626,9 @@ class PlaybackService : MediaLibraryService() {
             SmartTrackBuffer.forget(previous)
             previous?.let { id ->
                 SmartTrackBuffer.unmarkManifestTracked(id)
-                manifestTracked.remove(id)
             }
             smartBufferFor = null
             smartBufferUri = null
-            manifestTracked.clear()
             smartBufferFailed.clear()
         }
         if (!AppSettings.smartTrackBuffering.value) return
@@ -3632,7 +3675,6 @@ class PlaybackService : MediaLibraryService() {
                     about = mediaId,
                 )
                 SmartTrackBuffer.markManifestTracked(mediaId, smartBufferUri, stream)
-                manifestTracked += mediaId
                 return@launch
             }
             val file = SmartTrackBuffer.download(mediaId, uriText, stream)
@@ -3713,7 +3755,6 @@ class PlaybackService : MediaLibraryService() {
         SmartTrackBuffer.setHolding(false)
         current?.let { id ->
             SmartTrackBuffer.unmarkManifestTracked(id)
-            manifestTracked.remove(id)
         }
         SmartTrackBuffer.forget(current)
     }
@@ -3784,9 +3825,13 @@ class PlaybackService : MediaLibraryService() {
      * Everything else keeps the default behaviour, which is right: a shaped
      * response or a dropped connection is worth another go.
      */
+    private class ManifestSourceRequired : java.io.IOException("Playback requires a manifest source")
+
     private class PermanentAwareLoadErrorPolicy : DefaultLoadErrorHandlingPolicy() {
         override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
-            if (isPermanent(loadErrorInfo.exception)) return C.TIME_UNSET
+            if (loadErrorInfo.exception is ManifestSourceRequired || isPermanent(loadErrorInfo.exception)) {
+                return C.TIME_UNSET
+            }
             val scheme = loadErrorInfo.loadEventInfo.uri.scheme
             if (NetworkMonitor.isCurrentlyOffline() && scheme != "file" && scheme != "content") {
                 return C.TIME_UNSET
@@ -3866,6 +3911,9 @@ class PlaybackService : MediaLibraryService() {
         val mediaId = item.mediaId
         val uri = item.localConfiguration?.uri
         val position = player.currentPosition.coerceAtLeast(0L)
+        if (error.cause is ManifestSourceRequired &&
+            replayAsManifest(player, item, uri, position, beforeRead = true)
+        ) return
         val attempts = recoveries.getOrDefault(mediaId, 0) + 1
         recoveries[mediaId] = attempts
         TrackLog.w(
@@ -3953,12 +4001,6 @@ class PlaybackService : MediaLibraryService() {
         ) {
             return
         }
-        // An addon/JioSaavn stream gets one chance. If it fails after selection,
-        // retrying the ordinary item only lets the same deterministic lookup win
-        // again. Rebuild it as an explicit YouTube request instead. This also
-        // clears a DASH/HLS MIME left on an upgraded item, which otherwise makes
-        // Media3 parse YouTube's WebM bytes as a manifest forever.
-        if (fallbackFailedAlternativeToYouTube(item, uri, position)) return
         // A manifest read as audio is not a broken stream, and everything below
         // this line would treat it as one. Ahead of the verdict and the attempt
         // budget for the same reason as the local-file case above: this is not
@@ -3969,6 +4011,12 @@ class PlaybackService : MediaLibraryService() {
         ) {
             return
         }
+        // An addon/JioSaavn stream gets one chance. If it fails after selection,
+        // retrying the ordinary item only lets the same deterministic lookup win
+        // again. Rebuild it as an explicit YouTube request instead. This also
+        // clears a DASH/HLS MIME left on an upgraded item, which otherwise makes
+        // Media3 parse YouTube's WebM bytes as a manifest forever.
+        if (fallbackFailedAlternativeToYouTube(item, uri, position)) return
         // Giving up on the *retry*, not on everything below it.
         //
         // A track that has exhausted its attempts is not finished with.
@@ -4253,6 +4301,7 @@ class PlaybackService : MediaLibraryService() {
         item: MediaItem,
         uri: Uri?,
         position: Long,
+        beforeRead: Boolean = false,
     ): Boolean {
         val mediaId = item.mediaId
         // Already declared, and still unreadable: this is a real failure and
@@ -4263,11 +4312,15 @@ class PlaybackService : MediaLibraryService() {
         val reopenedUri = StreamContainer.markedForManifestReopen(playbackUri.toString(), mime)
         if (reopenedUri == playbackUri.toString()) return false
 
-        TrackLog.w(
-            "Raaga",
-            "$mediaId was served a manifest through a progressive source; reopening it as $mime",
-            about = mediaId,
-        )
+        if (beforeRead) {
+            TrackLog.d("Raaga", "opening $mediaId as $mime before reading media", about = mediaId)
+        } else {
+            TrackLog.w(
+                "Raaga",
+                "$mediaId was served a manifest through a progressive source; reopening it as $mime",
+                about = mediaId,
+            )
+        }
         // Not claimed as [retryingMediaId], on the same reasoning as
         // [restreamMissingLocalFile]: that flag stops a retry against the same
         // stream refilling its own budget, and this is the first attempt this
@@ -6950,7 +7003,14 @@ class PlaybackService : MediaLibraryService() {
         }
         scope.launch {
             AppSettings.smartFadeEnabled.collect { enabled ->
-                if (!enabled) crossfade?.cancelAutoMixVisual()
+                if (!enabled) {
+                    crossfade?.cancelAutoMixVisual()
+                    if (AppSettings.crossfadeMode.value != com.music.raaga.data.settings.CrossfadeMode.AUTOMATIC) {
+                        AppSettings.smartTransitionWindow.value = null
+                        AppSettings.automixMetadata.value = null
+                        AppSettings.smartMixInProgress.value = false
+                    }
+                }
             }
         }
         scope.launch {
@@ -7787,7 +7847,6 @@ class PlaybackService : MediaLibraryService() {
         // is not a reason to leave either behind.
         spare?.release()
         spare = null
-        manifestTracked.clear()
         SmartTrackBuffer.release()
         AudioOutputStatus.reset()
         NerdStats.forgetLastSession()
