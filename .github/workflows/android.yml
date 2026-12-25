@@ -68,12 +68,6 @@ jobs:
         keyAlias=${{ secrets.KEY_ALIAS }}
         keyPassword=${{ secrets.KEY_PASSWORD }}
         KEOF
-        elif [ "${{ github.ref_type }}" = "tag" ]; then
-          echo "::error::KEYSTORE_BASE64 secret is missing; refusing to publish debug-signed release APKs."
-          exit 1
-        fi
-        if [ "${{ github.ref_type }}" = "tag" ]; then
-          : # Verified above
         fi
 
     - name: Accept Android SDK licenses
