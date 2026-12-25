@@ -5304,6 +5304,7 @@ private fun RaagaApp(
                 UpdateAvailableDialog(
                     version = update.version,
                     notes = update.notes,
+                    apkSize = update.apkSize,
                     hazeState = hazeState,
                     // A download in progress keeps running behind the closed
                     // sheet — only the sheet itself goes away. The top bar's

@@ -89,7 +89,11 @@ object AppUpdateChecker {
     /** Where this update's APK download currently stands, for the dialog's progress row. */
     sealed interface DownloadState {
         data object Idle : DownloadState
-        data class Downloading(val fraction: Float) : DownloadState
+        data class Downloading(
+            val fraction: Float,
+            val downloadedBytes: Long = 0L,
+            val totalBytes: Long = 0L,
+        ) : DownloadState
         data class Ready(val file: File) : DownloadState
         data class Failed(val message: String) : DownloadState
     }
@@ -396,6 +400,13 @@ object AppUpdateChecker {
                 val total = remaining?.let { it + offset }
 
                 var written = offset
+                var lastEmitMs = 0L
+                val initialFraction = total?.let { (written.toFloat() / it).coerceIn(0f, 1f) } ?: 0f
+                _download.value = DownloadState.Downloading(
+                    fraction = initialFraction,
+                    downloadedBytes = written,
+                    totalBytes = total ?: 0L,
+                )
                 body.byteStream().use { input ->
                     FileOutputStream(partial, resumed).use { output ->
                         val buffer = ByteArray(64 * 1024)
@@ -405,9 +416,15 @@ object AppUpdateChecker {
                             if (read == -1) break
                             output.write(buffer, 0, read)
                             written += read
-                            total?.let {
-                                _download.value =
-                                    DownloadState.Downloading((written.toFloat() / it).coerceIn(0f, 1f))
+                            val now = android.os.SystemClock.elapsedRealtime()
+                            if (now - lastEmitMs >= 100L || (total != null && written >= total)) {
+                                lastEmitMs = now
+                                val fraction = total?.let { (written.toFloat() / it).coerceIn(0f, 1f) } ?: 0f
+                                _download.value = DownloadState.Downloading(
+                                    fraction = fraction,
+                                    downloadedBytes = written,
+                                    totalBytes = total ?: 0L,
+                                )
                             }
                         }
                     }
