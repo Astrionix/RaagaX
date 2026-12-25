@@ -8,9 +8,12 @@ import com.music.raaga.playback.smart.BeatTracker
 import com.music.raaga.playback.smart.MelSpectrogram
 import com.music.raaga.playback.smart.TrackAnalysis
 import com.music.raaga.playback.smart.TrackFeatures
+import com.music.raaga.playback.smart.VocalSpectrogram
+import com.music.raaga.playback.smart.VocalTracker
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import kotlin.math.abs
 import kotlinx.coroutines.runBlocking
 
 /** A file on this machine — a download or a local track — rather than anything streamed. */
@@ -62,6 +65,10 @@ internal class DesktopTrackAnalyzer(
     private var beatsInstance: BeatTracker? = null
     private val beatsLock = Any()
 
+    @Volatile
+    private var vocalsInstance: VocalTracker? = null
+    private val vocalsLock = Any()
+
     private fun beatsOrCreate(): BeatTracker {
         beatsInstance?.let { return it }
         synchronized(beatsLock) {
@@ -72,13 +79,28 @@ internal class DesktopTrackAnalyzer(
         }
     }
 
+    private fun vocalsOrCreate(): VocalTracker {
+        vocalsInstance?.let { return it }
+        synchronized(vocalsLock) {
+            return vocalsInstance ?: VocalTracker(
+                modelPath = { DesktopAnalysisRuntime.modelPath(VocalTracker.MODEL_ASSET) },
+                inferenceThreads = { performance().inferenceThreads },
+            ).also { vocalsInstance = it }
+        }
+    }
+
     private val beats: BeatTracker get() = beatsOrCreate()
+    private val vocals: VocalTracker get() = vocalsOrCreate()
 
     fun releaseBeatModelIfIdle() {
         if (running.isNotEmpty()) return
         synchronized(beatsLock) {
             beatsInstance?.release()
             beatsInstance = null
+        }
+        synchronized(vocalsLock) {
+            vocalsInstance?.release()
+            vocalsInstance = null
         }
     }
 
@@ -208,6 +230,11 @@ internal class DesktopTrackAnalyzer(
         // The model runs at its own rate, so it gets its own decode rather than a resample of the
         // analyser's.
         val grid = decode(stream, MelSpectrogram.sampleRate)?.let { beats.track(it) }
+        val vocalMask = if (!stopped() && VocalSpectrogram.available) {
+            measureVocalMask(stream, durationSeconds, features)
+        } else {
+            null
+        }
 
         return TrackAnalysis(
             status = TrackAnalysis.STATUS_READY,
@@ -234,12 +261,104 @@ internal class DesktopTrackAnalyzer(
             mixOutCandidates = features.mixOutCandidates,
             energyCurve = features.energyCurve,
             lowEnergyCurve = features.lowEnergyCurve,
-            vocalActivityMask = features.vocalActivityMask,
+            vocalActivityMask = vocalMask ?: features.vocalActivityMask,
             vocalProbability = features.vocalProbability,
         )
     }
 
-    /** The whole track as mono float at [rate]. */
+    private fun measureVocalMask(
+        stream: DesktopStream,
+        durationSeconds: Double,
+        features: TrackFeatures.Features,
+    ): List<Double>? {
+        val curve = features.energyCurve
+        if (curve.isEmpty() || durationSeconds <= 1.0) return null
+        val spanSec = (VocalTracker.FIXED_FRAMES - 2) * VocalSpectrogram.hop / VocalSpectrogram.sampleRate
+        val headStart = 0.0
+        val tailStart = (durationSeconds - spanSec).coerceAtLeast(0.0)
+        val merged = features.vocalActivityMask
+            .takeIf { it.size == curve.size }
+            ?.toDoubleArray()
+            ?: DoubleArray(curve.size)
+
+        var anyMeasured = false
+        fun applyWindow(startSec: Double) {
+            if (stopped()) return
+            val win = decodeStereoWindow(stream, startSec, spanSec) ?: return
+            val values = vocals.track(win.left, win.right, win.sampleRate) ?: return
+            anyMeasured = true
+            for (i in curve.indices) {
+                val frame = ((curve[i].time - startSec) * VocalSpectrogram.frameRate).toInt()
+                if (frame in values.indices) {
+                    merged[i] = modelVocalToPolicyScale(values[frame].toDouble())
+                }
+            }
+        }
+
+        applyWindow(headStart)
+        if (tailStart > headStart + 2.0) {
+            applyWindow(tailStart)
+        }
+        return if (anyMeasured) merged.toList() else null
+    }
+
+    private class StereoWindow(val left: FloatArray, val right: FloatArray, val sampleRate: Double)
+
+    private fun decodeStereoWindow(stream: DesktopStream, startSeconds: Double, spanSeconds: Double): StereoWindow? {
+        val decoder = DesktopAudioDecoder()
+        val opened = decoder.open(
+            url = stream.url,
+            headers = stream.headers,
+            requested = DesktopPcmFormat(VocalSpectrogram.sampleRate.toInt(), channels = 2, bytesPerSample = 4, isFloat = true),
+            windowed = stream.windowedReads,
+            transport = stream.transport,
+        )
+        if (opened.isFailure) {
+            decoder.close()
+            return null
+        }
+        return try {
+            val rate = decoder.outputFormat.sampleRate.takeIf { it > 0 }?.toDouble()
+                ?: VocalSpectrogram.sampleRate
+            if (startSeconds > 0.25 && !decoder.seek((startSeconds * 1_000_000.0).toLong())) {
+                return null
+            }
+            val maxFrames = (spanSeconds * rate).toInt().coerceAtLeast(1)
+            val leftOut = ArrayList<FloatArray>()
+            val rightOut = ArrayList<FloatArray>()
+            var framesCollected = 0
+            while (framesCollected < maxFrames) {
+                if (stopped()) return null
+                val block = decoder.readSamples() ?: break
+                val count = decoder.sampleCount
+                if (count < 2) continue
+                val blockFrames = (count / 2).coerceAtMost(maxFrames - framesCollected)
+                val l = FloatArray(blockFrames)
+                val r = FloatArray(blockFrames)
+                for (i in 0 until blockFrames) {
+                    l[i] = block[i * 2]
+                    r[i] = block[i * 2 + 1]
+                }
+                leftOut += l
+                rightOut += r
+                framesCollected += blockFrames
+            }
+            if (framesCollected == 0) return null
+            val left = FloatArray(framesCollected)
+            val right = FloatArray(framesCollected)
+            var at = 0
+            for (i in leftOut.indices) {
+                leftOut[i].copyInto(left, at)
+                rightOut[i].copyInto(right, at)
+                at += leftOut[i].size
+            }
+            StereoWindow(left, right, rate)
+        } finally {
+            decoder.close()
+        }
+    }
+
+    /** Whole track as mono float at [rate], resampling when FFmpeg outputs native stream rate. */
     private fun decode(stream: DesktopStream, rate: Double): FloatArray? {
         val decoder = DesktopAudioDecoder()
         val opened = decoder.open(
@@ -254,6 +373,8 @@ internal class DesktopTrackAnalyzer(
             return null
         }
         return try {
+            val actualRate = decoder.outputFormat.sampleRate.takeIf { it > 0 }?.toDouble() ?: rate
+            val maxInputSamples = ((MAX_SAMPLES.toDouble() / rate) * actualRate).toInt().coerceAtLeast(MAX_SAMPLES)
             val out = ArrayList<FloatArray>()
             var total = 0
             while (true) {
@@ -263,7 +384,7 @@ internal class DesktopTrackAnalyzer(
                 if (count <= 0) continue
                 out += block.copyOf(count)
                 total += count
-                if (total > MAX_SAMPLES) break
+                if (total > maxInputSamples) break
             }
             if (total == 0) return null
             val samples = FloatArray(total)
@@ -272,7 +393,11 @@ internal class DesktopTrackAnalyzer(
                 block.copyInto(samples, at)
                 at += block.size
             }
-            samples
+            if (abs(actualRate - rate) > 1.0) {
+                TrackFeatures.resample(samples, actualRate, rate)
+            } else {
+                samples
+            }
         } finally {
             decoder.close()
         }
@@ -283,6 +408,10 @@ internal class DesktopTrackAnalyzer(
         synchronized(beatsLock) {
             beatsInstance?.release()
             beatsInstance = null
+        }
+        synchronized(vocalsLock) {
+            vocalsInstance?.release()
+            vocalsInstance = null
         }
         results.clear()
         running.clear()
@@ -303,6 +432,17 @@ internal class DesktopTrackAnalyzer(
 
         /** Stack for the analysis thread. */
         const val ANALYSIS_STACK_BYTES = 64L * 1024 * 1024
+
+        /** Maps open-unmix [0, 0.25, 1] scale onto Desktop TransitionPolicy's 0.6 threshold. */
+        private fun modelVocalToPolicyScale(value: Double): Double {
+            if (!value.isFinite()) return 0.0
+            val v = value.coerceIn(0.0, 1.0)
+            return if (v < 0.25) {
+                v / 0.25 * 0.6
+            } else {
+                0.6 + (v - 0.25) / 0.75 * 0.4
+            }
+        }
     }
 }
 

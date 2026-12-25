@@ -587,9 +587,16 @@ fun RaagaDesktopApp() {
     var personalPlayingStash by remember { mutableStateOf(false) }
     val persistence = remember { DesktopPersistence() }
     var availableUpdate by remember { mutableStateOf<DesktopUpdateChecker.UpdateInfo?>(null) }
+    var latestUpdateInfo by remember { mutableStateOf<DesktopUpdateChecker.UpdateInfo?>(null) }
     var manualCheckMessage by remember { mutableStateOf<String?>(null) }
     val updateDownloadState by DesktopUpdateChecker.downloadState.collectAsState()
-    LaunchedEffect(Unit) { delay(12_000L); availableUpdate = DesktopUpdateChecker.check() }
+    LaunchedEffect(Unit) {
+        delay(12_000L)
+        DesktopUpdateChecker.check()?.let { info ->
+            latestUpdateInfo = info
+            availableUpdate = info
+        }
+    }
     availableUpdate?.let { update ->
         AlertDialog(
             onDismissRequest = {
@@ -3078,7 +3085,7 @@ fun RaagaDesktopApp() {
             runCatching { LocalJamDiscovery.stopAll() }
             runCatching { DesktopWindowsMedia.stop() }
             runCatching { tray.stop() }
-            runCatching { DesktopDiscordRpc.clear() }
+            runCatching { DesktopDiscordRpc.disconnect() }
         }
         onDispose {
             DesktopWindowVisibility.onShutdown = null
@@ -3485,6 +3492,7 @@ fun RaagaDesktopApp() {
 
     // The menu the shared player's "…" opens.
     var playerMenuOpen by remember(effectiveSong?.videoId) { mutableStateOf(false) }
+    var lyricsOffsetOpen by remember(effectiveSong?.videoId) { mutableStateOf(false) }
 
     /** The song menu's verbs for [song], as the player sheet offers them. */
     fun playerSongActions(song: Song) = DesktopSongActions(
@@ -3975,6 +3983,8 @@ fun RaagaDesktopApp() {
                         onOpenAccounts = { DesktopTrackLog.log("accounts: opening the switcher"); overlays.accounts = true },
                         onOpenSettings = ::openSettings,
                         onNavigateHistory = { selectDestination(DesktopDestination.HISTORY) },
+                        availableUpdate = latestUpdateInfo,
+                        onOpenUpdate = { availableUpdate = latestUpdateInfo },
                         focusSearch = searchFocusRequested,
                         onSearchFocused = { searchFocusRequested = false },
                     )
@@ -4278,8 +4288,8 @@ fun RaagaDesktopApp() {
                             lyricsProviderStates = providerStates,
                             onSelectLyricsProvider = { source -> lyricsOnly = source.label },
                             lyricsUnavailable = sharedLyricsUnavailable,
-                            lyricsOffsetOpen = false,
-                            onDismissLyricsOffset = {},
+                            lyricsOffsetOpen = lyricsOffsetOpen,
+                            onDismissLyricsOffset = { lyricsOffsetOpen = false },
                             onOpenAudioOutput = { overlays.toggleSidePanel(DesktopSidePanel.AUDIO_OUTPUT) },
                             windowWidth = windowWidth,
                             windowHeight = windowHeight,
@@ -4316,6 +4326,7 @@ fun RaagaDesktopApp() {
                                         activeRemoteDeviceState == null &&
                                             DesktopOriginalVersion.isPinned(current.videoId)
                                     },
+                                    onLyricsOffset = { lyricsOffsetOpen = true },
                                     onDismiss = { playerMenuOpen = false },
                                 )
                             }
@@ -5505,6 +5516,8 @@ private fun DesktopTopBar(
     onOpenAccounts: () -> Unit,
     onOpenSettings: () -> Unit = {},
     onNavigateHistory: () -> Unit = {},
+    availableUpdate: DesktopUpdateChecker.UpdateInfo? = null,
+    onOpenUpdate: () -> Unit = {},
     focusSearch: Boolean,
     onSearchFocused: () -> Unit,
 ) {
@@ -5743,6 +5756,16 @@ private fun DesktopTopBar(
                             tint = Color.White.copy(alpha = 0.85f),
                             modifier = Modifier.size(18.dp),
                         )
+                        if (availableUpdate != null) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(6.dp)
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(DesktopSettingsGreen),
+                            )
+                        }
                     }
 
                     DropdownMenu(
@@ -5765,33 +5788,73 @@ private fun DesktopTopBar(
                                 modifier = Modifier.fillMaxWidth(),
                             )
                             Spacer(Modifier.height(4.dp))
-                            Box(
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(0xFF333333)),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Check,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(24.dp),
+                            if (availableUpdate != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(CircleShape)
+                                        .background(DesktopSettingsGreen.copy(alpha = 0.18f)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Download,
+                                        contentDescription = null,
+                                        tint = DesktopSettingsGreen,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                }
+                                Text(
+                                    text = "Raaga v${availableUpdate.version} is out",
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    text = "Tap below to review release notes and install the update.",
+                                    color = Color.White.copy(alpha = 0.65f),
+                                    fontSize = 12.sp,
+                                    lineHeight = 16.sp,
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                )
+                                Button(
+                                    onClick = {
+                                        updatesFlyoutOpen = false
+                                        onOpenUpdate()
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = DesktopSettingsGreen),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("View Update", color = Color.Black, fontWeight = FontWeight.Bold)
+                                }
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFF333333)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(24.dp),
+                                    )
+                                }
+                                Text(
+                                    text = "You're all caught up",
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    text = "No new desktop updates right now. Running v${DesktopUpdateChecker.currentVersion}.",
+                                    color = Color.White.copy(alpha = 0.65f),
+                                    fontSize = 12.sp,
+                                    lineHeight = 16.sp,
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                                 )
                             }
-                            Text(
-                                text = "You're all caught up",
-                                color = Color.White,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
-                            )
-                            Text(
-                                text = "Watch this space for news on your followers, playlists, events and more.",
-                                color = Color.White.copy(alpha = 0.65f),
-                                fontSize = 12.sp,
-                                lineHeight = 16.sp,
-                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                            )
                         }
                     }
                 }
@@ -5863,6 +5926,7 @@ private fun DesktopTopBar(
                             },
                             onClick = {
                                 profileMenuOpen = false
+                                DesktopExternalLinks.open("https://github.com/Astrionix/RaagaX/issues")
                             },
                         )
                         DropdownMenuItem(
@@ -5883,6 +5947,7 @@ private fun DesktopTopBar(
                             },
                             onClick = {
                                 profileMenuOpen = false
+                                DesktopExternalLinks.open("https://raaga.me")
                             },
                         )
                         HorizontalDivider(
@@ -5967,18 +6032,21 @@ private fun DesktopSidebar(
     var selectedFilter by remember { mutableStateOf<String?>(null) }
     var sidebarSearchOpen by remember { mutableStateOf(false) }
     var sidebarSearchQuery by remember { mutableStateOf("") }
+    var sortAlphabetical by remember { mutableStateOf(false) }
 
-    val filteredAccountPlaylists = remember(accountPlaylists, sidebarSearchQuery) {
+    val filteredAccountPlaylists = remember(accountPlaylists, sidebarSearchQuery, sortAlphabetical) {
         val q = sidebarSearchQuery.trim().lowercase()
-        if (q.isBlank()) accountPlaylists else {
+        val base = if (q.isBlank()) accountPlaylists else {
             accountPlaylists.filter { it.title.lowercase().contains(q) }
         }
+        if (sortAlphabetical) base.sortedBy { it.title.lowercase() } else base
     }
-    val filteredLocalPlaylists = remember(localPlaylists, sidebarSearchQuery) {
+    val filteredLocalPlaylists = remember(localPlaylists, sidebarSearchQuery, sortAlphabetical) {
         val q = sidebarSearchQuery.trim().lowercase()
-        if (q.isBlank()) localPlaylists else {
+        val base = if (q.isBlank()) localPlaylists else {
             localPlaylists.filter { it.title.lowercase().contains(q) }
         }
+        if (sortAlphabetical) base.sortedBy { it.title.lowercase() } else base
     }
     val showLikedInSidebar = remember(sidebarSearchQuery) {
         val q = sidebarSearchQuery.trim().lowercase()
@@ -6642,12 +6710,12 @@ private fun DesktopSidebar(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(6.dp))
                                     .desktopHoverWash()
-                                    .clickable { /* sort */ }
+                                    .clickable { sortAlphabetical = !sortAlphabetical }
                                     .padding(horizontal = 6.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    text = "Recents",
+                                    text = if (sortAlphabetical) "A–Z" else "Recents",
                                     color = Color.White.copy(alpha = 0.70f),
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium,

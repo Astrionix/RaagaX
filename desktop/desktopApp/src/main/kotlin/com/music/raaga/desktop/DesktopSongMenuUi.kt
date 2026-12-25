@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.ThumbDown
 import androidx.compose.material.icons.rounded.ThumbDownOffAlt
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -102,6 +103,7 @@ internal fun DesktopSongMenuAnchor(
     onToggleLike: () -> Unit,
     onRevertToOriginal: (() -> Unit)?,
     onUpgradeQuality: (() -> Unit)?,
+    onLyricsOffset: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     var open by remember(song.videoId) { mutableStateOf(false) }
@@ -115,6 +117,7 @@ internal fun DesktopSongMenuAnchor(
                 onToggleLike = onToggleLike,
                 onRevertToOriginal = onRevertToOriginal,
                 onUpgradeQuality = onUpgradeQuality,
+                onLyricsOffset = onLyricsOffset,
                 onDismiss = { open = false },
             )
         }
@@ -130,6 +133,7 @@ internal fun DesktopSongMenuFor(
     onToggleLike: () -> Unit,
     onRevertToOriginal: (() -> Unit)?,
     onUpgradeQuality: (() -> Unit)?,
+    onLyricsOffset: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val close = onDismiss
@@ -147,6 +151,7 @@ internal fun DesktopSongMenuFor(
         sleepAfterTrack = actions.sleepAfterTrack,
         onRevertToOriginal = onRevertToOriginal?.let { { it(); close() } },
         onUpgradeQuality = onUpgradeQuality?.let { { it(); close() } },
+        onLyricsOffset = onLyricsOffset?.let { { it(); close() } },
         // Rating stays open: the menu says what the rating now is, and closing it is the
         // one way to not see that it worked.
         onToggleLike = onToggleLike,
@@ -181,6 +186,7 @@ internal fun DesktopSongMenu(
     onRevertToOriginal: (() -> Unit)?,
     /** The way back from a revert, for a track pinned to YouTube's own upload. */
     onUpgradeQuality: (() -> Unit)?,
+    onLyricsOffset: (() -> Unit)? = null,
     onToggleLike: () -> Unit,
     onToggleDislike: () -> Unit,
     onAddToPlaylist: () -> Unit,
@@ -333,6 +339,13 @@ internal fun DesktopSongMenu(
             label = DesktopStrings["sleep_timer", "Sleep timer"],
             value = sleepTimerLabel(sleepTimerMinutes, sleepAfterTrack),
         ) { pickingSleepTimer = true }
+        onLyricsOffset?.let { openOffset ->
+            DesktopMenuRow(
+                icon = Icons.Rounded.Tune,
+                label = DesktopStrings["lyrics_offset", "Lyrics sync offset"],
+                onClick = openOffset,
+            )
+        }
         if (!isOffline) {
             DesktopMenuRow(Icons.Rounded.Share, DesktopStrings["share", "Share"], onClick = onShare)
         }

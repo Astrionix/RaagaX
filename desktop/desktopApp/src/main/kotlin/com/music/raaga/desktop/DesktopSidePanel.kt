@@ -425,11 +425,14 @@ internal fun NowPlayingSidePanel(
                                 modifier = Modifier.size(16.dp),
                             )
                         }
-                        Text(
-                            text = artistPage?.monthlyListenerCount ?: artistPage?.subscriberCountText ?: "6,429,580 monthly listeners",
-                            color = Color.White.copy(alpha = 0.65f),
-                            fontSize = 12.sp,
-                        )
+                        val stat = artistPage?.monthlyListenerCount ?: artistPage?.subscriberCountText
+                        if (!stat.isNullOrBlank()) {
+                            Text(
+                                text = stat,
+                                color = Color.White.copy(alpha = 0.65f),
+                                fontSize = 12.sp,
+                            )
+                        }
                     }
 
                     // Follow pill button
@@ -450,16 +453,16 @@ internal fun NowPlayingSidePanel(
                     }
                 }
 
-                val bio = artistPage?.description
-                    ?: "${song.artist} is an acclaimed artist and composer delivering world-class music."
-                Text(
-                    text = bio,
-                    color = Color.White.copy(alpha = 0.70f),
-                    fontSize = 12.5.sp,
-                    lineHeight = 18.sp,
-                    maxLines = 4,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                artistPage?.description?.takeIf { it.isNotBlank() }?.let { bio ->
+                    Text(
+                        text = bio,
+                        color = Color.White.copy(alpha = 0.70f),
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.sp,
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
 

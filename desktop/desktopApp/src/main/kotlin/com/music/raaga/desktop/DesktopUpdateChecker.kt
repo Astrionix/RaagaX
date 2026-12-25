@@ -105,29 +105,39 @@ internal object DesktopUpdateChecker {
         val os = System.getProperty("os.name").lowercase()
         val assets = release["assets"]?.jsonArray?.mapNotNull { it as? JsonObject } ?: return null
 
-        val matchPredicate: (String) -> Boolean = when {
-            os.contains("windows") || os.contains("win") -> { name ->
+        fun score(name: String): Int = when {
+            os.contains("windows") || os.contains("win") -> when {
+                name.endsWith("-windows-setup.exe", ignoreCase = true) ||
+                    (name.startsWith("Raaga-Setup-", ignoreCase = true) && name.endsWith(".exe", ignoreCase = true)) -> 120
                 name.endsWith("-windows-setup.msi", ignoreCase = true) ||
-                    name.endsWith(".msi", ignoreCase = true) ||
-                    name.endsWith("-windows-setup.exe", ignoreCase = true) ||
-                    name.endsWith(".exe", ignoreCase = true)
+                    name.endsWith(".msi", ignoreCase = true) -> 100
+                name.endsWith(".exe", ignoreCase = true) -> 80
+                else -> -1
             }
-            os.contains("mac") -> { name ->
-                name.endsWith(".dmg", ignoreCase = true) || name.endsWith(".pkg", ignoreCase = true)
+            os.contains("mac") -> when {
+                name.endsWith(".dmg", ignoreCase = true) -> 100
+                name.endsWith(".pkg", ignoreCase = true) -> 80
+                else -> -1
             }
-            else -> { name ->
-                name.endsWith(".AppImage", ignoreCase = true) || name.endsWith(".deb", ignoreCase = true)
+            else -> when {
+                name.endsWith(".AppImage", ignoreCase = true) -> 100
+                name.endsWith(".deb", ignoreCase = true) -> 60
+                name.endsWith(".rpm", ignoreCase = true) -> 50
+                else -> -1
             }
         }
 
-        val found = assets.firstOrNull { asset ->
-            val name = asset["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
-            val state = asset["state"]?.jsonPrimitive?.contentOrNull
-            (state == null || state == "uploaded") && matchPredicate(name)
-        } ?: return null
+        val found = assets
+            .filter { asset ->
+                val state = asset["state"]?.jsonPrimitive?.contentOrNull
+                (state == null || state == "uploaded") &&
+                    score(asset["name"]?.jsonPrimitive?.contentOrNull.orEmpty()) >= 0
+            }
+            .maxByOrNull { asset -> score(asset["name"]?.jsonPrimitive?.contentOrNull.orEmpty()) }
+            ?: return null
 
         val url = found["browser_download_url"]?.jsonPrimitive?.contentOrNull ?: return null
-        val name = found["name"]?.jsonPrimitive?.contentOrNull ?: "update-installer.exe"
+        val name = found["name"]?.jsonPrimitive?.contentOrNull ?: "update-installer"
         return url to name
     }
 
@@ -211,10 +221,13 @@ internal object DesktopUpdateChecker {
                     val localAppData = System.getenv("LOCALAPPDATA").orEmpty()
                     val canonicalExe = File(localAppData, "Raaga\\Raaga.exe").absolutePath
                     val fallbackExe = ProcessHandle.current().info().command().orElse(canonicalExe)
-                    val installCmd = if (file.name.endsWith(".msi", ignoreCase = true)) {
-                        "start /wait \"\" msiexec /i \"$filePath\" MSIRESTARTMANAGERCONTROL=Disable"
-                    } else {
-                        "start /wait \"\" \"$filePath\""
+                    val installCmd = when {
+                        file.name.endsWith(".msi", ignoreCase = true) ->
+                            "start /wait \"\" msiexec /i \"$filePath\" MSIRESTARTMANAGERCONTROL=Disable"
+                        file.name.startsWith("Raaga-Setup-", ignoreCase = true) ->
+                            "start /wait \"\" \"$filePath\" --no-launch"
+                        else ->
+                            "start /wait \"\" \"$filePath\""
                     }
                     // Write a tiny batch runner instead of nesting quotes inside `cmd.exe /c`
                     // (which mangles multiple quoted paths and triggers `timeout` stdin errors).
@@ -244,8 +257,12 @@ internal object DesktopUpdateChecker {
                     ProcessBuilder("open", file.absolutePath).start()
                 }
                 else -> {
-                    file.setExecutable(true)
-                    ProcessBuilder(file.absolutePath).start()
+                    if (file.name.endsWith(".AppImage", ignoreCase = true)) {
+                        file.setExecutable(true)
+                        ProcessBuilder(file.absolutePath).start()
+                    } else {
+                        ProcessBuilder("xdg-open", file.absolutePath).start()
+                    }
                 }
             }
             kotlin.system.exitProcess(0)

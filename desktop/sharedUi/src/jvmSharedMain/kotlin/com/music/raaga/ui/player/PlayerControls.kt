@@ -573,79 +573,96 @@ internal fun PlayerActionRow(
     onOpenListenTogetherMembers: () -> Unit,
 ) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        // Sized for the wider of the two capsules — the three-up one — in both
-        // states. Computed for whichever was on screen it would change as they
-        // swap, and the lyrics and queue glyphs would slide with it.
         val widestRow = BOTTOM_ACTION_SIZE * 2 + pillWidth(3)
         val edgeInset = ((maxWidth - widestRow) / 4).coerceAtLeast(0.dp)
-        Row(
+        Box(
             modifier = Modifier.fillMaxWidth().padding(horizontal = edgeInset),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+            contentAlignment = Alignment.Center,
         ) {
-            BottomGlyph(
-                icon = RaagaIcons.LyricsQuote,
-                contentDescription = stringResource(if (lyricsOpen) Res.string.close_lyrics else Res.string.open_lyrics),
-                // Lyrics and the queue are two things to show in one place, so
-                // opening either closes the other; lit to say which is up.
-                onClick = onToggleLyrics,
-                highlighted = lyricsOpen,
-                vibrant = true,
-            )
-            Pill {
-                PillSegment(
-                    icon = RaagaIcons.Shuffle,
-                    contentDescription = stringResource(
-                        if (shuffleEnabled) Res.string.shuffle_on else Res.string.shuffle_off,
-                    ),
-                    onClick = onToggleShuffle,
-                    highlighted = shuffleEnabled,
-                    haptic = if (shuffleEnabled) Haptic.ToggleOff else Haptic.ToggleOn,
-                    tapWindowMs = SHUFFLE_TAP_WINDOW_MS,
-                    width = PILL_SEGMENT_WIDTH_TRIPLE,
-                vibrant = true,
-                )
-                PillDivider()
-                PillSegment(
-                    icon = if (repeatMode == RepeatModes.ONE) null else RaagaIcons.Repeat,
-                    label = if (repeatMode == RepeatModes.ONE) "1" else null,
-                    contentDescription = when (repeatMode) {
-                        RepeatModes.ONE -> stringResource(Res.string.repeat_one)
-                        RepeatModes.ALL -> stringResource(Res.string.repeat_all)
-                        else -> stringResource(Res.string.repeat_off)
-                    },
-                    onClick = onCycleRepeat,
-                    highlighted = repeatMode != RepeatModes.OFF,
-                    haptic = when (repeatMode) {
-                        RepeatModes.OFF -> Haptic.ToggleOn
-                        RepeatModes.ONE -> Haptic.ToggleOff
-                        else -> Haptic.Select
-                    },
-                    width = PILL_SEGMENT_WIDTH_TRIPLE,
-                vibrant = true,
-                )
-                PillDivider()
-                PillSegment(
-                    icon = RaagaIcons.Infinity,
-                    contentDescription = stringResource(
-                        if (autoplayEnabled) Res.string.autoplay_on else Res.string.autoplay_off,
-                    ),
-                    onClick = onToggleAutoplay,
-                    highlighted = autoplayEnabled,
-                    haptic = if (autoplayEnabled) Haptic.ToggleOff else Haptic.ToggleOn,
-                    tapWindowMs = AUTOPLAY_TAP_WINDOW_MS,
-                    width = PILL_SEGMENT_WIDTH_TRIPLE,
-                vibrant = true,
+            Box(Modifier.align(Alignment.CenterStart)) {
+                BottomGlyph(
+                    icon = RaagaIcons.LyricsQuote,
+                    contentDescription = stringResource(if (lyricsOpen) Res.string.close_lyrics else Res.string.open_lyrics),
+                    // Lyrics and the queue are two things to show in one place, so
+                    // opening either closes the other; lit to say which is up.
+                    onClick = onToggleLyrics,
+                    highlighted = lyricsOpen,
+                    vibrant = true,
                 )
             }
-            BottomGlyph(
-                icon = RaagaIcons.Queue,
-                contentDescription = stringResource(Res.string.up_next),
-                onClick = onToggleQueue,
-                highlighted = queueOpen,
-                vibrant = true,
-                haptic = if (queueOpen) Haptic.Tap else Haptic.Expand,
-            )
+            AnimatedContent(
+                targetState = queueOpen,
+                transitionSpec = {
+                    (fadeIn(tween(180, delayMillis = 140)) togetherWith fadeOut(tween(140)))
+                        .using(SizeTransform(clip = false) { _, _ -> tween(220) })
+                },
+                label = "playerBottomPill",
+            ) { showQueueModes ->
+                if (showQueueModes) {
+                    Pill {
+                        PillSegment(
+                            icon = RaagaIcons.Shuffle,
+                            contentDescription = stringResource(
+                                if (shuffleEnabled) Res.string.shuffle_on else Res.string.shuffle_off,
+                            ),
+                            onClick = onToggleShuffle,
+                            highlighted = shuffleEnabled,
+                            haptic = if (shuffleEnabled) Haptic.ToggleOff else Haptic.ToggleOn,
+                            tapWindowMs = SHUFFLE_TAP_WINDOW_MS,
+                            width = PILL_SEGMENT_WIDTH_TRIPLE,
+                            vibrant = true,
+                        )
+                        PillDivider()
+                        PillSegment(
+                            icon = if (repeatMode == RepeatModes.ONE) null else RaagaIcons.Repeat,
+                            label = if (repeatMode == RepeatModes.ONE) "1" else null,
+                            contentDescription = when (repeatMode) {
+                                RepeatModes.ONE -> stringResource(Res.string.repeat_one)
+                                RepeatModes.ALL -> stringResource(Res.string.repeat_all)
+                                else -> stringResource(Res.string.repeat_off)
+                            },
+                            onClick = onCycleRepeat,
+                            highlighted = repeatMode != RepeatModes.OFF,
+                            haptic = when (repeatMode) {
+                                RepeatModes.OFF -> Haptic.ToggleOn
+                                RepeatModes.ONE -> Haptic.ToggleOff
+                                else -> Haptic.Select
+                            },
+                            width = PILL_SEGMENT_WIDTH_TRIPLE,
+                            vibrant = true,
+                        )
+                        PillDivider()
+                        PillSegment(
+                            icon = RaagaIcons.Infinity,
+                            contentDescription = stringResource(
+                                if (autoplayEnabled) Res.string.autoplay_on else Res.string.autoplay_off,
+                            ),
+                            onClick = onToggleAutoplay,
+                            highlighted = autoplayEnabled,
+                            haptic = if (autoplayEnabled) Haptic.ToggleOff else Haptic.ToggleOn,
+                            tapWindowMs = AUTOPLAY_TAP_WINDOW_MS,
+                            width = PILL_SEGMENT_WIDTH_TRIPLE,
+                            vibrant = true,
+                        )
+                    }
+                } else {
+                    OutputPartyPill(
+                        onOutput = onOpenOutput,
+                        onParty = onListenTogether,
+                        onOpenMembers = onOpenListenTogetherMembers,
+                    )
+                }
+            }
+            Box(Modifier.align(Alignment.CenterEnd)) {
+                BottomGlyph(
+                    icon = RaagaIcons.Queue,
+                    contentDescription = stringResource(Res.string.up_next),
+                    onClick = onToggleQueue,
+                    highlighted = queueOpen,
+                    vibrant = true,
+                    haptic = if (queueOpen) Haptic.Tap else Haptic.Expand,
+                )
+            }
         }
     }
 }
