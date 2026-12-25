@@ -64,7 +64,7 @@ export function detectDesktopOs(): DetectedDesktop {
       os: 'mac',
       name: 'macOS',
       url: config.desktopDownloads.macArm64,
-      fileName: `Raaga-${ver}-macos-x64.dmg`,
+      fileName: `Raaga-${ver}-macos-arm64.dmg`,
     };
   }
 

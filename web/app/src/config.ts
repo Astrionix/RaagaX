@@ -19,12 +19,12 @@ export const config = {
     .filter(Boolean),
   /** Desktop Compose Multiplatform release downloads (Windows, macOS, Linux). */
   desktopDownloads: {
-    version: 'v2.1.6',
-    windowsSetup: 'https://github.com/Astrionix/RaagaX/releases/download/v2.1.6/Raaga-2.1.6-windows-setup.exe',
-    macArm64: 'https://github.com/Astrionix/RaagaX/releases/download/v2.1.6/Raaga-2.1.6-macos-x64.dmg',
-    macX64: 'https://github.com/Astrionix/RaagaX/releases/download/v2.1.6/Raaga-2.1.6-macos-x64.dmg',
-    linuxAppImage: 'https://github.com/Astrionix/RaagaX/releases/download/v2.1.6/Raaga-2.1.6-linux-x86_64.AppImage',
-    linuxDeb: 'https://github.com/Astrionix/RaagaX/releases/download/v2.1.6/Raaga-2.1.6-linux-amd64.deb',
-    releasePage: 'https://github.com/Astrionix/RaagaX/releases/tag/v2.1.6',
+    version: 'v2.1.7',
+    windowsSetup: 'https://github.com/Astrionix/RaagaX/releases/download/v2.1.7/Raaga-2.1.7-windows-setup.exe',
+    macArm64: 'https://github.com/Astrionix/RaagaX/releases/download/v2.1.7/Raaga-2.1.7-macos-arm64.dmg',
+    macX64: 'https://github.com/Astrionix/RaagaX/releases/download/v2.1.7/Raaga-2.1.7-macos-x64.dmg',
+    linuxAppImage: 'https://github.com/Astrionix/RaagaX/releases/download/v2.1.7/Raaga-2.1.7-linux-x86_64.AppImage',
+    linuxDeb: 'https://github.com/Astrionix/RaagaX/releases/download/v2.1.7/Raaga-2.1.7-linux-amd64.deb',
+    releasePage: 'https://github.com/Astrionix/RaagaX/releases/tag/v2.1.7',
   },
 } as const;
