@@ -36,6 +36,7 @@ class DesktopConnectManager(
     private val onReleaseReceived: () -> Unit = {},
     private val onLocalPauseRequested: () -> Unit = {},
     private val onResumeLocalRequested: (track: ConnectTrack?, positionMs: Long, playing: Boolean) -> Unit = { _, _, _ -> },
+    private val onResumeLocalQueue: ((tracks: List<ConnectTrack>, index: Int, positionMs: Long, playing: Boolean) -> Unit)? = null,
     private val onFavoriteReceived: (id: String, liked: Boolean) -> Unit = { _, _ -> },
     private val onQueueFromPeer: (fromId: String, queue: Queue) -> Unit = { _, _ -> },
     private val onToast: (String) -> Unit = {},
@@ -356,11 +357,17 @@ class DesktopConnectManager(
         val remote = _activeRemoteDevice.value ?: return
         val entry = live[remote.id]
         val status = entry?.state ?: _remoteStatus.value
+        val queue = entry?.queue ?: remote.queue
         val pos = remote.positionNow(System.currentTimeMillis())
         entry?.link?.send(Release(stop = true))
         _activeRemoteDevice.value = null
         _remoteStatus.value = null
-        onResumeLocalRequested(status?.track, pos, status?.playing == true)
+        val queueCb = onResumeLocalQueue
+        if (queue != null && queue.tracks.isNotEmpty() && queueCb != null) {
+            queueCb(queue.tracks, queue.index.coerceIn(queue.tracks.indices), pos, status?.playing == true)
+        } else {
+            onResumeLocalRequested(status?.track, pos, status?.playing == true)
+        }
     }
 
     fun sendPlay() = sendControl(Control("play")) { it.copy(playing = true) }

@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.os.SystemClock
 import com.music.raaga.data.connect.AndroidConnect
-import com.music.raaga.data.discord.DiscordRPC
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -100,17 +99,9 @@ object ProfilePinSecurity {
     fun teardownExternalSessions(context: Context) {
         CoroutineScope(Dispatchers.IO).launch {
             runCatching {
-                // 1. Disconnect Raaga Connect / Party mesh session
+                // Disconnect Raaga Connect / Party mesh session; Discord presence is cleared
+                // automatically when PlaybackService observes playback/account state changes.
                 AndroidConnect.manager.leavePeer(resumeHere = false)
-            }
-            runCatching {
-                // 2. Clear Discord RPC presence
-                val token = AuthStore(context).discordToken
-                if (!token.isNullOrBlank()) {
-                    val rpc = DiscordRPC(context, token)
-                    rpc.close()
-                    rpc.closeRPC()
-                }
             }
         }
     }

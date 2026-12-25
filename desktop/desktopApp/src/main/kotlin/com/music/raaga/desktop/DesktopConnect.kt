@@ -162,14 +162,52 @@ object DesktopConnect {
                 }
             }
         },
+        onResumeLocalQueue = { tracks, index, positionMs, playing ->
+            if (tracks.isNotEmpty()) {
+                scope.launch {
+                    val songs = tracks.map { it.toSong() }
+                    val safeIdx = index.coerceIn(songs.indices)
+                    val queueCb = onPlaySongsWithQueue
+                    if (queueCb != null) {
+                        queueCb(songs, safeIdx, positionMs, playing)
+                    } else {
+                        onPlaySong?.invoke(songs[safeIdx], positionMs, playing)
+                    }
+                }
+            }
+        },
         onFavoriteReceived = { id, liked ->
             scope.launch { onFavorite?.invoke(id, liked) }
         },
         onToast = { msg -> DesktopPlayerHost.showMessage(msg) },
         onInstallAddon = { addon: ConnectAddon ->
-            DesktopPlayerHost.showMessage(
-                if (addon.kind == "module") "${addon.name} only runs on Android" else "Addon URL received: ${addon.name}",
-            )
+            when {
+                addon.kind == "module" ->
+                    DesktopPlayerHost.showMessage("${addon.name} only runs on Android")
+                addon.url.isNotBlank() -> {
+                    val normalized = DesktopAddonClient.normalizeBase(addon.url)
+                    val persistence = DesktopPersistence()
+                    val existing = persistence.sourceConfigs()
+                    val duplicate = existing.any {
+                        it.kind == DesktopSourceKind.ADDON &&
+                            DesktopAddonClient.normalizeBase(it.baseUrl) == normalized
+                    }
+                    if (duplicate) {
+                        DesktopPlayerHost.showMessage("${addon.name} is already added")
+                    } else {
+                        val added = DesktopSourceConfig(
+                            id = "addon_${java.util.UUID.randomUUID()}",
+                            kind = DesktopSourceKind.ADDON,
+                            label = addon.name,
+                            baseUrl = normalized,
+                            enabled = true,
+                        )
+                        persistence.saveSourceConfigs((existing + added).inSourceOrder())
+                        DesktopPlayerHost.showMessage("Added ${addon.name} — restart Settings or play a track to use it")
+                    }
+                }
+                else -> DesktopPlayerHost.showMessage("Addon URL missing: ${addon.name}")
+            }
         },
     )
 

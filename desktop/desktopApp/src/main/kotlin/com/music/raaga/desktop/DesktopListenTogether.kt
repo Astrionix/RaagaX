@@ -125,14 +125,14 @@ internal object DesktopListenTogether {
         val configured = normalizeServerUrl(System.getProperty("raaga.listentogether.server").orEmpty())
             .getOrNull()
             .orEmpty()
-        configured.ifBlank { "https://raagax.onrender.com" }
+        configured.ifBlank { "https://raagax-qdfh.onrender.com" }
     }
 
     private val http = HttpClient(CIO) {
         install(ContentNegotiation) { json(json) }
         install(WebSockets)
         install(HttpTimeout) {
-            requestTimeoutMillis = 20_000
+            requestTimeoutMillis = 32_000
             connectTimeoutMillis = 15_000
         }
     }
@@ -984,7 +984,7 @@ internal object DesktopListenTogether {
     private const val PING_INTERVAL_MS = 15_000L
     private const val REPORT_INTERVAL_MS = 10_000L
     private const val CUSTOM_SERVER_TIMEOUT_MS = 6_000L
-    private const val DEFAULT_SERVER_TIMEOUT_MS = 15_000L
+    private const val DEFAULT_SERVER_TIMEOUT_MS = 30_000L
     private const val KICK_BLOCK_MS = 24L * 60 * 60 * 1000
     private const val HEALTH_OK = "\"ok\":true"
     const val CODE_LENGTH = 6

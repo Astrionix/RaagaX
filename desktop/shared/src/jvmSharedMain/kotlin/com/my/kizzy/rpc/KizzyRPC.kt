@@ -172,31 +172,34 @@ open class KizzyRPC(
             superPropertiesBase64: String? = null,
         ): Result<UserInfo> = runCatching {
             val client = HttpClient()
-            val response = client.get("https://discord.com/api/v9/users/@me") {
-                header("Authorization", token)
-                header("User-Agent", userAgent)
-                if (superPropertiesBase64 != null) {
-                    header("X-Super-Properties", superPropertiesBase64)
+            try {
+                val response = client.get("https://discord.com/api/v9/users/@me") {
+                    header("Authorization", token)
+                    header("User-Agent", userAgent)
+                    if (superPropertiesBase64 != null) {
+                        header("X-Super-Properties", superPropertiesBase64)
+                    }
+                }.bodyAsText()
+                // kotlinx rather than org.json: this module is shared with the
+                // desktop, which has no Android JSON on its classpath.
+                val json = Json { ignoreUnknownKeys = true }
+                    .parseToJsonElement(response).jsonObject
+                fun field(name: String): String? =
+                    json[name]?.jsonPrimitive?.contentOrNull?.takeIf { it != "null" }
+                val id = field("id") ?: error("Discord returned no user id")
+                val username = field("username") ?: error("Discord returned no username")
+                val name = field("global_name") ?: username
+                val avatarHash = field("avatar").orEmpty()
+                val avatar = if (avatarHash.isNotEmpty()) {
+                    "https://cdn.discordapp.com/avatars/$id/$avatarHash.png"
+                } else {
+                    null
                 }
-            }.bodyAsText()
-            // kotlinx rather than org.json: this module is shared with the
-            // desktop, which has no Android JSON on its classpath.
-            val json = Json { ignoreUnknownKeys = true }
-                .parseToJsonElement(response).jsonObject
-            fun field(name: String): String? =
-                json[name]?.jsonPrimitive?.contentOrNull?.takeIf { it != "null" }
-            val id = field("id") ?: error("Discord returned no user id")
-            val username = field("username") ?: error("Discord returned no username")
-            val name = field("global_name") ?: username
-            val avatarHash = field("avatar").orEmpty()
-            val avatar = if (avatarHash.isNotEmpty()) {
-                "https://cdn.discordapp.com/avatars/$id/$avatarHash.png"
-            } else {
-                null
-            }
-            client.close()
 
-            UserInfo(id, username, name, avatar)
+                UserInfo(id, username, name, avatar)
+            } finally {
+                client.close()
+            }
         }
     }
 }

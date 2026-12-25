@@ -88,7 +88,7 @@ internal object DesktopDiscordRpc {
 
     /** Checks a token by asking Discord who it belongs to, then keeps it. */
     suspend fun signIn(candidate: String): Result<UserInfo> =
-        KizzyRPC.getUserInfo(candidate, USER_AGENT, superProperties())
+        KizzyRPC.getUserInfo(candidate, userAgent(), superProperties())
             .onSuccess { user ->
                 DesktopPersistence().saveString(KEY_TOKEN, candidate)
                 DesktopPersistence().saveString(KEY_USERNAME, user.name)
@@ -105,7 +105,7 @@ internal object DesktopDiscordRpc {
         DesktopPersistence().saveString(KEY_USERNAME, "")
         _token.value = ""
         _username.value = ""
-        clear()
+        disconnect()
     }
 
     fun setEnabled(value: Boolean) {
@@ -115,7 +115,7 @@ internal object DesktopDiscordRpc {
         if (value) {
             refreshLocalClient()
         } else {
-            clear()
+            disconnect()
         }
     }
 
@@ -156,10 +156,10 @@ internal object DesktopDiscordRpc {
                 runCatching {
                     val client = rpc ?: KizzyRPC(
                         token = _token.value,
-                        os = if (DesktopPlatform.isWindows) "Windows" else "Linux",
+                        os = discordOs(),
                         browser = "Discord Client",
                         device = "desktop",
-                        userAgent = USER_AGENT,
+                        userAgent = userAgent(),
                         superPropertiesBase64 = superProperties(),
                     ).also { rpc = it }
 
@@ -222,10 +222,23 @@ internal object DesktopDiscordRpc {
         lastKey = null
         val local = ipc
         val gateway = rpc
+        if (local != null || gateway != null) {
+            scope.launch {
+                runCatching { local?.setActivity(null) }
+                runCatching { gateway?.close() }
+            }
+        }
+    }
+
+    fun disconnect() {
+        lastKey = null
+        val local = ipc
+        val gateway = rpc
         rpc = null
         if (local != null || gateway != null) {
             scope.launch {
                 runCatching { local?.setActivity(null) }
+                runCatching { gateway?.close() }
                 runCatching { gateway?.closeRPC() }
             }
         }
@@ -289,7 +302,7 @@ internal object DesktopDiscordRpc {
      */
     private val superProperties: String by lazy {
         val fields = mapOf(
-            "os" to if (DesktopPlatform.isWindows) "Windows" else "Linux",
+            "os" to discordOs(),
             "browser" to "Discord Client",
             "device" to "",
             "system_locale" to Locale.getDefault().toString(),
@@ -310,6 +323,21 @@ internal object DesktopDiscordRpc {
 
     private fun superProperties(): String = superProperties
 
+    private fun discordOs(): String = when {
+        DesktopPlatform.isWindows -> "Windows"
+        DesktopPlatform.isMac -> "Mac OS X"
+        else -> "Linux"
+    }
+
+    private fun userAgent(): String = when {
+        DesktopPlatform.isWindows ->
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) discord/$CLIENT_VERSION Chrome/120.0.0.0 Electron/28.2.10 Safari/537.36"
+        DesktopPlatform.isMac ->
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) discord/$CLIENT_VERSION Chrome/120.0.0.0 Electron/28.2.10 Safari/537.36"
+        else ->
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) discord/$CLIENT_VERSION Chrome/120.0.0.0 Electron/28.2.10 Safari/537.36"
+    }
+
     private fun watchUrl(song: Song) = "https://music.youtube.com/watch?v=${song.videoId}"
 
     private const val KEY_TOKEN = "discord_token"
@@ -323,6 +351,4 @@ internal object DesktopDiscordRpc {
         "https://raaga.app/icon.png"
     private const val CLIENT_VERSION = "0.0.83"
     private const val CLIENT_BUILD = "352675"
-    private const val USER_AGENT =
-        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) discord/0.0.83 Chrome/120.0.0.0 Electron/28.2.10 Safari/537.36"
 }

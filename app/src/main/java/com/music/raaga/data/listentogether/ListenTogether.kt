@@ -608,7 +608,7 @@ object ListenTogether {
 
         if (custom.isBlank() && state is ServerConnectionState.Offline && defaultServers.size > 1) {
             for (backup in defaultServers.drop(1)) {
-                val probe = probeHealthWithLatency(backup, CUSTOM_SERVER_TIMEOUT_MS)
+                val probe = probeHealthWithLatency(backup, DEFAULT_SERVER_TIMEOUT_MS)
                 if (probe.isOnline) {
                     effectiveServer = backup
                     state = ServerConnectionState.DefaultOnline(probe.latencyMs)
@@ -2047,10 +2047,11 @@ object ListenTogether {
     }
 
     private suspend fun post(url: String, body: JoinRequest): PartyMembership {
+        val isDefaultPool = defaultServers.any { url.startsWith(it, ignoreCase = true) }
         val response = http.post(url) {
             timeout {
-                connectTimeoutMillis = 6000L
-                requestTimeoutMillis = 8000L
+                connectTimeoutMillis = 10_000L
+                requestTimeoutMillis = if (isDefaultPool) DEFAULT_SERVER_TIMEOUT_MS else 10_000L
             }
             contentType(ContentType.Application.Json)
             setBody(body)
