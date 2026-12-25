@@ -249,6 +249,9 @@ class MediaWidgetDashboard : AppWidgetProvider() {
             views.setTextViewTextSize(R.id.widget_title, TypedValue.COMPLEX_UNIT_SP, metrics.titleSp)
             views.setTextViewTextSize(R.id.widget_artist, TypedValue.COMPLEX_UNIT_SP, metrics.artistSp)
             views.setViewPadding(R.id.widget_toggle, playPadPx, playPadPx, playPadPx, playPadPx)
+            val coverSizePx = (metrics.coverDp * density).roundToInt().coerceAtLeast(1)
+            views.setInt(R.id.widget_dash_cover, "setMaxWidth", coverSizePx)
+            views.setInt(R.id.widget_dash_cover, "setMaxHeight", coverSizePx)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 views.setViewLayoutWidth(R.id.widget_dash_cover, metrics.coverDp, TypedValue.COMPLEX_UNIT_DIP)
                 views.setViewLayoutHeight(R.id.widget_dash_cover, metrics.coverDp, TypedValue.COMPLEX_UNIT_DIP)
@@ -264,6 +267,14 @@ class MediaWidgetDashboard : AppWidgetProvider() {
                 views.setViewLayoutMargin(R.id.widget_shortcut_row, RemoteViews.MARGIN_TOP, metrics.rowGapDp, TypedValue.COMPLEX_UNIT_DIP)
                 views.setViewLayoutWidth(R.id.widget_dash_logo, metrics.logoDp, TypedValue.COMPLEX_UNIT_DIP)
                 views.setViewLayoutHeight(R.id.widget_dash_logo, metrics.logoDp, TypedValue.COMPLEX_UNIT_DIP)
+            } else {
+                val topRowGapPx = (metrics.controlsMarginTopDp * density).roundToInt().coerceAtLeast(0)
+                val rowGapPx = (metrics.rowGapDp * density).roundToInt().coerceAtLeast(0)
+                val logoSizePx = (metrics.logoDp * density).roundToInt().coerceAtLeast(1)
+                views.setViewPadding(R.id.widget_controls_row, 0, topRowGapPx, 0, 0)
+                views.setViewPadding(R.id.widget_shortcut_row, 0, rowGapPx, 0, 0)
+                views.setInt(R.id.widget_dash_logo, "setMaxWidth", logoSizePx)
+                views.setInt(R.id.widget_dash_logo, "setMaxHeight", logoSizePx)
             }
 
             surface?.let { views.setImageViewBitmap(R.id.widget_dash_bg, it.bitmap) }

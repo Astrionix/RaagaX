@@ -99,10 +99,10 @@ jobs:
           chmod +x gradlew
           chmod +x desktopApp/packaging/appimage.sh || true
 
-      - name: Build deb and distributable
+      - name: Run unit tests, deb and distributable
         run: |
-          ./gradlew :desktopApp:packageDeb :desktopApp:createDistributable \
-            -Praaga.version=${{ steps.version.outputs.value }} -x test
+          ./gradlew :shared:jvmTest :desktopApp:test :desktopApp:packageDeb :desktopApp:createDistributable \
+            -Praaga.version=${{ steps.version.outputs.value }}
 
       - name: Package AppImage
         run: |
@@ -163,11 +163,11 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x gradlew
 
-      - name: Build DMG
+      - name: Run unit tests and build DMG
         run: |
-          ./gradlew :desktopApp:packageDmg \
+          ./gradlew :shared:jvmTest :desktopApp:test :desktopApp:packageDmg \
             -Praaga.version=${{ steps.version.outputs.value }} \
-            -Praaga.arch=${{ matrix.arch }} -x test
+            -Praaga.arch=${{ matrix.arch }}
 
       - name: Collect macOS artifacts
         run: |
@@ -213,10 +213,10 @@ jobs:
           [ -n "$version" ] || version="${GITHUB_REF_NAME#v}"
           echo "value=$version" >> "$GITHUB_OUTPUT"
 
-      - name: Build Windows Installer
+      - name: Run unit tests and build Windows Installer
         shell: bash
         run: |
-          ./gradlew :desktopApp:packageExe -Praaga.version=${{ steps.version.outputs.value }} --stacktrace
+          ./gradlew :shared:jvmTest :desktopApp:test :desktopApp:packageExe -Praaga.version=${{ steps.version.outputs.value }} --stacktrace
 
       - name: Upload Windows Installer to Release
         env:

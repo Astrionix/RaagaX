@@ -5,6 +5,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Ignore
 import org.junit.Test
 
 class SpotifyPlaylistParserTest {
@@ -30,6 +31,7 @@ class SpotifyPlaylistParserTest {
         assertEquals("4LH4d3cOWNNXdJwFd4G1kv", parsedAlbum?.id)
     }
 
+    @Ignore("Requires live internet access to Spotify public playlists; run manually")
     @Test
     fun testFetchPlaylistWithOverFiftyTracks() = runBlocking {
         // "All Out 2000s" Spotify public playlist has 150 songs
@@ -42,6 +44,7 @@ class SpotifyPlaylistParserTest {
         assertTrue("Expected more than 50 tracks to be imported, found: ${info.tracks.size}", info.tracks.size >= 100)
     }
 
+    @Ignore("Requires live internet access to Spotify public playlists; run manually")
     @Test
     fun testFetchLargePlaylistOverTwoHundredTracks() = runBlocking {
         // "Jazz Classics" has ~245 songs

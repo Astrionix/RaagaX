@@ -1540,7 +1540,7 @@ A safety checkpoint of your current state will be automatically created before r
 
     <string name="shelf_sad">Sad</string>
 
-    <string name="shelf_100_on_repeat">100% on repeat</string>
+    <string name="shelf_100_on_repeat" formatted="false">100% on repeat</string>
 
     <string name="shelf_new_albums_singles">New albums &amp; singles</string>
 

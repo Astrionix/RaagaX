@@ -68,6 +68,12 @@ jobs:
         keyAlias=${{ secrets.KEY_ALIAS }}
         keyPassword=${{ secrets.KEY_PASSWORD }}
         KEOF
+        elif [ "${{ github.ref_type }}" = "tag" ]; then
+          echo "::error::KEYSTORE_BASE64 secret is missing; refusing to publish debug-signed release APKs."
+          exit 1
+        fi
+        if [ "${{ github.ref_type }}" = "tag" ]; then
+          : # Verified above
         fi
 
     - name: Accept Android SDK licenses
@@ -79,6 +85,10 @@ jobs:
 
     - name: Grant execute permission for gradlew
       run: chmod +x gradlew
+
+    - name: Run Android Unit Tests
+      run: |
+        ./gradlew :app:testProdDebugUnitTest --max-workers=2 --no-daemon
 
     - name: Build Android Release APK
       env:
@@ -123,6 +133,8 @@ jobs:
         fi
         echo "skip_release=false" >> "$GITHUB_OUTPUT"
         ASSETS="app/build/outputs/apk/prod/release/*arm64-v8a*.apk
+        app/build/outputs/apk/prod/release/*armeabi-v7a*.apk
+        app/build/outputs/apk/prod/release/*x86_64*.apk
         app/build/outputs/apk/prod/release/*universal*.apk
         app/build/outputs/apk/dev/debug/*arm64-v8a*.apk
         app/build/outputs/apk/dev/debug/*universal*.apk"
@@ -145,17 +157,5 @@ jobs:
       with:
         files: ${{ steps.release_assets.outputs.files }}
         name: "Raaga ${{ github.ref_name }}"
-        body: |
-          ### Raaga ${{ github.ref_name }} — Raaga Connect LAN, Spotify Matching & Playback Hardening
-
-          #### What's New & Improved:
-          - **Raaga Connect LAN Rewrite**: Direct mDNS/hotspot encrypted P-256 ECDH device pairing and playback control on port `47232`, manual IP connection, serialized encrypted frames, and two-way queue/transport sync across Android, Web, and Desktop.
-          - **Spotify Playlist Matching & Playback**: Duration-free track matching (`SpotifyImporter` & `SpotifyLoginScreen`), album disambiguation, regional language hints, cached match lookups, and unplayable track re-resolution.
-          - **Lossless Sources, Lyrics & Library Polish**: Tidal/Qobuz verification & stream probing improvements, syllable/enhanced lyrics refinements, downloaded song deduplication, and network/proxy hardening.
-
-          ---
-
-          🌐 **Download & More Platforms:** [raaga.me](https://raaga.me)
-          💬 **Community & Support:** [Discord](https://discord.gg/yGV2HqhSk)
         make_latest: "true"
-        generate_release_notes: false
+        generate_release_notes: true

@@ -3752,10 +3752,16 @@ private fun RaagaApp(
                     !(libraryShowAll != null && detail == null) &&
                     !showAccountScrobbling && !showSources && !showListenTogether &&
                     !showEqualizer && !showSettings
-                val chromePageColor = if (isDetailVisible) {
-                    detailPalette.background
-                } else {
-                    MaterialTheme.colorScheme.background
+                val isSoftwareUpdateVisible = showSettings &&
+                    activeSettingsCategory == SettingsCategory.SOFTWARE_UPDATE &&
+                    !showAccountScrobbling && !showSources && !showListenTogether &&
+                    !showWearOs && !showDriveDevices && !showDriveBackup && !showEqualizer &&
+                    !showDiscord && !showHistory && !(libraryShowAll != null && detail == null) &&
+                    !showReplay && detail == null && selectedMoodGenre == null
+                val chromePageColor = when {
+                    isDetailVisible -> detailPalette.background
+                    isSoftwareUpdateVisible -> Color(0xFF040705)
+                    else -> MaterialTheme.colorScheme.background
                 }
                 // This is the bottom floor itself turned upside down, not a
                 // separately maintained approximation. Both edges therefore
@@ -3770,7 +3776,7 @@ private fun RaagaApp(
 
                 // With Liquid Glass enabled, every page uses separated floating
                 // controls and therefore has no full-width pane underneath.
-                if (!glassActive && !isReplayVisible && !isDetailVisible) {
+                if (!glassActive && !isReplayVisible && !isDetailVisible && !isSoftwareUpdateVisible) {
                     TopBarBlur(
                         hazeState = hazeState,
                         modifier = Modifier.align(Alignment.TopCenter),
@@ -3801,8 +3807,8 @@ private fun RaagaApp(
                             if (it.label == "Play") stringResource(R.string.listen_now) else it.label
                         }
                     },
-                    transparentBackdrop = glassActive || isReplayVisible || isDetailVisible,
-                    artworkPageChrome = isReplayVisible || isDetailVisible,
+                    transparentBackdrop = glassActive || isReplayVisible || isDetailVisible || isSoftwareUpdateVisible,
+                    artworkPageChrome = isReplayVisible || isDetailVisible || isSoftwareUpdateVisible,
                     backButtonHazeState = hazeState,
                     trailingTitle = if (detail != null && detailActiveShelf != null) detail.title else null,
                     // Search has no large in-list header to hand the title back to —

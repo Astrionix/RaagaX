@@ -197,6 +197,7 @@ fun FloatingBottomBar(
     var dragOffset by remember { mutableFloatStateOf(0f) }
     val haptics = rememberHaptics()
     val density = LocalDensity.current
+    val dirSign = if (androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl) -1f else 1f
     val currentSelectedIndex by rememberUpdatedState(selectedIndex)
 
     var rowSize by remember { mutableStateOf(IntSize.Zero) }
@@ -276,7 +277,7 @@ fun FloatingBottomBar(
                     .width(with(density) { tabWidthPx.toDp() })
                     .height(with(density) { rowSize.height.toDp() })
                     .graphicsLayer {
-                        translationX = animatedPillOffset
+                        translationX = animatedPillOffset * dirSign
                         // Around its own centre, so the indicator draws out
                         // both ways rather than growing a tail off one edge —
                         // a leading edge that ran ahead of the glyph it is
@@ -322,7 +323,7 @@ fun FloatingBottomBar(
                         onHorizontalDrag = { _, delta ->
                             val step = currentTabStepPx
                             if (step <= 0f) return@detectHorizontalDragGestures
-                            totalDrag += delta
+                            totalDrag += delta * dirSign
                             val absoluteIndexFloat = (dragStartIndex + totalDrag / step)
                                 .coerceIn(0f, currentLastIndex.toFloat())
                             dragOffset = absoluteIndexFloat * step - currentSelectedIndex * step

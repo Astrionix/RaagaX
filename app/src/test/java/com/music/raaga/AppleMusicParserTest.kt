@@ -5,6 +5,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Ignore
 import org.junit.Test
 
 class AppleMusicParserTest {
@@ -42,6 +43,7 @@ class AppleMusicParserTest {
         assertTrue(AppleMusicParser.looksLikeAppleMusicUrl("music.apple.com/in/album/something/12345"))
     }
 
+    @Ignore("Requires live internet access to Apple Music pages; run manually")
     @Test
     fun testFetchRealPlaylist() = runBlocking {
         val target = AppleMusicParser.ParsedTarget(
