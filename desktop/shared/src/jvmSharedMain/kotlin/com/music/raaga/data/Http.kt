@@ -178,6 +178,19 @@ object Http {
         .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
         .dns(YouTubeAddressFamily.dns)
         .addInterceptor(YouTubeAddressFamily.connectGuard)
+        .addInterceptor { chain ->
+            val req = chain.request()
+            if (req.header("User-Agent") == null) {
+                val ua = if (System.getProperty("os.name").orEmpty().startsWith("Windows", ignoreCase = true)) {
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:130.0) Gecko/20100101 Firefox/130.0"
+                } else {
+                    "Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0"
+                }
+                chain.proceed(req.newBuilder().header("User-Agent", ua).build())
+            } else {
+                chain.proceed(req)
+            }
+        }
         .apply { if (USAGE_LOGGING_ENABLED) addNetworkInterceptor(usageInterceptor) }
         .build()
 

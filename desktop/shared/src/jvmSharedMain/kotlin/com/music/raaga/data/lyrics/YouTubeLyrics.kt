@@ -25,8 +25,11 @@ object YouTubeMusicLyrics {
         val browseId = (endpoint["browseId"] as? JsonPrimitive)?.contentOrNull
             ?: return@withContext null
         val params = (endpoint["params"] as? JsonPrimitive)?.contentOrNull
+        // Only mobile clients receive timedLyricsModel; ask ANDROID_MUSIC first and fall back to web.
+        val mobile = runCatching { Innertube.browseMobile(browseId, params) }.getOrNull()
+        mobile?.let(::timedLyrics)?.let { return@withContext it }
+        mobile?.let(::plainLyrics)?.let { return@withContext it }
         val page = runCatching { Innertube.browse(browseId, params) }.getOrNull() ?: return@withContext null
-        timedLyrics(page)?.let { return@withContext it }
         plainLyrics(page)
     }
 }

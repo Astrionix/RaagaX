@@ -233,8 +233,13 @@ object InnerTubeXResolver {
         anonymousOnly: Boolean = false,
         client: String? = null,
     ): Extracted? {
-        innerTube.cookie = Innertube.cookie
-        innerTube.visitorData = Innertube.ensureVisitorData()
+        val usesAnonymousIdentity = anonymousOnly || client == VISIONOS_CLIENT || client == "VISIONOS"
+        innerTube.cookie = if (anonymousOnly) null else Innertube.cookie
+        innerTube.visitorData = if (usesAnonymousIdentity) {
+            Innertube.ensureAnonymousVisitorData()
+        } else {
+            Innertube.ensureVisitorData()
+        }
         innerTube.locale = YouTubeLocale(gl = "US", hl = Innertube.currentLanguage)
         // Premium's rung is ~256kbps; a ceiling under that couldn't keep it.
         val premiumOpus = premium && !requireM4a && maxKbps >= PREMIUM_OPUS_KBPS

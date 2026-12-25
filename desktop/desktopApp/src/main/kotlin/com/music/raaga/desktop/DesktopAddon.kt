@@ -26,7 +26,9 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import java.text.SimpleDateFormat
 import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
 
 // ── Protocol models ────────────────────────────────────────────────────── The addon protocol is
@@ -390,34 +392,79 @@ internal class DesktopAddonClient(rawBaseUrl: String) {
     /** One GET, with the addon's own back-pressure honoured. */
     private suspend fun body(url: String): String = withContext(Dispatchers.IO) {
         var attempt = 0
+        var redirects = 0
+        var currentUrl = url
         while (true) {
-            (quietUntilMs - System.currentTimeMillis()).takeIf { it > 0 }?.let { delay(it) }
+            while (true) {
+                val waitMs = quietUntilMs - System.currentTimeMillis()
+                if (waitMs <= 0) break
+                if (waitMs > MAX_CALL_WAIT_MS) throw DesktopAddonUnavailable("This addon is rate limiting Raaga")
+                delay(waitMs)
+            }
 
-            val response = http.get(url) {
+            val response = http.get(currentUrl) {
                 header("Accept", "application/json")
                 header("User-Agent", USER_AGENT)
             }
             val code = response.status.value
+            if (code in 300..399) {
+                val location = response.headers["Location"]
+                val target = location?.let { resolveAddonRedirect(currentUrl, it) }
+                    ?: throw DesktopAddonException("Addon redirect without a usable Location")
+                redirects++
+                if (redirects > MAX_REDIRECTS) throw DesktopAddonException("Addon redirected too many times")
+                currentUrl = target
+                continue
+            }
             val wait = when {
                 code in 200..299 -> return@withContext response.bodyAsText().takeIf { it.isNotBlank() }
                     ?: throw DesktopAddonException("Empty response")
                 code == 404 -> throw DesktopAddonNotFound()
                 code >= 500 -> throw DesktopAddonUnavailable("HTTP $code")
                 code != 429 -> throw DesktopAddonException("HTTP $code")
-                attempt >= MAX_RETRIES -> throw DesktopAddonUnavailable("This addon is rate limiting Raaga")
+                attempt >= MAX_RETRIES -> {
+                    val retryMs = retryAfterMs(response.headers["Retry-After"], attempt)
+                    val next = System.currentTimeMillis() + retryMs
+                    if (next > quietUntilMs) quietUntilMs = next
+                    throw DesktopAddonUnavailable("This addon is rate limiting Raaga")
+                }
                 else -> retryAfterMs(response.headers["Retry-After"], attempt)
             }
-            quietUntilMs = System.currentTimeMillis() + wait
+            val next = System.currentTimeMillis() + wait
+            if (next > quietUntilMs) quietUntilMs = next
             attempt++
         }
         @Suppress("UNREACHABLE_CODE")
         throw DesktopAddonException("unreachable")
     }
 
-    /** How long to wait after a 429, from the header when it sent one. */
+    /** Resolve relative or absolute redirect hops while restricting scheme to HTTP(S). */
+    private fun resolveAddonRedirect(currentUrl: String, location: String): String? = runCatching {
+        val resolved = java.net.URI(currentUrl).resolve(location.trim())
+        val scheme = resolved.scheme?.lowercase()
+        if ((scheme == "http" || scheme == "https") && !resolved.host.isNullOrBlank()) {
+            resolved.toASCIIString()
+        } else {
+            null
+        }
+    }.getOrNull()
+
+    /** How long to wait after a 429, supporting delta-seconds and HTTP-date headers. */
     private fun retryAfterMs(header: String?, attempt: Int): Long {
-        val stated = header?.trim()?.toDoubleOrNull()?.times(1000)?.toLong()
-        return (stated ?: (BACKOFF_BASE_MS shl attempt)).coerceIn(BACKOFF_BASE_MS, BACKOFF_CAP_MS)
+        val trimmed = header?.trim()
+        val delta = trimmed?.toDoubleOrNull()?.times(1000)?.toLong()
+        val httpDate = if (delta == null && !trimmed.isNullOrEmpty()) {
+            runCatching {
+                SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", Locale.US)
+                    .apply { timeZone = TimeZone.getTimeZone("GMT") }
+                    .parse(trimmed)?.time?.minus(System.currentTimeMillis())
+            }.getOrNull()
+        } else {
+            null
+        }
+        val stated = delta ?: httpDate
+        if (stated != null && stated >= 0) return stated.coerceAtMost(BACKOFF_CAP_MS)
+        return (BACKOFF_BASE_MS shl attempt).coerceIn(BACKOFF_BASE_MS, BACKOFF_CAP_MS)
     }
 
     /** Parts joined length-prefixed, so no byte a part may contain can act as a delimiter. */
@@ -447,8 +494,10 @@ internal class DesktopAddonClient(rawBaseUrl: String) {
         private val ATMOS_OFF = Regex("0|false|off|no|none|never|stereo", RegexOption.IGNORE_CASE)
         private const val MANIFEST_SUFFIX = "/manifest.json"
         private const val MAX_RETRIES = 2
+        private const val MAX_REDIRECTS = 3
         private const val BACKOFF_BASE_MS = 500L
-        private const val BACKOFF_CAP_MS = 8_000L
+        private const val BACKOFF_CAP_MS = 60_000L
+        private const val MAX_CALL_WAIT_MS = 8_000L
         internal val USER_AGENT = "Raaga/v${System.getProperty("raaga.version") ?: "2.1.6"}"
         private const val PROBE_QUERY = "music"
 
@@ -465,6 +514,7 @@ internal class DesktopAddonClient(rawBaseUrl: String) {
 
         /** A ceiling on the whole call: the spec asks addons to answer in seconds, not minutes. */
         private val http = HttpClient(CIO) {
+            followRedirects = false
             install(HttpTimeout) { requestTimeoutMillis = CALL_TIMEOUT_MS }
         }
 
