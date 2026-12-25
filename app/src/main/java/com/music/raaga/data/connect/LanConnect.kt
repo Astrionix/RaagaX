@@ -201,7 +201,7 @@ object LanConnect {
         }
         _name.value = s.customName ?: ConnectStore.systemName(app)
         _paired.value = s.paired()
-        if (s.enabled && AppSettings.raagaConnectAutoDiscovery.value) {
+        if (s.enabled) {
             start()
         }
     }
@@ -220,7 +220,7 @@ object LanConnect {
 
     fun startIfEnabled() {
         val s = store ?: return
-        if (s.enabled && AppSettings.raagaConnectAutoDiscovery.value) {
+        if (s.enabled) {
             start()
         }
     }
@@ -230,8 +230,14 @@ object LanConnect {
     fun setEnabled(on: Boolean) {
         val s = store ?: return
         s.enabled = on
-        AppSettings.setRaagaConnectAutoDiscovery(on)
         if (on) start() else stop()
+    }
+
+    fun setAutoDiscovery(on: Boolean) {
+        AppSettings.setRaagaConnectAutoDiscovery(on)
+        if (_enabled.value) {
+            if (on) registerNsd() else unregisterNsd()
+        }
     }
 
     fun rename(newName: String?) {
@@ -698,7 +704,9 @@ object LanConnect {
                 }
                 Log.i(TAG, "Raaga Connect listening on port $boundPort")
                 withContext(Dispatchers.Main) {
-                    if (_enabled.value && server === started) registerNsd()
+                    if (_enabled.value && server === started && AppSettings.raagaConnectAutoDiscovery.value) {
+                        registerNsd()
+                    }
                 }
             } catch (err: CancellationException) {
                 startedPair?.let { (srv, parentJob) ->

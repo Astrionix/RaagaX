@@ -137,7 +137,7 @@ object AppUpdateChecker {
             }
 
             if (candidate != null) {
-                _available.value = candidate
+                _available.value = candidate.takeIf { isNewer(it.version, BuildConfig.VERSION_NAME) }
                 CheckResult.UpdateAvailable(candidate)
             } else {
                 _available.value = null

@@ -1538,7 +1538,7 @@ object AppSettings {
         appFont.value = runCatching {
             AppFont.fromId(prefs.getString(KEY_APP_FONT, null))
         }.getOrDefault(AppFont.SF_PRO)
-        lastSelectedTab.value = prefs.getInt(KEY_LAST_SELECTED_TAB, 0).coerceIn(0, 3)
+        lastSelectedTab.value = prefs.getInt(KEY_LAST_SELECTED_TAB, 0).coerceIn(0, 4)
         autoplay.value = prefs.getBoolean(KEY_AUTOPLAY, true)
         shuffleEnabled.value = prefs.getBoolean(KEY_SHUFFLE_ENABLED, false)
         repeatMode.value = prefs.getInt(KEY_REPEAT_MODE, Player.REPEAT_MODE_OFF)
@@ -1602,10 +1602,6 @@ object AppSettings {
         lyricsOffsetMs.value = prefs.getInt(KEY_LYRICS_OFFSET_MS, 0)
             .coerceIn(MIN_LYRICS_OFFSET_MS, MAX_LYRICS_OFFSET_MS)
         translationLanguage.value = prefs.getString(KEY_TRANSLATION_LANGUAGE, "").orEmpty()
-        if (highPerformanceMode.value) {
-            reduceAnimation.value = false
-            reduceDynamicBlur.value = false
-        }
         animatedCanvas.value = prefs.getBoolean(KEY_ANIMATED_CANVAS, true)
         canvasOverCellular.value = prefs.getBoolean(KEY_CANVAS_OVER_CELLULAR, false)
         spotifyCanvasAutoHide.value = prefs.getBoolean(KEY_SPOTIFY_CANVAS_AUTO_HIDE, true)
@@ -2152,7 +2148,7 @@ object AppSettings {
     }
 
     fun setLastSelectedTab(value: Int) {
-        val clamped = value.coerceIn(0, 3)
+        val clamped = value.coerceIn(0, 4)
         lastSelectedTab.value = clamped
         prefs.edit().putInt(KEY_LAST_SELECTED_TAB, clamped).apply()
     }
@@ -2329,18 +2325,21 @@ object AppSettings {
      */
     fun resetToDefaults() {
         if (!this::prefs.isInitialized) return
-        val protectedKeys = setOf(
+        val protectedKeys = SECRETS + DEVICE_LOCAL + setOf(
             KEY_ONBOARDING_COMPLETE,
             "app_language",
-            KEY_LAST_VERSION_CODE,
             "youtube_account",
             "youtube_auth_token",
             "webdav_url",
             "webdav_username",
             "webdav_password",
-            "smb_server",
-            "smb_username",
+            KEY_SMB_HOST,
+            KEY_SMB_SHARE,
+            KEY_SMB_BASE_PATH,
+            KEY_SMB_USERNAME,
             "smb_password",
+            KEY_PINNED_PLAYLISTS,
+            KEY_PINNED_ARTISTS,
             "discord_username",
             "discord_name",
             "discord_avatar",

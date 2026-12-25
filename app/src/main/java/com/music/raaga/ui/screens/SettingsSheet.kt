@@ -1695,6 +1695,7 @@ fun SettingsScreen(
                             colors = settingsSwitchColors(),
                         )
                     },
+                    onClick = onArtistSignatures,
                 )
             }
             val squareThumbsTitle = stringResource(R.string.square_video_thumbnails)
@@ -1763,7 +1764,9 @@ fun SettingsScreen(
                 lockAccess = LockScreenAccess.granted(context)
                 if (enableOnReturn) {
                     enableOnReturn = false
-                    if (lockAccess) AppSettings.setLockScreenPlayer(true)
+                    if (lockAccess || LockScreenAccess.canDrawOverlays(context)) {
+                        AppSettings.setLockScreenPlayer(true)
+                    }
                 }
             }
             val setLockScreenPlayer: (Boolean) -> Unit = { on ->
@@ -2627,11 +2630,11 @@ fun SettingsScreen(
                     trailing = {
                         Switch(
                             checked = raagaConnectAutoDiscovery,
-                            onCheckedChange = com.music.raaga.data.connect.LanConnect::setEnabled,
+                            onCheckedChange = com.music.raaga.data.connect.LanConnect::setAutoDiscovery,
                             colors = settingsSwitchColors(),
                         )
                     },
-                    onClick = { com.music.raaga.data.connect.LanConnect.setEnabled(!raagaConnectAutoDiscovery) },
+                    onClick = { com.music.raaga.data.connect.LanConnect.setAutoDiscovery(!raagaConnectAutoDiscovery) },
                 )
             }
             val downloadPcTitle = stringResource(R.string.connect_download_pc)

@@ -2781,7 +2781,8 @@ private fun RaagaApp(
                         replayLandingPage = ReplayStoryPage.INTRO
                         showReplay = true
                     }
-                    PlaybackSourceType.EXPLORE -> selectedTab = TAB_EXPLORE
+                    PlaybackSourceType.EXPLORE ->
+                        selectedTab = if (AppSettings.showTabExplore.value) TAB_EXPLORE else TAB_HOME
                     PlaybackSourceType.SHARED_LINK -> {
                         val id = sourceId ?: return@openSource
                         context.startActivity(
@@ -5278,7 +5279,9 @@ private fun RaagaApp(
                                 confirmingProfile = false
                                 if (accepted) {
                                     webSession = null
-                                    if (mode == WebSessionMode.SIGN_IN) selectedTab = 2
+                                    if (mode == WebSessionMode.SIGN_IN) {
+                                        selectedTab = if (AppSettings.showTabRadio.value) 2 else TAB_HOME
+                                    }
                                 } else {
                                     captureFailed = true
                                 }
