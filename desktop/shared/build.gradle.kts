@@ -63,7 +63,7 @@ kotlin {
             val isMacHost = System.getProperty("os.name").contains("Mac", ignoreCase = true)
             val ortArch = (providers.gradleProperty("raaga.arch").orNull ?: System.getProperty("os.arch")).lowercase()
             val isIntelMac = isMacHost && ortArch != "aarch64" && ortArch != "arm64"
-            implementation("com.microsoft.onnxruntime:onnxruntime:${if (isIntelMac) "1.20.0" else "1.29.0"}")
+            implementation("com.microsoft.onnxruntime:onnxruntime:${if (isIntelMac) "1.23.2" else "1.29.0"}")
         }
     }
 }

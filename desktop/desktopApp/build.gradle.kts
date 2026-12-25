@@ -91,8 +91,8 @@ dependencies {
     implementation("io.coil-kt.coil3:coil-svg:3.0.4")
 
     // Automix runs the same two models the Android build does.
-    // ONNX Runtime 1.21+ dropped Intel macOS (osx-x64) native libraries; keep 1.20.0 for Intel Macs.
-    val ortVersion = if (targetOs == "macos" && !isArm64) "1.20.0" else "1.29.0"
+    // ONNX Runtime 1.24+ dropped Intel macOS (osx-x64) native libraries; keep 1.23.2 for Intel Macs.
+    val ortVersion = if (targetOs == "macos" && !isArm64) "1.23.2" else "1.29.0"
     implementation("com.microsoft.onnxruntime:onnxruntime:$ortVersion")
 
     // Decoding, resampling and demuxing for the audio engine.
