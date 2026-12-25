@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version tag (without leading v, e.g. 2.1.6)'
+        description: 'Version tag (without leading v, e.g. 2.1.7)'
         required: true
-        default: '2.1.6'
+        default: '2.1.7'
   push:
     tags:
       - 'v*'
@@ -133,7 +133,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14
+          - os: macos-15
             arch: arm64
           - os: macos-15-intel
             arch: x64

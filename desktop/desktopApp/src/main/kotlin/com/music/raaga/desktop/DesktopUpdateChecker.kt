@@ -42,7 +42,7 @@ internal object DesktopUpdateChecker {
         val fileName: String? = null,
     )
 
-    val currentVersion: String = System.getProperty("raaga.version") ?: "2.1.6"
+    val currentVersion: String = System.getProperty("raaga.version") ?: "2.1.7"
 
     private const val RELEASES_URL =
         "https://api.github.com/repos/Astrionix/RaagaX/releases"

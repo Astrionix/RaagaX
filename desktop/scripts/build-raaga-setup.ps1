@@ -20,7 +20,7 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
     $Version = if ($m.Success) {
         if ($m.Groups[1].Success) { $m.Groups[1].Value } else { $m.Groups[2].Value }
     } else {
-        "2.1.6"
+        "2.1.7"
     }
 }
 

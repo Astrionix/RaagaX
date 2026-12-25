@@ -258,7 +258,7 @@ internal object DesktopArtistFacts {
     )
 
     private const val KEY_ARTIST_FACTS = "artist_facts_v1"
-    private const val USER_AGENT = "RaagaDesktop/2.1.6 ( https://github.com/Astrionix/RaagaX )"
+    private const val USER_AGENT = "RaagaDesktop/2.1.7 ( https://github.com/Astrionix/RaagaX )"
     private const val SEARCH_LIMIT = 5
     private const val MAX_NAME_LENGTH = 120
     private const val MAX_GENRES_PER_ARTIST = 2

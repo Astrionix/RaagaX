@@ -498,7 +498,7 @@ internal class DesktopAddonClient(rawBaseUrl: String) {
         private const val BACKOFF_BASE_MS = 500L
         private const val BACKOFF_CAP_MS = 60_000L
         private const val MAX_CALL_WAIT_MS = 8_000L
-        internal val USER_AGENT = "Raaga/v${System.getProperty("raaga.version") ?: "2.1.6"}"
+        internal val USER_AGENT = "Raaga/v${System.getProperty("raaga.version") ?: "2.1.7"}"
         private const val PROBE_QUERY = "music"
 
         private val LOSSLESS_WORDS = listOf("lossless", "flac", "hifi", "hi-res", "hires", "max", "best")
