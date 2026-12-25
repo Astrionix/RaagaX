@@ -60,7 +60,10 @@ kotlin {
         }
         jvmTest.dependencies {
             implementation("com.squareup.okhttp3:mockwebserver:5.3.2")
-            implementation("com.microsoft.onnxruntime:onnxruntime:1.29.0")
+            val isMacHost = System.getProperty("os.name").contains("Mac", ignoreCase = true)
+            val ortArch = (providers.gradleProperty("raaga.arch").orNull ?: System.getProperty("os.arch")).lowercase()
+            val isIntelMac = isMacHost && ortArch != "aarch64" && ortArch != "arm64"
+            implementation("com.microsoft.onnxruntime:onnxruntime:${if (isIntelMac) "1.20.0" else "1.29.0"}")
         }
     }
 }
