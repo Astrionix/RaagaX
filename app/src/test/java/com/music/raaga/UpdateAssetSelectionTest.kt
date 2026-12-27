@@ -4,6 +4,8 @@ import com.music.raaga.data.AppUpdateChecker
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class UpdateAssetSelectionTest {
@@ -56,6 +58,76 @@ class UpdateAssetSelectionTest {
                 isTv = false,
                 supportedAbis = listOf("arm64-v8a"),
             ),
+        )
+    }
+
+    @Test
+    fun `forced check on same version exposes manualNotice without setting available badge`() {
+        AppUpdateChecker.clearManualNotice()
+        val sameVersionRelease = Json.parseToJsonElement(
+            """
+            {
+              "tag_name": "v2.1.7",
+              "html_url": "https://github.com/Astrionix/RaagaX/releases/tag/v2.1.7",
+              "body": "Notes",
+              "assets": [
+                {"name":"Raaga-prod-arm64-v8a-release.apk","browser_download_url":"https://x/arm64","url":"https://api/a64","state":"uploaded","size":70}
+              ]
+            }
+            """.trimIndent(),
+        ).jsonObject
+
+        assertNull(
+            AppUpdateChecker.selectCandidateRelease(
+                releases = listOf(sameVersionRelease),
+                currentVersion = "2.1.7",
+                force = false,
+                isDevFlavor = false,
+                isTv = false,
+                supportedAbis = listOf("arm64-v8a"),
+            ),
+        )
+
+        val candidate = AppUpdateChecker.selectCandidateRelease(
+            releases = listOf(sameVersionRelease),
+            currentVersion = "2.1.7",
+            force = true,
+            isDevFlavor = false,
+            isTv = false,
+            supportedAbis = listOf("arm64-v8a"),
+        )
+        assertEquals("2.1.7", candidate?.version)
+
+        val result = AppUpdateChecker.applyCheckCandidate(
+            candidate = candidate,
+            currentVersion = "2.1.7",
+            force = true,
+        )
+        assertTrue(result is AppUpdateChecker.CheckResult.UpdateAvailable)
+        assertNull(AppUpdateChecker.available.value)
+        assertEquals("2.1.7", AppUpdateChecker.manualNotice.value?.version)
+        assertEquals("https://x/arm64", AppUpdateChecker.manualNotice.value?.apkUrl)
+    }
+
+    @Test
+    fun `expanded assets html fallback selects flavor and ABI matching apk`() {
+        val html = """
+            <ul>
+              <li><a href="/Astrionix/RaagaX/releases/download/v2.1.7/Raaga-dev-arm64-v8a-debug.apk">dev</a></li>
+              <li><a href="/Astrionix/RaagaX/releases/download/v2.1.7/Raaga-prod-arm64-v8a-release.apk">prod</a></li>
+              <li><a href="/Astrionix/RaagaX/releases/download/v2.1.7/Raaga-prod-universal-release.apk">univ</a></li>
+            </ul>
+        """.trimIndent()
+        val prod = AppUpdateChecker.parseExpandedAssetsHtml(
+            html = html,
+            isDevFlavor = false,
+            isTv = false,
+            supportedAbis = listOf("arm64-v8a"),
+        )
+        assertEquals("Raaga-prod-arm64-v8a-release.apk", prod?.name)
+        assertEquals(
+            "https://github.com/Astrionix/RaagaX/releases/download/v2.1.7/Raaga-prod-arm64-v8a-release.apk",
+            prod?.browserUrl,
         )
     }
 }

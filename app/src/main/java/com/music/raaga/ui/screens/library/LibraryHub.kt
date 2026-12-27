@@ -123,42 +123,7 @@ fun LibraryHub(
 
     // Map pinned ids to ShelfItem
     val pinnedCollections = remember(pinnedPlaylistIds, playlists) {
-        val list = mutableListOf<PinnedCollection>()
-        // Always start with Favorite Music
-        list.add(
-            PinnedCollection(
-                id = YtMusicRepository.LIKED_MUSIC,
-                title = "Favorite Music",
-                subtitle = "Auto playlist",
-                isFavoriteSongs = true,
-                shelfItem = ShelfItem(
-                    title = "Favorite Music",
-                    subtitle = "Auto playlist",
-                    thumbnailUrl = null,
-                    videoId = null,
-                    browseId = YtMusicRepository.LIKED_MUSIC,
-                ),
-            )
-        )
-        // Add user pinned playlists
-        pinnedPlaylistIds.forEach { id ->
-            val raw = id.removePrefix("VL")
-            playlists.firstOrNull {
-                val b = it.browseId ?: return@firstOrNull false
-                b == id || b == raw || b == "VL$raw"
-            }?.let { item ->
-                list.add(
-                    PinnedCollection(
-                        id = id,
-                        title = item.title,
-                        subtitle = item.subtitle,
-                        artworkUrl = item.thumbnailUrl,
-                        shelfItem = item,
-                    )
-                )
-            }
-        }
-        list
+        buildPinnedCollections(pinnedPlaylistIds, playlists)
     }
 
     PullToRefresh(
@@ -561,5 +526,52 @@ fun LibraryHub(
             }
         }
     }
+}
+
+/**
+ * Builds the hero carousel items for [LibraryHub], keeping "Favorite Music"
+ * ([YtMusicRepository.LIKED_MUSIC]) first and filtering out duplicate or
+ * equivalent pin IDs so the `LazyRow` never observes a repeated key.
+ */
+internal fun buildPinnedCollections(
+    pinnedPlaylistIds: List<String>,
+    playlists: List<ShelfItem>,
+): List<PinnedCollection> {
+    val list = mutableListOf(
+        PinnedCollection(
+            id = YtMusicRepository.LIKED_MUSIC,
+            title = "Favorite Music",
+            subtitle = "Auto playlist",
+            isFavoriteSongs = true,
+            shelfItem = ShelfItem(
+                title = "Favorite Music",
+                subtitle = "Auto playlist",
+                thumbnailUrl = null,
+                videoId = null,
+                browseId = YtMusicRepository.LIKED_MUSIC,
+            ),
+        ),
+    )
+    val seenNormalized = HashSet<String>().apply {
+        add(YtMusicRepository.LIKED_MUSIC.removePrefix("VL"))
+    }
+    for (id in pinnedPlaylistIds) {
+        val raw = id.removePrefix("VL")
+        if (!seenNormalized.add(raw)) continue
+        val item = playlists.firstOrNull {
+            val b = it.browseId ?: return@firstOrNull false
+            b == id || b == raw || b == "VL$raw"
+        } ?: continue
+        list.add(
+            PinnedCollection(
+                id = id,
+                title = item.title,
+                subtitle = item.subtitle,
+                artworkUrl = item.thumbnailUrl,
+                shelfItem = item,
+            ),
+        )
+    }
+    return list
 }
 

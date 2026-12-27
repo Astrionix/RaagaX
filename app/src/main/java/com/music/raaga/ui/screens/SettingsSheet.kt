@@ -2968,6 +2968,7 @@ if (shows(SettingsCategory.SOFTWARE_UPDATE)) {
                     icon = Icons.Rounded.Download,
                     title = reinstallTitle,
                     subtitle = stringResource(R.string.reinstall_latest_release_subtitle),
+                    enabled = !checkingForUpdate,
                     onClick = onForceCheckForUpdate,
                 )
             }

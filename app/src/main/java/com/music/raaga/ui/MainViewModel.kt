@@ -615,6 +615,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Set once per launch if GitHub has a release newer than this build. */
     val updateAvailable: StateFlow<AppUpdateChecker.UpdateInfo?> = AppUpdateChecker.available
+    val manualUpdateNotice: StateFlow<AppUpdateChecker.UpdateInfo?> = AppUpdateChecker.manualNotice
 
     private val _isCheckingForUpdates = MutableStateFlow(false)
     val isCheckingForUpdates: StateFlow<Boolean> = _isCheckingForUpdates.asStateFlow()

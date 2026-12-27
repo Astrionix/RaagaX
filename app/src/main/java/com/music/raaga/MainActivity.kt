@@ -786,6 +786,8 @@ private fun RaagaApp(
     var updateDialogShown by rememberSaveable { mutableStateOf(false) }
     var showUpdateDialog by remember { mutableStateOf(false) }
     val updateAvailable by viewModel.updateAvailable.collectAsStateWithLifecycle()
+    val manualUpdateNotice by viewModel.manualUpdateNotice.collectAsStateWithLifecycle()
+    val updateDownloadState by AppUpdateChecker.download.collectAsStateWithLifecycle()
     val isCheckingForUpdates by viewModel.isCheckingForUpdates.collectAsStateWithLifecycle()
 
     /**
@@ -794,6 +796,14 @@ private fun RaagaApp(
      * them made the top bar look like it had caught something the app hadn't.
      */
     val updateNotice = updateAvailable
+    val activeUpdateNotice = updateNotice ?: manualUpdateNotice
+    val dismissUpdateDialog = {
+        showUpdateDialog = false
+        val dl = AppUpdateChecker.download.value
+        if (dl !is AppUpdateChecker.DownloadState.Downloading && dl !is AppUpdateChecker.DownloadState.Ready) {
+            AppUpdateChecker.clearManualNotice()
+        }
+    }
 
     LaunchedEffect(updateNotice) {
         if (updateNotice != null && !updateDialogShown) {
@@ -2980,7 +2990,7 @@ private fun RaagaApp(
         ) {
             viewModel.onQueryChange("")
         }
-        BackHandler(enabled = showUpdateDialog) { showUpdateDialog = false }
+        BackHandler(enabled = showUpdateDialog) { dismissUpdateDialog() }
         BackHandler(enabled = showListenBrainzLogin) { showListenBrainzLogin = false }
         BackHandler(enabled = showLastfmLogin) { showLastfmLogin = false }
         BackHandler(enabled = discordDialog != null) { discordDialog = null }
@@ -3331,18 +3341,38 @@ private fun RaagaApp(
                                 }
                             },
                             onForceCheckForUpdate = {
-                                viewModel.checkForUpdates(force = true) { result ->
-                                    when (result) {
-                                        is AppUpdateChecker.CheckResult.UpdateAvailable,
-                                        is AppUpdateChecker.CheckResult.UpToDate -> {
-                                            showUpdateDialog = true
-                                        }
-                                        is AppUpdateChecker.CheckResult.Error -> {
-                                            Toast.makeText(
-                                                context,
-                                                context.getString(R.string.update_check_failed),
-                                                Toast.LENGTH_SHORT,
-                                            ).show()
+                                val dl = AppUpdateChecker.download.value
+                                if (activeUpdateNotice != null &&
+                                    (dl is AppUpdateChecker.DownloadState.Downloading || dl is AppUpdateChecker.DownloadState.Ready)
+                                ) {
+                                    showUpdateDialog = true
+                                } else {
+                                    if (dl is AppUpdateChecker.DownloadState.Failed) {
+                                        AppUpdateChecker.resetDownload()
+                                    }
+                                    viewModel.checkForUpdates(force = true) { result ->
+                                        when (result) {
+                                            is AppUpdateChecker.CheckResult.UpdateAvailable -> {
+                                                showUpdateDialog = true
+                                            }
+                                            is AppUpdateChecker.CheckResult.UpToDate -> {
+                                                if (result.info != null) {
+                                                    showUpdateDialog = true
+                                                } else {
+                                                    Toast.makeText(
+                                                        context,
+                                                        context.getString(R.string.up_to_date, result.version),
+                                                        Toast.LENGTH_SHORT,
+                                                    ).show()
+                                                }
+                                            }
+                                            is AppUpdateChecker.CheckResult.Error -> {
+                                                Toast.makeText(
+                                                    context,
+                                                    context.getString(R.string.update_check_failed),
+                                                    Toast.LENGTH_SHORT,
+                                                ).show()
+                                            }
                                         }
                                     }
                                 }
@@ -4031,10 +4061,14 @@ private fun RaagaApp(
                         }
                         // Only worth surfacing where there's room for it and it won't
                         // be mistaken for a per-page action — Home, at rest.
+                        val topBarUpdateNotice = updateNotice ?: manualUpdateNotice?.takeIf {
+                            updateDownloadState is AppUpdateChecker.DownloadState.Downloading ||
+                                updateDownloadState is AppUpdateChecker.DownloadState.Ready
+                        }
                         if (!showSettings && !showAccountScrobbling && !showSources && !showListenTogether && !showEqualizer &&
                             detail == null && (selectedTab == TAB_HOME || selectedTab == TAB_LIBRARY)
                         ) {
-                            updateNotice?.let { update ->
+                            topBarUpdateNotice?.let { update ->
                                 IconButton(onClick = { showUpdateDialog = true }) {
                                     Icon(
                                         // An arrow rising out of a bar, not the
@@ -5191,7 +5225,7 @@ private fun RaagaApp(
 
         // ---- Update available (once per launch) ----
         if (showUpdateDialog) {
-            updateNotice?.let { update ->
+            activeUpdateNotice?.let { update ->
                 UpdateAvailableDialog(
                     version = update.version,
                     notes = update.notes,
@@ -5200,13 +5234,14 @@ private fun RaagaApp(
                     // A download in progress keeps running behind the closed
                     // sheet — only the sheet itself goes away. The top bar's
                     // update icon reopens it onto whatever state it reached.
-                    onDismiss = { showUpdateDialog = false },
+                    onDismiss = dismissUpdateDialog,
                     onDownload = {
                         if (update.apkUrl != null) {
-                            scope.launch { AppUpdateChecker.downloadApk(context) }
+                            AppUpdateChecker.startDownload(context, update)
                         } else {
                             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(update.releaseUrl)))
                             showUpdateDialog = false
+                            AppUpdateChecker.clearManualNotice()
                         }
                     },
                     onCancelDownload = {
@@ -5218,6 +5253,7 @@ private fun RaagaApp(
                     },
                     onOpenReleasePage = {
                         AppUpdateChecker.resetDownload()
+                        AppUpdateChecker.clearManualNotice()
                         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(update.releaseUrl)))
                         showUpdateDialog = false
                     },

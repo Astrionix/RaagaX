@@ -80,11 +80,23 @@ object AppUpdateChecker {
 
     private const val RELEASES_URL =
         "https://api.github.com/repos/Astrionix/RaagaX/releases"
+    private const val LATEST_WEB_URL =
+        "https://github.com/Astrionix/RaagaX/releases/latest"
+    private const val DEFAULT_NOTES =
+        "Raaga update with audio pipeline diagnostics, download recovery, reliability hardening, and UI polish."
 
     private val json = Json { ignoreUnknownKeys = true }
 
     private val _available = MutableStateFlow<UpdateInfo?>(null)
     val available = _available.asStateFlow()
+
+    /** Holds a manually forced update/reinstall target when current == latest. */
+    private val _manualNotice = MutableStateFlow<UpdateInfo?>(null)
+    val manualNotice = _manualNotice.asStateFlow()
+
+    fun clearManualNotice() {
+        _manualNotice.value = null
+    }
 
     /** Where this update's APK download currently stands, for the dialog's progress row. */
     sealed interface DownloadState {
@@ -107,49 +119,131 @@ object AppUpdateChecker {
 
     suspend fun check(force: Boolean = false): CheckResult = withContext(Dispatchers.IO) {
         runCatching {
-            val request = Request.Builder()
+            val apiRequest = Request.Builder()
                 .url(RELEASES_URL)
                 .header("User-Agent", "RaagaX-Android")
                 .header("Accept", "application/vnd.github.v3+json")
                 .build()
-            val body = Http.client.newCall(request).execute().use { response ->
+            val body = Http.client.newCall(apiRequest).execute().use { response ->
                 if (!response.isSuccessful) null else response.body.string()
-            } ?: return@runCatching CheckResult.Error("Network error: failed to fetch release")
-
-            val jsonElement = json.parseToJsonElement(body)
-            val releases = (jsonElement as? JsonArray)?.mapNotNull { it as? JsonObject }
-                ?: listOfNotNull(jsonElement as? JsonObject)
-
-            // Strictly filter for releases that actually contain an Android APK
-            val candidate = releases.firstNotNullOfOrNull { release ->
-                val tag = release["tag_name"]?.jsonPrimitive?.contentOrNull ?: return@firstNotNullOfOrNull null
-                val url = release["html_url"]?.jsonPrimitive?.contentOrNull ?: return@firstNotNullOfOrNull null
-                val notes = release["body"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                    ?: "Raaga update with audio pipeline diagnostics, download recovery, reliability hardening, and UI polish."
-                val latest = tag.removePrefix("v")
-                val selected = selectApkAsset(release) ?: return@firstNotNullOfOrNull null
-                if (!isNewer(latest, BuildConfig.VERSION_NAME) && !force) return@firstNotNullOfOrNull null
-                UpdateInfo(
-                    version = latest,
-                    releaseUrl = url,
-                    apkUrl = selected.browserUrl,
-                    notes = notes,
-                    apiUrl = selected.apiUrl,
-                    apkSha256 = selected.sha256,
-                    apkSize = selected.size,
-                )
             }
 
-            if (candidate != null) {
-                _available.value = candidate.takeIf { isNewer(it.version, BuildConfig.VERSION_NAME) }
-                CheckResult.UpdateAvailable(candidate)
+            val candidate = if (body != null) {
+                val jsonElement = json.parseToJsonElement(body)
+                val releases = (jsonElement as? JsonArray)?.mapNotNull { it as? JsonObject }
+                    ?: listOfNotNull(jsonElement as? JsonObject)
+                selectCandidateRelease(releases, BuildConfig.VERSION_NAME, force)
             } else {
-                _available.value = null
-                CheckResult.UpToDate(BuildConfig.VERSION_NAME, null)
+                fetchLatestFromWebFallback(BuildConfig.VERSION_NAME, force)
+                    ?: return@runCatching CheckResult.Error("Network error: failed to fetch release")
             }
+
+            applyCheckCandidate(candidate, BuildConfig.VERSION_NAME, force)
         }.getOrElse { error ->
             CheckResult.Error(error.message ?: "Failed to check for updates")
         }
+    }
+
+    internal fun selectCandidateRelease(
+        releases: List<JsonObject>,
+        currentVersion: String = BuildConfig.VERSION_NAME,
+        force: Boolean = false,
+        isDevFlavor: Boolean = BuildConfig.APPLICATION_ID.contains("dev"),
+        isTv: Boolean = BuildConfig.APPLICATION_ID.contains("tv"),
+        supportedAbis: List<String> = Build.SUPPORTED_ABIS.map { it.lowercase() },
+    ): UpdateInfo? = releases.firstNotNullOfOrNull { release ->
+        val tag = release["tag_name"]?.jsonPrimitive?.contentOrNull ?: return@firstNotNullOfOrNull null
+        val url = release["html_url"]?.jsonPrimitive?.contentOrNull ?: return@firstNotNullOfOrNull null
+        val notes = release["body"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: DEFAULT_NOTES
+        val latest = tag.removePrefix("v")
+        val selected = selectApkAsset(release, isDevFlavor, isTv, supportedAbis) ?: return@firstNotNullOfOrNull null
+        if (!isNewer(latest, currentVersion) && !force) return@firstNotNullOfOrNull null
+        UpdateInfo(
+            version = latest,
+            releaseUrl = url,
+            apkUrl = selected.browserUrl,
+            notes = notes,
+            apiUrl = selected.apiUrl,
+            apkSha256 = selected.sha256,
+            apkSize = selected.size,
+        )
+    }
+
+    internal fun applyCheckCandidate(
+        candidate: UpdateInfo?,
+        currentVersion: String = BuildConfig.VERSION_NAME,
+        force: Boolean = false,
+    ): CheckResult {
+        if (candidate == null) {
+            _available.value = null
+            if (force) _manualNotice.value = null
+            return CheckResult.UpToDate(currentVersion, null)
+        }
+        val newer = isNewer(candidate.version, currentVersion)
+        _available.value = candidate.takeIf { newer }
+        if (force) {
+            _manualNotice.value = candidate
+        } else if (newer) {
+            _manualNotice.value = null
+        }
+        return CheckResult.UpdateAvailable(candidate)
+    }
+
+    /** Fallback for unauthenticated GitHub REST API rate limits (HTTP 403/429). */
+    private fun fetchLatestFromWebFallback(currentVersion: String, force: Boolean): UpdateInfo? = runCatching {
+        val req = Request.Builder()
+            .url(LATEST_WEB_URL)
+            .header("User-Agent", "RaagaX-Android")
+            .build()
+        val finalUrl = Http.client.newCall(req).execute().use { res ->
+            if (!res.isSuccessful) null else res.request.url.toString()
+        } ?: return@runCatching null
+        val tag = finalUrl.substringAfter("/releases/tag/", "").substringBefore('?').substringBefore('#')
+        if (tag.isBlank()) return@runCatching null
+        val latest = tag.removePrefix("v")
+        if (!isNewer(latest, currentVersion) && !force) return@runCatching null
+
+        val assetsReq = Request.Builder()
+            .url("https://github.com/Astrionix/RaagaX/releases/expanded_assets/$tag")
+            .header("User-Agent", "RaagaX-Android")
+            .build()
+        val html = Http.client.newCall(assetsReq).execute().use { res ->
+            if (!res.isSuccessful) null else res.body.string()
+        } ?: return@runCatching null
+        val selected = parseExpandedAssetsHtml(html) ?: return@runCatching null
+        UpdateInfo(
+            version = latest,
+            releaseUrl = finalUrl,
+            apkUrl = selected.browserUrl,
+            notes = DEFAULT_NOTES,
+        )
+    }.getOrNull()
+
+    private val HREF_APK_REGEX = Regex("""href="([^"]+\.apk)"""", RegexOption.IGNORE_CASE)
+
+    internal fun parseExpandedAssetsHtml(
+        html: String,
+        isDevFlavor: Boolean = BuildConfig.APPLICATION_ID.contains("dev"),
+        isTv: Boolean = BuildConfig.APPLICATION_ID.contains("tv"),
+        supportedAbis: List<String> = Build.SUPPORTED_ABIS.map { it.lowercase() },
+    ): SelectedAsset? {
+        val bestHref = HREF_APK_REGEX.findAll(html)
+            .map { it.groupValues[1] }
+            .maxByOrNull { href ->
+                val name = href.substringAfterLast('/')
+                scoreApkAsset(name, isDevFlavor, isTv, supportedAbis)
+            }
+            ?.takeIf { href ->
+                scoreApkAsset(href.substringAfterLast('/'), isDevFlavor, isTv, supportedAbis) >= 0
+            } ?: return null
+        val fullUrl = if (bestHref.startsWith("http")) bestHref else "https://github.com$bestHref"
+        return SelectedAsset(
+            name = bestHref.substringAfterLast('/'),
+            browserUrl = fullUrl,
+            apiUrl = null,
+            sha256 = null,
+            size = null,
+        )
     }
 
     /**
@@ -173,6 +267,35 @@ object AppUpdateChecker {
         val size: Long?,
     )
 
+    internal fun scoreApkAsset(
+        name: String,
+        isDevFlavor: Boolean,
+        isTv: Boolean,
+        supportedAbis: List<String>,
+    ): Int {
+        val lower = name.lowercase()
+        // TV builds must only match TV APKs; Phone builds must only match Phone APKs
+        if (isTv && !lower.contains("tv")) return -1000
+        if (!isTv && (lower.contains("tv") || lower.contains("wear"))) return -1000
+        // Dev and Prod have different applicationIds (com.dev.raaga vs com.music.raaga).
+        // Installing across flavors creates a duplicate app rather than updating in-place.
+        if (isDevFlavor && !lower.contains("dev")) return -1000
+        if (!isDevFlavor && lower.contains("dev")) return -1000
+
+        var s = 0
+        if (isDevFlavor && lower.contains("dev")) s += 100
+        if (!isDevFlavor && !lower.contains("dev")) s += 100
+        for ((idx, abi) in supportedAbis.withIndex()) {
+            if (lower.contains(abi)) {
+                s += (50 - idx * 5).coerceAtLeast(10)
+                break
+            }
+        }
+        if (lower.contains("universal")) s += 30
+        if (!isDevFlavor && lower.contains("release")) s += 10
+        return s
+    }
+
     /**
      * Pick the best `.apk` asset matching the current build's flavor (dev vs prod)
      * and the device's CPU architecture (e.g. arm64-v8a or universal).
@@ -192,34 +315,10 @@ object AppUpdateChecker {
 
         if (assets.isEmpty()) return null
 
-        fun score(name: String): Int {
-            val lower = name.lowercase()
-            // TV builds must only match TV APKs; Phone builds must only match Phone APKs
-            if (isTv && !lower.contains("tv")) return -1000
-            if (!isTv && (lower.contains("tv") || lower.contains("wear"))) return -1000
-            // Dev and Prod have different applicationIds (com.dev.raaga vs com.music.raaga).
-            // Installing across flavors creates a duplicate app rather than updating in-place.
-            if (isDevFlavor && !lower.contains("dev")) return -1000
-            if (!isDevFlavor && lower.contains("dev")) return -1000
-
-            var s = 0
-            if (isDevFlavor && lower.contains("dev")) s += 100
-            if (!isDevFlavor && !lower.contains("dev")) s += 100
-            for ((idx, abi) in supportedAbis.withIndex()) {
-                if (lower.contains(abi)) {
-                    s += (50 - idx * 5).coerceAtLeast(10)
-                    break
-                }
-            }
-            if (lower.contains("universal")) s += 30
-            if (!isDevFlavor && lower.contains("release")) s += 10
-            return s
-        }
-
         val best = assets.maxByOrNull { asset ->
-            score(asset["name"]?.jsonPrimitive?.contentOrNull.orEmpty())
+            scoreApkAsset(asset["name"]?.jsonPrimitive?.contentOrNull.orEmpty(), isDevFlavor, isTv, supportedAbis)
         }?.takeIf { asset ->
-            score(asset["name"]?.jsonPrimitive?.contentOrNull.orEmpty()) >= 0
+            scoreApkAsset(asset["name"]?.jsonPrimitive?.contentOrNull.orEmpty(), isDevFlavor, isTv, supportedAbis) >= 0
         } ?: return null
 
         val name = best["name"]?.jsonPrimitive?.contentOrNull ?: return null
@@ -252,7 +351,7 @@ object AppUpdateChecker {
     }
 
     suspend fun downloadApk(context: Context, updateInfo: UpdateInfo? = null): File? = withContext(Dispatchers.IO) {
-        val info = updateInfo ?: _available.value ?: return@withContext null
+        val info = updateInfo ?: _available.value ?: _manualNotice.value ?: return@withContext null
         downloadCancelled = false
         _download.value = DownloadState.Downloading(0f)
 

@@ -70,13 +70,18 @@ fun TvUpdateDialog(update: AppUpdateChecker.UpdateInfo, onDismiss: () -> Unit) {
             Spacer(modifier = Modifier.height(21.dp))
             TvDialogButton(text = "OK", onClick = onDismiss, initialFocus = true)
         } else {
-            TvUpdateControls(state, notes, onDismiss)
+            TvUpdateControls(update, state, notes, onDismiss)
         }
     }
 }
 
 @Composable
-private fun TvUpdateControls(state: DownloadState, notes: String?, onDismiss: () -> Unit) {
+private fun TvUpdateControls(
+    update: AppUpdateChecker.UpdateInfo,
+    state: DownloadState,
+    notes: String?,
+    onDismiss: () -> Unit,
+) {
     val context = LocalContext.current.applicationContext
     if (!notes.isNullOrBlank() && state is DownloadState.Idle) {
         Text(
@@ -98,7 +103,7 @@ private fun TvUpdateControls(state: DownloadState, notes: String?, onDismiss: ()
             DownloadState.Idle -> {
                 TvDialogButton(
                     text = "Download and Install",
-                    onClick = { downloadScope.launch { AppUpdateChecker.downloadApk(context) } },
+                    onClick = { downloadScope.launch { AppUpdateChecker.downloadApk(context, update) } },
                     initialFocus = true,
                 )
                 Spacer(modifier = Modifier.height(6.dp))
@@ -130,7 +135,7 @@ private fun TvUpdateControls(state: DownloadState, notes: String?, onDismiss: ()
             is DownloadState.Failed -> {
                 TvDialogButton(
                     text = "Try Again",
-                    onClick = { downloadScope.launch { AppUpdateChecker.downloadApk(context) } },
+                    onClick = { downloadScope.launch { AppUpdateChecker.downloadApk(context, update) } },
                     initialFocus = true,
                 )
                 Spacer(modifier = Modifier.height(6.dp))
