@@ -120,13 +120,39 @@ internal object DesktopListenTogether {
         isLenient = true
     }
 
-    /** Where the party server lives, injected at build time like the other endpoints. */
-    private val DEFAULT_SERVER: String by lazy {
-        val configured = normalizeServerUrl(System.getProperty("raaga.listentogether.server").orEmpty())
-            .getOrNull()
-            .orEmpty()
-        configured.ifBlank { "https://raagax-qdfh.onrender.com" }
+    internal val MANAGED_DEFAULT_SERVERS: List<String> = listOf(
+        "https://raagax-y8jx.onrender.com",
+        "https://raagax.onrender.com",
+    )
+
+    private val DEPRECATED_CUSTOM_SERVERS: Set<String> = setOf(
+        "https://raagax-qdfh.onrender.com",
+        "https://raagax.onrender.com",
+    )
+
+    internal fun buildDefaultServerPool(
+        configuredPrimary: String,
+        configuredBackups: String,
+    ): List<String> = buildList {
+        normalizeServerUrl(configuredPrimary).getOrNull()?.takeIf { it.isNotBlank() }?.let(::add)
+        for (candidate in configuredBackups.split(",")) {
+            val normalized = normalizeServerUrl(candidate).getOrNull().orEmpty()
+            if (normalized.isNotBlank() && !contains(normalized)) {
+                add(normalized)
+            }
+        }
+    }.ifEmpty { MANAGED_DEFAULT_SERVERS }
+
+    /** Built-in party server pool (primary + automatic backups). */
+    internal val defaultServers: List<String> by lazy {
+        buildDefaultServerPool(
+            configuredPrimary = System.getProperty("raaga.listentogether.server").orEmpty(),
+            configuredBackups = System.getProperty("raaga.listentogether.backups").orEmpty(),
+        )
     }
+
+    /** Primary party server for this build, injected at build time or first in [defaultServers]. */
+    internal val DEFAULT_SERVER: String by lazy { defaultServers.first() }
 
     private val http = HttpClient(CIO) {
         install(ContentNegotiation) { json(json) }
@@ -175,6 +201,14 @@ internal object DesktopListenTogether {
     }
 
     init {
+        // Clear any stale custom server pointing at a suspended or deprecated managed Render URL
+        // so desktop clients automatically move onto the healthy multi-server pool.
+        val savedCustom = normalizeServerUrl(_customServer.value).getOrNull().orEmpty()
+        if (savedCustom in DEPRECATED_CUSTOM_SERVERS) {
+            persistence.saveString(KEY_SERVER, "")
+            _customServer.value = ""
+        }
+
         // A process cannot resume the old socket safely, and leaving its token around occupies a
         // party slot until the server's grace period expires. Android hands that stale slot back
         // during init; desktop does the same before offering a new room.
@@ -305,7 +339,7 @@ internal object DesktopListenTogether {
             DesktopTrackLog.log("Local Jam create failed: ${localAttempt.exceptionOrNull()?.message}, falling back to cloud...")
         }
 
-        // Cloud party creation
+        // Cloud party creation across active server + backup pool
         val primary = resolveIdleServer()
         val attempt = if (primary.isNotBlank()) {
             runCatching { doCreateOnServer(primary, nickname, maxMembers, autoplayEnabled) }
@@ -317,19 +351,26 @@ internal object DesktopListenTogether {
             return@withContext Result.success(attempt.getOrThrow())
         }
 
-        val failure = attempt.exceptionOrNull() ?: IllegalStateException("Could not create party")
-        if (primary != DEFAULT_SERVER && DEFAULT_SERVER.isNotBlank() && isEligibleForFallback(failure)) {
-            val fallbackAttempt = runCatching { doCreateOnServer(DEFAULT_SERVER, nickname, maxMembers, autoplayEnabled) }
-            if (fallbackAttempt.isSuccess) {
-                effectiveIdleServerBase = DEFAULT_SERVER
-                _serverStatus.value = ServerStatus(Health.ONLINE, isFallback = true)
-                return@withContext Result.success(fallbackAttempt.getOrThrow())
+        var lastFailure = attempt.exceptionOrNull() ?: IllegalStateException("Could not create party")
+        val hasCustom = hasDistinctCustomServer()
+        val fallbackCandidates = defaultServers.filter { !it.equals(primary, ignoreCase = true) }
+        if (fallbackCandidates.isNotEmpty() && isEligibleForFallback(lastFailure)) {
+            for (fallbackServer in fallbackCandidates) {
+                val fallbackAttempt = runCatching {
+                    doCreateOnServer(fallbackServer, nickname, maxMembers, autoplayEnabled)
+                }
+                if (fallbackAttempt.isSuccess) {
+                    effectiveIdleServerBase = fallbackServer
+                    _serverStatus.value = ServerStatus(Health.ONLINE, isFallback = hasCustom)
+                    return@withContext Result.success(fallbackAttempt.getOrThrow())
+                }
+                fallbackAttempt.exceptionOrNull()?.let { lastFailure = it }
             }
         }
 
-        DesktopTrackLog.log("listen together: create party failed: ${redact(failure.message)}")
-        _state.update { it.copy(error = failure.displayMessage()) }
-        Result.failure(failure)
+        DesktopTrackLog.log("listen together: create party failed: ${redact(lastFailure.message)}")
+        _state.update { it.copy(error = lastFailure.displayMessage()) }
+        Result.failure(lastFailure)
     }
 
     suspend fun joinParty(
@@ -366,29 +407,34 @@ internal object DesktopListenTogether {
             DesktopTrackLog.log("Local Wi-Fi join failed: ${localAttempt.exceptionOrNull()?.message}, falling back to cloud...")
         }
 
-        // 2. Cloud server join
+        // 2. Cloud server join across active server + backup pool
         val primary = resolveIdleServer()
-        if (primary.isNotBlank()) {
-            val primaryAttempt = runCatching {
-                doJoinOnServer(primary, trimmed, nickname)
-            }
-            if (primaryAttempt.isSuccess) {
-                return@withContext Result.success(primaryAttempt.getOrThrow())
-            }
-        }
-
-        if (DEFAULT_SERVER.isNotBlank() && primary != DEFAULT_SERVER) {
-            val fallbackAttempt = runCatching {
-                doJoinOnServer(DEFAULT_SERVER, trimmed, nickname)
-            }
-            if (fallbackAttempt.isSuccess) {
-                effectiveIdleServerBase = DEFAULT_SERVER
-                _serverStatus.value = ServerStatus(Health.ONLINE, isFallback = true)
-                return@withContext Result.success(fallbackAttempt.getOrThrow())
+        val hasCustom = hasDistinctCustomServer()
+        val serverCandidates = buildList {
+            if (primary.isNotBlank()) add(primary)
+            for (srv in defaultServers) {
+                if (srv.isNotBlank() && none { it.equals(srv, ignoreCase = true) }) add(srv)
             }
         }
 
-        val err = PartyException("not_found", "Could not find party room $trimmed on local Wi-Fi or cloud server.")
+        var lastFailure: Throwable? = null
+        for (candidate in serverCandidates) {
+            val attempt = runCatching { doJoinOnServer(candidate, trimmed, nickname) }
+            if (attempt.isSuccess) {
+                if (!candidate.equals(primary, ignoreCase = true)) {
+                    effectiveIdleServerBase = candidate
+                    _serverStatus.value = ServerStatus(Health.ONLINE, isFallback = hasCustom)
+                }
+                return@withContext Result.success(attempt.getOrThrow())
+            }
+            lastFailure = attempt.exceptionOrNull()
+        }
+
+        val err = when {
+            lastFailure is PartyException && lastFailure.statusCode != 404 -> lastFailure
+            lastFailure != null && lastFailure !is PartyException -> lastFailure
+            else -> PartyException("not_found", "Could not find party room $trimmed on local Wi-Fi or cloud server.")
+        }
         DesktopTrackLog.log("listen together: join failed: ${redact(err.message)}")
         _state.update { it.copy(error = err.displayMessage()) }
         Result.failure(err)
@@ -810,19 +856,44 @@ internal object DesktopListenTogether {
 
             // 1. Check local Wi-Fi / LAN first
             val localEp = LocalJamDiscovery.findLocalJam(cleaned, 800L)
-            val base = localEp?.httpBase ?: resolveIdleServer()
-            if (base.isBlank()) throw PartyException("no_server", "Set the party server address first.")
-            val response = http.get("$base/api/parties/$cleaned/preview")
-            if (!response.status.isSuccess()) {
-                val problem = response.toPartyException()
-                // Older self-hosted servers did not expose previews. The confirmation step still
-                // works there; it simply cannot show members until the join completes.
-                if (problem.statusCode == 404 && problem.code == "http_404") {
-                    return@runCatching PartyPreview(code = cleaned)
+            val candidates = if (localEp != null && localEp.httpBase.isNotBlank()) {
+                listOf(localEp.httpBase)
+            } else {
+                buildList {
+                    val primary = resolveIdleServer()
+                    if (primary.isNotBlank()) add(primary)
+                    for (srv in defaultServers) {
+                        if (srv.isNotBlank() && none { it.equals(srv, ignoreCase = true) }) add(srv)
+                    }
                 }
-                throw problem
             }
-            response.body<PartyPreview>()
+            if (candidates.isEmpty()) throw PartyException("no_server", "Set the party server address first.")
+
+            var lastFailure: Throwable? = null
+            for (base in candidates) {
+                try {
+                    val response = http.get("$base/api/parties/$cleaned/preview")
+                    if (response.status.isSuccess()) {
+                        return@runCatching response.body<PartyPreview>()
+                    }
+                    val problem = response.toPartyException()
+                    if (problem.statusCode == 404 || problem.code in listOf("http_404", "no_such_party")) {
+                        lastFailure = problem
+                        continue
+                    }
+                    // Older self-hosted servers did not expose previews. The confirmation step still
+                    // works there; it simply cannot show members until the join completes.
+                    if (candidates.size == 1 && problem.statusCode in listOf(404, 426)) {
+                        return@runCatching PartyPreview(code = cleaned)
+                    }
+                    lastFailure = problem
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    lastFailure = e
+                }
+            }
+            throw (lastFailure ?: PartyException("no_such_party", "Party not found"))
         }.onFailure { failure ->
             DesktopTrackLog.log("listen together: preview failed: ${redact(failure.message)}")
         }
@@ -843,43 +914,72 @@ internal object DesktopListenTogether {
         )
     }
 
-    private suspend fun resolveIdleServer(forceProbe: Boolean = false): String {
-        if (!forceProbe && _serverStatus.value.health == Health.ONLINE) return effectiveIdleServerBase
-        val custom = normalizeServerUrl(_customServer.value).getOrNull().orEmpty()
-        if (custom.isNotBlank() && custom != DEFAULT_SERVER) {
-            val customProbe = probeHealth(custom, CUSTOM_SERVER_TIMEOUT_MS)
-            if (customProbe.first) {
-                effectiveIdleServerBase = custom
-                _serverStatus.value = ServerStatus(Health.ONLINE, customProbe.second)
-                return custom
+    internal data class PoolResolution(
+        val resolvedServer: String,
+        val health: Health,
+        val latencyMs: Long = 0L,
+        val isFallback: Boolean = false,
+    )
+
+    internal suspend fun resolveServerPoolConnection(
+        customServer: String,
+        pool: List<String>,
+        probe: suspend (server: String, isCustom: Boolean) -> Pair<Boolean, Long>,
+    ): PoolResolution {
+        val normCustom = normalizeServerUrl(customServer).getOrNull().orEmpty()
+        val normalizedPool = pool.mapNotNull { normalizeServerUrl(it).getOrNull()?.takeIf(String::isNotBlank) }.distinct()
+        val primaryPool = normalizedPool.firstOrNull().orEmpty()
+        val hasCustom = normCustom.isNotBlank() && normalizedPool.none { it.equals(normCustom, ignoreCase = true) }
+
+        if (hasCustom) {
+            val customResult = probe(normCustom, true)
+            if (customResult.first) {
+                return PoolResolution(normCustom, Health.ONLINE, customResult.second, isFallback = false)
             }
-            if (DEFAULT_SERVER.isNotBlank()) {
-                val fallback = probeHealth(DEFAULT_SERVER, DEFAULT_SERVER_TIMEOUT_MS)
-                effectiveIdleServerBase = DEFAULT_SERVER
-                _serverStatus.value = if (fallback.first) {
-                    ServerStatus(Health.ONLINE, fallback.second, isFallback = true)
-                } else {
-                    ServerStatus(Health.OFFLINE)
+            for (candidate in normalizedPool) {
+                val poolResult = probe(candidate, false)
+                if (poolResult.first) {
+                    return PoolResolution(candidate, Health.ONLINE, poolResult.second, isFallback = true)
                 }
-                return DEFAULT_SERVER
             }
-            effectiveIdleServerBase = custom
-            _serverStatus.value = ServerStatus(Health.OFFLINE)
-            return custom
+            return PoolResolution(
+                resolvedServer = primaryPool.ifBlank { normCustom },
+                health = Health.OFFLINE,
+                latencyMs = 0L,
+                isFallback = false,
+            )
         }
 
-        effectiveIdleServerBase = DEFAULT_SERVER
-        if (DEFAULT_SERVER.isBlank()) {
-            _serverStatus.value = ServerStatus(Health.OFFLINE)
-            return ""
-        }
-        val probe = probeHealth(DEFAULT_SERVER, DEFAULT_SERVER_TIMEOUT_MS)
-        _serverStatus.value = if (probe.first) {
-            ServerStatus(Health.ONLINE, probe.second)
+        val ordered = if (normCustom.isNotBlank()) {
+            listOf(normCustom) + normalizedPool.filterNot { it.equals(normCustom, ignoreCase = true) }
         } else {
-            ServerStatus(Health.OFFLINE)
+            normalizedPool
         }
-        return DEFAULT_SERVER
+        for (candidate in ordered) {
+            val poolResult = probe(candidate, false)
+            if (poolResult.first) {
+                return PoolResolution(candidate, Health.ONLINE, poolResult.second, isFallback = false)
+            }
+        }
+        return PoolResolution(primaryPool, Health.OFFLINE)
+    }
+
+    private fun hasDistinctCustomServer(): Boolean {
+        val custom = normalizeServerUrl(_customServer.value).getOrNull().orEmpty()
+        return custom.isNotBlank() && defaultServers.none { it.equals(custom, ignoreCase = true) }
+    }
+
+    private suspend fun resolveIdleServer(forceProbe: Boolean = false): String {
+        if (!forceProbe && _serverStatus.value.health == Health.ONLINE) return effectiveIdleServerBase
+        val resolution = resolveServerPoolConnection(
+            customServer = _customServer.value,
+            pool = defaultServers,
+        ) { server, isCustom ->
+            probeHealth(server, if (isCustom) CUSTOM_SERVER_TIMEOUT_MS else DEFAULT_SERVER_TIMEOUT_MS)
+        }
+        effectiveIdleServerBase = resolution.resolvedServer
+        _serverStatus.value = ServerStatus(resolution.health, resolution.latencyMs, resolution.isFallback)
+        return resolution.resolvedServer
     }
 
     private suspend fun probeHealth(server: String, timeoutMs: Long): Pair<Boolean, Long> {
@@ -896,7 +996,7 @@ internal object DesktopListenTogether {
         return online to if (online) (clock.nowMs() - started).coerceAtLeast(0L) else 0L
     }
 
-    private fun isEligibleForFallback(error: Throwable): Boolean = when (error) {
+    internal fun isEligibleForFallback(error: Throwable): Boolean = when (error) {
         is UnknownHostException,
         is ConnectException,
         is NoRouteToHostException,
@@ -957,7 +1057,7 @@ internal object DesktopListenTogether {
     private fun redact(text: String?): String {
         var out = text.orEmpty()
         if (out.isEmpty()) return out
-        listOf(DEFAULT_SERVER, _customServer.value)
+        (defaultServers + listOfNotNull(_customServer.value, activePartyServerBase))
             .filter { it.isNotBlank() }
             .forEach { out = out.replace(it, SERVER_PLACEHOLDER) }
         return out.replace(ABSOLUTE_URL, SERVER_PLACEHOLDER)

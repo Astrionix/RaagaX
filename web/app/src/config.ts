@@ -13,7 +13,7 @@ export const config = {
   /** Raaga's Listen Together primary server. */
   partyServerUrl: import.meta.env.VITE_PARTY_SERVER_URL || 'https://raagax.onrender.com',
   /** Raaga's Listen Together backup servers for automatic fallback. */
-  partyBackupServerUrls: (import.meta.env.VITE_PARTY_BACKUP_SERVER_URLS || 'https://raagax-qdfh.onrender.com,https://raagax-y8jx.onrender.com')
+  partyBackupServerUrls: (import.meta.env.VITE_PARTY_BACKUP_SERVER_URLS || 'https://raagax-y8jx.onrender.com')
     .split(',')
     .map((s: string) => s.trim())
     .filter(Boolean),

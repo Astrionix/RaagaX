@@ -49,8 +49,14 @@ val lastfmSecret: String = (
 val listenTogetherServer: String = (
     localProps.getProperty("LISTEN_TOGETHER_SERVER")
         ?: System.getenv("LISTEN_TOGETHER_SERVER")
-        ?: "https://raagax-qdfh.onrender.com"
+        ?: "https://raagax-y8jx.onrender.com"
     ).trim().trimEnd('/')
+
+val listenTogetherBackupServers: String = (
+    localProps.getProperty("LISTEN_TOGETHER_BACKUP_SERVERS")
+        ?: System.getenv("LISTEN_TOGETHER_BACKUP_SERVERS")
+        ?: "https://raagax.onrender.com"
+    ).trim()
 
 val losslessUserAgent: String = (
     localProps.getProperty("LOSSLESS_USER_AGENT")
@@ -101,6 +107,11 @@ android {
             "String",
             "LISTEN_TOGETHER_SERVER",
             "\"${listenTogetherServer.replace("\\", "\\\\").replace("\"", "\\\"")}\"",
+        )
+        buildConfigField(
+            "String",
+            "LISTEN_TOGETHER_BACKUP_SERVERS",
+            "\"${listenTogetherBackupServers.replace("\\", "\\\\").replace("\"", "\\\"")}\"",
         )
         // The TV APKs share a GitHub release with the phone ones and are told
         // apart by name (RaagaTV-v1.8.apk, RaagaTV-v1.8_x86_64.apk), so

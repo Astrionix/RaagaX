@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ServerClock } from './clock';
+import { DEFAULT_SERVERS } from './listenTogether';
 import { cleanCode, inviteUrl, parseInvite } from './invite';
 import { EMPTY_PLAYBACK, type PartyMember, type PartyQueue, type PartyTrack } from './models';
 import { autoplaySupplierId, detectSingleMove, partyQueueIndexOf, partyUpcomingAfter } from './queueReading';
@@ -123,5 +124,11 @@ describe('invites', () => {
   it('links to a custom server’s own invite page', () => {
     expect(inviteUrl('ab12cd', null)).toBe('https://web.raaga.me/invite/AB12CD');
     expect(inviteUrl('AB12CD', 'https://jam.example.com/')).toBe('https://jam.example.com/invite/AB12CD');
+  });
+
+  it('uses live Render servers without suspended qdfh host', () => {
+    expect(DEFAULT_SERVERS.some((u) => u.includes('raagax-qdfh.onrender.com'))).toBe(false);
+    expect(DEFAULT_SERVERS).toContain('https://raagax.onrender.com');
+    expect(DEFAULT_SERVERS).toContain('https://raagax-y8jx.onrender.com');
   });
 });

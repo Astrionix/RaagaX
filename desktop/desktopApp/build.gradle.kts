@@ -58,6 +58,7 @@ val desktopModuleIndexUrl = localProperty("MODULE_INDEX_URL")
 // Last.fm signs every request with these, so signing in from inside the app
 // needs them at hand. Supplied locally and never committed, as on Android.
 val listenTogetherServer = localProperty("LISTEN_TOGETHER_SERVER")
+val listenTogetherBackupServers = localProperty("LISTEN_TOGETHER_BACKUP_SERVERS")
 val lastfmApiKey = localProperty("LASTFM_API_KEY")
 val lastfmSecret = localProperty("LASTFM_SECRET")
 
@@ -453,6 +454,7 @@ val windowsPortableAssemble by tasks.registering {
     val lastfmKey = lastfmApiKey
     val lastfmSharedSecret = lastfmSecret
     val listenTogether = listenTogetherServer
+    val listenTogetherBackups = listenTogetherBackupServers
     val mainClass = composeMainClass
     // Declared, not implied.
     inputs.file(appJar)
@@ -461,6 +463,7 @@ val windowsPortableAssemble by tasks.registering {
     inputs.property("moduleIndex", moduleIndex)
     inputs.property("lastfm", lastfmKey.isNotBlank())
     inputs.property("listenTogether", listenTogether)
+    inputs.property("listenTogetherBackups", listenTogetherBackups)
     inputs.property("mainClass", mainClass)
     outputs.dir(stage)
     doLast {
@@ -498,6 +501,9 @@ val windowsPortableAssemble by tasks.registering {
                 }
                 if (listenTogether.isNotBlank()) {
                     append(" -Draaga.listentogether.server=$listenTogether")
+                }
+                if (listenTogetherBackups.isNotBlank()) {
+                    append(" -Draaga.listentogether.backups=$listenTogetherBackups")
                 }
                 appendLine(" -cp \"%HERE%lib\\*\" $mainClass %*")
                 appendLine("endlocal")
@@ -542,6 +548,9 @@ val windowsPortableAssemble by tasks.registering {
                             }
                             if (listenTogether.isNotBlank()) {
                                 append("-Draaga.listentogether.server=$listenTogether ")
+                            }
+                            if (listenTogetherBackups.isNotBlank()) {
+                                append("-Draaga.listentogether.backups=$listenTogetherBackups ")
                             }
                         }.replace("\\", "\\\\").replace("\"", "\\\"")
                     }";
@@ -692,6 +701,9 @@ compose.desktop {
         }
         if (listenTogetherServer.isNotBlank()) {
             jvmArgs("-Draaga.listentogether.server=$listenTogetherServer")
+        }
+        if (listenTogetherBackupServers.isNotBlank()) {
+            jvmArgs("-Draaga.listentogether.backups=$listenTogetherBackupServers")
         }
 
         buildTypes.release.proguard {

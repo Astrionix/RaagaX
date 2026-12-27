@@ -49,4 +49,4 @@ services:
       - key: VITE_PARTY_SERVER_URL
         value: https://raagax.onrender.com
       - key: VITE_PARTY_BACKUP_SERVER_URLS
-        value: https://raagax-qdfh.onrender.com,https://raagax-y8jx.onrender.com
+        value: https://raagax-y8jx.onrender.com

@@ -397,7 +397,7 @@ object ListenTogether {
                 }
             }
         }
-    }.ifEmpty { listOf("https://raagax-qdfh.onrender.com", "https://raagax-y8jx.onrender.com") }
+    }.ifEmpty { listOf("https://raagax-y8jx.onrender.com", "https://raagax.onrender.com") }
 
     val defaultServer: String = defaultServers.first()
 
@@ -606,12 +606,17 @@ object ListenTogether {
             probeDefault = { probeHealthWithLatency(defaultServer, DEFAULT_SERVER_TIMEOUT_MS) },
         )
 
-        if (custom.isBlank() && state is ServerConnectionState.Offline && defaultServers.size > 1) {
+        if (state is ServerConnectionState.Offline && defaultServers.size > 1) {
+            val hasCustom = custom.isNotBlank() && custom != defaultServer
             for (backup in defaultServers.drop(1)) {
                 val probe = probeHealthWithLatency(backup, DEFAULT_SERVER_TIMEOUT_MS)
                 if (probe.isOnline) {
                     effectiveServer = backup
-                    state = ServerConnectionState.DefaultOnline(probe.latencyMs)
+                    state = if (hasCustom) {
+                        ServerConnectionState.CustomFallback(probe.latencyMs)
+                    } else {
+                        ServerConnectionState.DefaultOnline(probe.latencyMs)
+                    }
                     break
                 }
             }
@@ -744,7 +749,9 @@ object ListenTogether {
         val rawSaved = prefs.getString(KEY_SERVER, null)?.trim().orEmpty()
         val normalizedSaved = when (val res = parseAndNormalizeServerUrl(rawSaved)) {
             is ServerUrlValidationResult.Valid -> {
-                if (res.normalizedUrl.equals("https://raagax.onrender.com", ignoreCase = true)) {
+                if (res.normalizedUrl.equals("https://raagax-qdfh.onrender.com", ignoreCase = true) ||
+                    res.normalizedUrl.equals("https://raagax.onrender.com", ignoreCase = true)
+                ) {
                     prefs.edit().remove(KEY_SERVER).apply()
                     ""
                 } else {

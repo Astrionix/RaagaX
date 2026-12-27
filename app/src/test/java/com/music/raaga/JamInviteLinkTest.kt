@@ -610,5 +610,21 @@ class JamInviteLinkTest {
         assertEquals("Job A's late publication must be dropped", "https://server-b.example.com", currentEffective)
         assertEquals(ServerConnectionState.CustomOnline(25L), currentState)
     }
+
+    @Test
+    fun `default server pool uses live render hosts without suspended qdfh host`() {
+        assertFalse(
+            "Suspended raagax-qdfh.onrender.com must not remain in default pool",
+            ListenTogether.defaultServers.any { it.contains("raagax-qdfh.onrender.com", ignoreCase = true) },
+        )
+        assertTrue(
+            "Primary pool must include live https://raagax-y8jx.onrender.com",
+            ListenTogether.defaultServers.contains("https://raagax-y8jx.onrender.com"),
+        )
+        assertTrue(
+            "Backup pool must include live https://raagax.onrender.com",
+            ListenTogether.defaultServers.contains("https://raagax.onrender.com"),
+        )
+    }
 }
 
