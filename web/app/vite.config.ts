@@ -19,7 +19,7 @@ function devExtensionId(): string {
 function ensurePartyServer(mode: string): void {
   const env = loadEnv(mode, fileURLToPath(new URL('.', import.meta.url)), 'VITE_');
   if (!env.VITE_PARTY_SERVER_URL?.trim() && !process.env.VITE_PARTY_SERVER_URL?.trim()) {
-    process.env.VITE_PARTY_SERVER_URL = 'https://raaga-jam.padalalmrreddy.workers.dev';
+    process.env.VITE_PARTY_SERVER_URL = 'https://raagax.onrender.com';
   }
 }
 
@@ -208,17 +208,17 @@ export default defineConfig(({ command, mode }) => {
       strictPort: true,
       proxy: {
         '/api/parties': {
-          target: 'https://raaga-jam.padalalmrreddy.workers.dev',
+          target: 'https://raagax.onrender.com',
           changeOrigin: true,
           secure: true,
         },
         '/api/time': {
-          target: 'https://raaga-jam.padalalmrreddy.workers.dev',
+          target: 'https://raagax.onrender.com',
           changeOrigin: true,
           secure: true,
         },
         '/ws/parties': {
-          target: 'https://raaga-jam.padalalmrreddy.workers.dev',
+          target: 'https://raagax.onrender.com',
           changeOrigin: true,
           secure: true,
           ws: true,

@@ -612,26 +612,17 @@ class JamInviteLinkTest {
     }
 
     @Test
-    fun `default server pool uses Cloudflare Worker primary with live Render backups`() {
-        assertFalse(
-            "Suspended raagax-qdfh.onrender.com must not remain in default pool",
-            ListenTogether.defaultServers.any { it.contains("raagax-qdfh.onrender.com", ignoreCase = true) },
-        )
+    fun `default server pool uses single Render server with no fallbacks`() {
         assertEquals(
-            "Primary server must be Cloudflare Jam Worker",
-            "https://raaga-jam.padalalmrreddy.workers.dev",
+            "Primary server must be https://raagax.onrender.com",
+            "https://raagax.onrender.com",
             ListenTogether.defaultServer,
         )
-        assertTrue(
-            "Backup pool must include live https://raagax-y8jx.onrender.com",
-            ListenTogether.defaultServers.contains("https://raagax-y8jx.onrender.com"),
+        assertEquals(
+            "Default server pool must contain only the single Render server without fallbacks",
+            listOf("https://raagax.onrender.com"),
+            ListenTogether.defaultServers,
         )
-        assertTrue(
-            "Backup pool must include live https://raagax.onrender.com",
-            ListenTogether.defaultServers.contains("https://raagax.onrender.com"),
-        )
-        val cfInvite = JamInviteLink.parseInvite("https://raaga-jam.padalalmrreddy.workers.dev/invite/ABC123")
-        assertEquals("https://raaga-jam.padalalmrreddy.workers.dev", cfInvite?.serverUrl)
     }
 }
 

@@ -49,13 +49,13 @@ val lastfmSecret: String = (
 val listenTogetherServer: String = (
     localProps.getProperty("LISTEN_TOGETHER_SERVER")
         ?: System.getenv("LISTEN_TOGETHER_SERVER")
-        ?: "https://raaga-jam.padalalmrreddy.workers.dev"
+        ?: "https://raagax.onrender.com"
     ).trim().trimEnd('/')
 
 val listenTogetherBackupServers: String = (
     localProps.getProperty("LISTEN_TOGETHER_BACKUP_SERVERS")
         ?: System.getenv("LISTEN_TOGETHER_BACKUP_SERVERS")
-        ?: "https://raagax-y8jx.onrender.com,https://raagax.onrender.com"
+        ?: ""
     ).trim()
 
 val losslessUserAgent: String = (

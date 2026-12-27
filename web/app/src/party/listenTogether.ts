@@ -43,7 +43,7 @@ export const DEFAULT_SERVERS: string[] = [
 ].filter((url): url is string => !!url && url.length > 0);
 
 /** Primary default server (first in pool). */
-export const DEFAULT_SERVER = DEFAULT_SERVERS[0] ?? 'https://raaga-jam.padalalmrreddy.workers.dev';
+export const DEFAULT_SERVER = DEFAULT_SERVERS[0] ?? 'https://raagax.onrender.com';
 export const MAX_UPCOMING = 25;
 const PING_INTERVAL_MS = 15_000;
 const REPORT_INTERVAL_MS = 10_000;

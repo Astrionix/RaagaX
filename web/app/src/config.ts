@@ -11,9 +11,9 @@ export const config = {
   /** Raaga's Discord community server invite. */
   discordCommunityUrl: import.meta.env.VITE_DISCORD_COMMUNITY_URL || 'https://discord.gg/yGV2HqhSk',
   /** Raaga's Listen Together primary server. */
-  partyServerUrl: import.meta.env.VITE_PARTY_SERVER_URL || 'https://raaga-jam.padalalmrreddy.workers.dev',
-  /** Raaga's Listen Together backup servers for automatic fallback. */
-  partyBackupServerUrls: (import.meta.env.VITE_PARTY_BACKUP_SERVER_URLS || 'https://raagax-y8jx.onrender.com,https://raagax.onrender.com')
+  partyServerUrl: import.meta.env.VITE_PARTY_SERVER_URL || 'https://raagax.onrender.com',
+  /** Optional backup servers (disabled by default so all clients stay on one server). */
+  partyBackupServerUrls: (import.meta.env.VITE_PARTY_BACKUP_SERVER_URLS || '')
     .split(',')
     .map((s: string) => s.trim())
     .filter(Boolean),

@@ -397,13 +397,7 @@ object ListenTogether {
                 }
             }
         }
-    }.ifEmpty {
-        listOf(
-            "https://raaga-jam.padalalmrreddy.workers.dev",
-            "https://raagax-y8jx.onrender.com",
-            "https://raagax.onrender.com",
-        )
-    }
+    }.ifEmpty { listOf("https://raagax.onrender.com") }
 
     val defaultServer: String = defaultServers.first()
 
@@ -756,6 +750,8 @@ object ListenTogether {
         val normalizedSaved = when (val res = parseAndNormalizeServerUrl(rawSaved)) {
             is ServerUrlValidationResult.Valid -> {
                 if (res.normalizedUrl.equals("https://raagax-qdfh.onrender.com", ignoreCase = true) ||
+                    res.normalizedUrl.equals("https://raagax-y8jx.onrender.com", ignoreCase = true) ||
+                    res.normalizedUrl.equals("https://raaga-jam.padalalmrreddy.workers.dev", ignoreCase = true) ||
                     res.normalizedUrl.equals("https://raagax.onrender.com", ignoreCase = true)
                 ) {
                     prefs.edit().remove(KEY_SERVER).apply()

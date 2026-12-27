@@ -36,17 +36,15 @@ class DesktopListenTogetherTest {
     }
 
     @Test
-    fun `default server pool uses Cloudflare Worker primary and live Render backups`() {
-        assertFalse(
-            DesktopListenTogether.defaultServers.any { it.contains("raagax-qdfh.onrender.com", ignoreCase = true) },
-            "Suspended raagax-qdfh.onrender.com must not be in defaultServers",
-        )
+    fun `default server pool uses single Render server with no fallbacks`() {
         assertEquals(
-            "https://raaga-jam.padalalmrreddy.workers.dev",
+            "https://raagax.onrender.com",
             DesktopListenTogether.DEFAULT_SERVER,
         )
-        assertTrue(DesktopListenTogether.defaultServers.contains("https://raagax-y8jx.onrender.com"))
-        assertTrue(DesktopListenTogether.defaultServers.contains("https://raagax.onrender.com"))
+        assertEquals(
+            listOf("https://raagax.onrender.com"),
+            DesktopListenTogether.defaultServers,
+        )
 
         val customPool = DesktopListenTogether.buildDefaultServerPool(
             configuredPrimary = " https://primary.example.com/ ",
