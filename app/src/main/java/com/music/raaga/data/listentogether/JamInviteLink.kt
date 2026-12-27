@@ -140,7 +140,7 @@ object JamInviteLink {
     private fun isAllowedHost(host: String, hasExplicitServerParam: Boolean): Boolean {
         if (host.isBlank()) return false
         if (host == HOST || host == "raaga.me" || host == "web.raaga.me" || host == "raaga.app") return true
-        if (host.endsWith(".onrender.com") || host == "onrender.com") return true
+        if (host.endsWith(".onrender.com") || host == "onrender.com" || host.endsWith(".workers.dev")) return true
         if (isLocalHost(host)) return true
         if (hasExplicitServerParam) return true
         for (server in ListenTogether.defaultServers) {

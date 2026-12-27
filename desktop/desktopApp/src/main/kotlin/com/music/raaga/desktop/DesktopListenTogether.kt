@@ -121,6 +121,7 @@ internal object DesktopListenTogether {
     }
 
     internal val MANAGED_DEFAULT_SERVERS: List<String> = listOf(
+        "https://raaga-jam.padalalmrreddy.workers.dev",
         "https://raagax-y8jx.onrender.com",
         "https://raagax.onrender.com",
     )

@@ -36,10 +36,14 @@ class DesktopListenTogetherTest {
     }
 
     @Test
-    fun `default server pool excludes suspended qdfh host and includes live backups`() {
+    fun `default server pool uses Cloudflare Worker primary and live Render backups`() {
         assertFalse(
             DesktopListenTogether.defaultServers.any { it.contains("raagax-qdfh.onrender.com", ignoreCase = true) },
             "Suspended raagax-qdfh.onrender.com must not be in defaultServers",
+        )
+        assertEquals(
+            "https://raaga-jam.padalalmrreddy.workers.dev",
+            DesktopListenTogether.DEFAULT_SERVER,
         )
         assertTrue(DesktopListenTogether.defaultServers.contains("https://raagax-y8jx.onrender.com"))
         assertTrue(DesktopListenTogether.defaultServers.contains("https://raagax.onrender.com"))

@@ -126,9 +126,10 @@ describe('invites', () => {
     expect(inviteUrl('AB12CD', 'https://jam.example.com/')).toBe('https://jam.example.com/invite/AB12CD');
   });
 
-  it('uses live Render servers without suspended qdfh host', () => {
+  it('uses Cloudflare Worker primary and live Render backups without suspended qdfh host', () => {
     expect(DEFAULT_SERVERS.some((u) => u.includes('raagax-qdfh.onrender.com'))).toBe(false);
-    expect(DEFAULT_SERVERS).toContain('https://raagax.onrender.com');
+    expect(DEFAULT_SERVERS[0]).toBe('https://raaga-jam.padalalmrreddy.workers.dev');
     expect(DEFAULT_SERVERS).toContain('https://raagax-y8jx.onrender.com');
+    expect(DEFAULT_SERVERS).toContain('https://raagax.onrender.com');
   });
 });

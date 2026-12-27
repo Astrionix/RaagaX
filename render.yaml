@@ -47,6 +47,6 @@ services:
         destination: /index.html
     envVars:
       - key: VITE_PARTY_SERVER_URL
-        value: https://raagax.onrender.com
+        value: https://raaga-jam.padalalmrreddy.workers.dev
       - key: VITE_PARTY_BACKUP_SERVER_URLS
-        value: https://raagax-y8jx.onrender.com
+        value: https://raagax-y8jx.onrender.com,https://raagax.onrender.com
