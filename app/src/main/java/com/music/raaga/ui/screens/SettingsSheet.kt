@@ -114,8 +114,18 @@ import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.Tv
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import com.music.raaga.data.connect.AndroidConnect
+import com.music.raaga.data.connect.ConnectPeer
+import com.music.raaga.data.connect.LanConnect
+import com.music.raaga.data.connect.PairedDevice
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.VerticalAlignBottom
@@ -276,7 +286,7 @@ enum class SettingsCategory(
     FONTS_AND_ICONS(R.string.settings_group_fonts_icons, Icons.Rounded.TextFields, Color(0xFFF43F5E)),
     LYRICS(R.string.settings_lyrics, Icons.AutoMirrored.Rounded.Notes, Color(0xFF06B6D4)),
     CONTENT_PREFERENCES(R.string.settings_home_content, Icons.Rounded.Home, Color(0xFFF97316)),
-    DEVICES_AND_CONNECT(R.string.settings_devices_connect, Icons.Rounded.Devices, Color(0xFF14B8A6)),
+    DEVICES_AND_CONNECT(R.string.connect_to_pc, Icons.Rounded.Laptop, Color(0xFF14B8A6)),
     STORAGE(R.string.settings_storage_cache, Icons.Rounded.Storage, Color(0xFF64748B)),
     YOUR_DATA(R.string.settings_backup_listening_data, Icons.Rounded.Backup, Color(0xFF0EA5E9)),
     BACKUP_AND_RESTORE(R.string.backup_and_restore, Icons.Rounded.Cloud, Color(0xFF0EA5E9)),
@@ -463,6 +473,31 @@ fun SettingsScreen(
     // Read here so the row can say "In a party · ABC123" rather than making
     // somebody open the screen to find out whether they are still in one.
     val party by ListenTogether.state.collectAsStateWithLifecycle()
+
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            AndroidConnect.init(context)
+        }
+    }
+    val connectEnabled by LanConnect.enabled.collectAsStateWithLifecycle()
+    val connectName by LanConnect.name.collectAsStateWithLifecycle()
+    val connectPaired by LanConnect.paired.collectAsStateWithLifecycle()
+    val connectPeers by LanConnect.peers.collectAsStateWithLifecycle()
+    val connectActiveRemote by LanConnect.activeRemoteDevice.collectAsStateWithLifecycle()
+    val connectBoundPort by LanConnect.boundPort.collectAsStateWithLifecycle()
+    val connectAddressHint by androidx.compose.runtime.produceState<String?>(null, connectEnabled, connectBoundPort) {
+        value = if (!connectEnabled || connectBoundPort <= 0) {
+            null
+        } else {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                LanConnect.localAddressHint()
+            }
+        }
+    }
+    val visibleDeviceName = remember(connectName) { resolveConnectVisibleName(connectName) }
+    var editingConnectName by remember { mutableStateOf(false) }
+    var editedConnectName by remember(visibleDeviceName) { mutableStateOf(visibleDeviceName) }
+    var forgettingPairedDevice by remember { mutableStateOf<PairedDevice?>(null) }
 
     // Filters the rows below — see [SettingsSearch]. Blank shows everything,
     // exactly as if the field weren't there.
@@ -676,6 +711,25 @@ fun SettingsScreen(
                         badge = party.members.size.takeIf { party.inParty && it > 1 }?.toString(),
                         onClick = onListenTogether,
                     )
+                }
+                if (!searching) {
+                    val connectToPcTitle = stringResource(R.string.connect_to_pc)
+                    row(connectToPcTitle, "connect", "pc", "web", "lan", "devices") {
+                        SettingsRow(
+                            icon = Icons.Rounded.Laptop,
+                            badgeColor = Color(0xFF14B8A6),
+                            title = connectToPcTitle,
+                            subtitle = formatConnectHeroSubtitle(
+                                enabled = connectEnabled,
+                                visibleName = visibleDeviceName,
+                                addressHint = connectAddressHint,
+                                activeRemoteName = connectActiveRemote?.name,
+                                connectedPeerCount = connectPeers.size,
+                            ),
+                            badge = connectPeers.size.takeIf { it > 0 }?.toString(),
+                            onClick = { onActiveCategoryChange(SettingsCategory.DEVICES_AND_CONNECT) },
+                        )
+                    }
                 }
             }
         }
@@ -2601,68 +2655,22 @@ fun SettingsScreen(
     }
 
     if (shows(SettingsCategory.DEVICES_AND_CONNECT)) {
-        SearchableSettingsGroup(
-            search,
-            header = stringResource(R.string.settings_devices_connect),
-        ) {
-            row("Connect to PC", "connect", "pc", "web", "ip", "port", "lan", "devices") {
-                val connectEnabled by com.music.raaga.data.connect.LanConnect.enabled.collectAsStateWithLifecycle()
-                val boundPort by com.music.raaga.data.connect.LanConnect.boundPort.collectAsStateWithLifecycle()
-                val peers by com.music.raaga.data.connect.LanConnect.peers.collectAsStateWithLifecycle()
-                val activeRemote by com.music.raaga.data.connect.LanConnect.activeRemoteDevice.collectAsStateWithLifecycle()
-                val addressHint by androidx.compose.runtime.produceState<String?>(null, connectEnabled, boundPort) {
-                    value = if (!connectEnabled || boundPort <= 0) null
-                    else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        com.music.raaga.data.connect.LanConnect.localAddressHint()
-                    }
-                }
-                SettingsRow(
-                    icon = Icons.Rounded.Laptop,
-                    title = "Connect to PC & Web (LAN)",
-                    subtitle = when {
-                        activeRemote != null -> "Connected to ${activeRemote!!.name}"
-                        peers.isNotEmpty() -> "${peers.size} device connected • ${addressHint ?: "LAN"}"
-                        addressHint != null -> "Listening at $addressHint • Tap for Web/PC Connect"
-                        connectEnabled -> "Listening on LAN • Tap to view or pair devices"
-                        else -> "Turned off • Tap to enable Connect"
-                    },
-                    onClick = onConnectDevices,
-                )
-            }
-            val connectDiscoveryTitle = stringResource(R.string.raaga_connect_auto_discovery)
-            row(connectDiscoveryTitle, "connect", "auto discovery", "remote", "broadcast", "lan") {
-                SettingsRow(
-                    icon = Icons.Rounded.Radar,
-                    title = connectDiscoveryTitle,
-                    subtitle = stringResource(R.string.raaga_connect_auto_discovery_subtitle),
-                    trailing = {
-                        Switch(
-                            checked = raagaConnectAutoDiscovery,
-                            onCheckedChange = com.music.raaga.data.connect.LanConnect::setAutoDiscovery,
-                            colors = settingsSwitchColors(),
-                        )
-                    },
-                    onClick = { com.music.raaga.data.connect.LanConnect.setAutoDiscovery(!raagaConnectAutoDiscovery) },
-                )
-            }
-            val downloadPcTitle = stringResource(R.string.connect_download_pc)
-            row(downloadPcTitle, "download", "pc", "desktop", "windows", "macos", "linux", "mac") {
-                val context = LocalContext.current
-                SettingsRow(
-                    icon = Icons.Rounded.Download,
-                    title = downloadPcTitle,
-                    subtitle = stringResource(R.string.connect_download_pc_subtitle),
-                    onClick = {
-                        runCatching {
-                            context.startActivity(
-                                Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://raaga.me"))
-                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                            )
-                        }
-                    },
-                )
-            }
-        }
+        ConnectToPcSettingsSections(
+            search = search,
+            connectEnabled = connectEnabled,
+            visibleName = visibleDeviceName,
+            addressHint = connectAddressHint,
+            peers = connectPeers,
+            paired = connectPaired,
+            activeRemote = connectActiveRemote,
+            raagaConnectAutoDiscovery = raagaConnectAutoDiscovery,
+            onConnectDevices = onConnectDevices,
+            onRenameDevice = {
+                editedConnectName = visibleDeviceName
+                editingConnectName = true
+            },
+            onForgetPaired = { forgettingPairedDevice = it },
+        )
     }
 
     if (shows(SettingsCategory.LOCAL_MUSIC)) {
@@ -3287,6 +3295,84 @@ if (shows(SettingsCategory.SOFTWARE_UPDATE)) {
             },
             dismissButton = {
                 TextButton(onClick = { showPerformanceWarning = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+    }
+
+    if (editingConnectName) {
+        AlertDialog(
+            onDismissRequest = { editingConnectName = false },
+            title = { Text(stringResource(R.string.connect_visible_as_dialog_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = stringResource(R.string.connect_visible_as_dialog_message),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = editedConnectName,
+                        onValueChange = { if (it.length <= 60) editedConnectName = it },
+                        singleLine = true,
+                        label = { Text(stringResource(R.string.connect_visible_as_hint)) },
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.Words,
+                            imeAction = ImeAction.Done,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (connectName.isNotBlank()) {
+                        TextButton(
+                            onClick = {
+                                LanConnect.rename(null)
+                                editingConnectName = false
+                            },
+                        ) {
+                            Text(stringResource(R.string.connect_visible_as_reset))
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        LanConnect.rename(editedConnectName.trim().takeIf { it.isNotEmpty() })
+                        editingConnectName = false
+                    },
+                ) {
+                    Text(stringResource(R.string.connect_save))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingConnectName = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+    }
+
+    forgettingPairedDevice?.let { device ->
+        AlertDialog(
+            onDismissRequest = { forgettingPairedDevice = null },
+            title = { Text(stringResource(R.string.connect_forget_device_title)) },
+            text = { Text(stringResource(R.string.connect_forget_device_message, device.name)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        LanConnect.forget(device.id)
+                        forgettingPairedDevice = null
+                    },
+                ) {
+                    Text(
+                        text = stringResource(R.string.connect_forget_action),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { forgettingPairedDevice = null }) {
                     Text(stringResource(R.string.cancel))
                 }
             },
@@ -4256,15 +4342,13 @@ private fun SettingsCategoryList(
 
     // Group 5: Devices & Data
     SettingsGroup(header = stringResource(R.string.settings_group_devices_data)) {
-        CategoryRow(SettingsCategory.DEVICES_AND_CONNECT)
         if (watchAvailable) {
-            RowDivider(startInset = BADGE_TEXT_INSET)
             WearOsSettingsRow(
                 onClick = onWearOs,
                 badgeColor = Color(0xFF6366F1),
             )
+            RowDivider(startInset = BADGE_TEXT_INSET)
         }
-        RowDivider(startInset = BADGE_TEXT_INSET)
         CategoryRow(SettingsCategory.STORAGE)
         RowDivider(startInset = BADGE_TEXT_INSET)
         CategoryRow(SettingsCategory.YOUR_DATA)
@@ -5442,4 +5526,216 @@ private fun bitPerfectSubtitle(mode: BitPerfectMode, status: BitPerfectOutput.St
         }
     }
     else -> stringResource(R.string.bit_perfect_status_waiting)
+}
+
+internal fun resolveConnectVisibleName(
+    configuredName: String,
+    fallbackModel: String = Build.MODEL.orEmpty(),
+): String = configuredName.trim().ifEmpty { fallbackModel.trim().ifEmpty { "This phone" } }
+
+internal fun formatConnectHeroSubtitle(
+    enabled: Boolean,
+    visibleName: String,
+    addressHint: String?,
+    activeRemoteName: String?,
+    connectedPeerCount: Int,
+): String = when {
+    activeRemoteName != null -> "Connected to $activeRemoteName"
+    !enabled -> "Turned off"
+    connectedPeerCount > 0 -> {
+        val noun = if (connectedPeerCount == 1) "device" else "devices"
+        "$connectedPeerCount $noun connected · Visible as $visibleName"
+    }
+    addressHint != null -> "Visible as $visibleName · $addressHint"
+    else -> "Visible as $visibleName"
+}
+
+internal fun formatConnectToPcSubtitle(
+    enabled: Boolean,
+    addressHint: String?,
+    activeRemoteName: String?,
+    connectedPeerCount: Int,
+): String = when {
+    activeRemoteName != null -> "Connected to $activeRemoteName"
+    !enabled -> "Turned off"
+    connectedPeerCount > 0 && addressHint != null -> {
+        val noun = if (connectedPeerCount == 1) "device" else "devices"
+        "$connectedPeerCount $noun connected · $addressHint"
+    }
+    connectedPeerCount > 0 -> {
+        val noun = if (connectedPeerCount == 1) "device" else "devices"
+        "$connectedPeerCount $noun connected"
+    }
+    addressHint != null -> "Listening at $addressHint"
+    else -> "Listening on LAN"
+}
+
+internal fun formatPairedDeviceStatus(
+    isActive: Boolean,
+    peerPlayingTitle: String?,
+    isOnline: Boolean,
+): String = when {
+    isActive -> "Playing here · Remote active"
+    isOnline && !peerPlayingTitle.isNullOrBlank() -> "Playing $peerPlayingTitle · Tap to control"
+    isOnline -> "Online on LAN · Tap to open"
+    else -> "Not on this network"
+}
+
+@Composable
+private fun ConnectToPcSettingsSections(
+    search: SettingsSearch,
+    connectEnabled: Boolean,
+    visibleName: String,
+    addressHint: String?,
+    peers: List<ConnectPeer>,
+    paired: List<PairedDevice>,
+    activeRemote: ConnectPeer?,
+    raagaConnectAutoDiscovery: Boolean,
+    onConnectDevices: () -> Unit,
+    onRenameDevice: () -> Unit,
+    onForgetPaired: (PairedDevice) -> Unit,
+) {
+    val connectToPcTitle = stringResource(R.string.connect_to_pc)
+    val visibleAsTitle = stringResource(R.string.connect_visible_as)
+    val visibleAsSubtitle = stringResource(R.string.connect_visible_as_subtitle)
+    val pairedHeader = stringResource(R.string.connect_paired_devices)
+
+    SearchableSettingsGroup(
+        search = search,
+        header = connectToPcTitle,
+        dividerInset = BADGE_TEXT_INSET,
+    ) {
+        row(connectToPcTitle, "connect", "pc", "web", "ip", "port", "lan", "devices", addressHint) {
+            SettingsRow(
+                icon = Icons.Rounded.Laptop,
+                badgeColor = Color(0xFF14B8A6),
+                title = connectToPcTitle,
+                subtitle = formatConnectToPcSubtitle(
+                    enabled = connectEnabled,
+                    addressHint = addressHint,
+                    activeRemoteName = activeRemote?.name,
+                    connectedPeerCount = peers.size,
+                ),
+                trailing = {
+                    Switch(
+                        checked = connectEnabled,
+                        onCheckedChange = LanConnect::setEnabled,
+                        colors = settingsSwitchColors(),
+                    )
+                },
+                onClick = { LanConnect.setEnabled(!connectEnabled) },
+            )
+        }
+        row(visibleAsTitle, visibleAsSubtitle, visibleName, "name", "visible", "device name", "rename", "connect", "pc") {
+            SettingsRow(
+                icon = Icons.Rounded.PhoneAndroid,
+                badgeColor = Color(0xFF0EA5E9),
+                title = visibleAsTitle,
+                subtitle = visibleAsSubtitle,
+                value = visibleName,
+                onClick = onRenameDevice,
+            )
+        }
+        val connectDiscoveryTitle = stringResource(R.string.raaga_connect_auto_discovery)
+        row(connectDiscoveryTitle, "connect", "auto discovery", "remote", "broadcast", "lan") {
+            SettingsRow(
+                icon = Icons.Rounded.Radar,
+                badgeColor = Color(0xFF6366F1),
+                title = connectDiscoveryTitle,
+                subtitle = stringResource(R.string.raaga_connect_auto_discovery_subtitle),
+                trailing = {
+                    Switch(
+                        checked = raagaConnectAutoDiscovery,
+                        onCheckedChange = LanConnect::setAutoDiscovery,
+                        colors = settingsSwitchColors(),
+                    )
+                },
+                onClick = { LanConnect.setAutoDiscovery(!raagaConnectAutoDiscovery) },
+            )
+        }
+    }
+
+    if (paired.isNotEmpty()) {
+        SearchableSettingsGroup(
+            search = search,
+            header = pairedHeader,
+            dividerInset = BADGE_TEXT_INSET,
+        ) {
+            paired.forEach { device ->
+                val peer = peers.firstOrNull { it.id == device.id }
+                val isOnline = peer != null
+                val isActive = activeRemote?.id == device.id
+                val displayName = peer?.name ?: device.name
+                val playingTitle = peer?.state?.track?.takeIf { peer.state.active }?.title
+                val icon = when (device.form.lowercase(Locale.ROOT)) {
+                    "phone", "tablet" -> Icons.Rounded.PhoneAndroid
+                    "tv" -> Icons.Rounded.Tv
+                    else -> Icons.Rounded.Laptop
+                }
+                row(displayName, "paired", "device", "pc", "connect", device.platform) {
+                    SettingsRow(
+                        icon = icon,
+                        badgeColor = if (isOnline) SettingsGreen else Color(0xFF64748B),
+                        title = displayName,
+                        badge = stringResource(R.string.connected).takeIf { isActive },
+                        subtitle = formatPairedDeviceStatus(
+                            isActive = isActive,
+                            peerPlayingTitle = playingTitle,
+                            isOnline = isOnline,
+                        ),
+                        trailing = {
+                            IconButton(onClick = { onForgetPaired(device) }) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = stringResource(R.string.connect_forget_action),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        },
+                        onClick = {
+                            if (isOnline && !isActive) {
+                                LanConnect.selectPeer(device.id)
+                            }
+                            onConnectDevices()
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    SearchableSettingsGroup(
+        search = search,
+        footer = if (paired.isEmpty()) stringResource(R.string.connect_pairing_footer) else null,
+        dividerInset = BADGE_TEXT_INSET,
+    ) {
+        val openConnectTitle = stringResource(R.string.connect_open_controls)
+        row(openConnectTitle, "connect", "output", "speaker", "cast", "audio", "devices") {
+            SettingsRow(
+                icon = Icons.Rounded.Devices,
+                badgeColor = Color(0xFF10B981),
+                title = openConnectTitle,
+                subtitle = stringResource(R.string.connect_open_controls_subtitle),
+                onClick = onConnectDevices,
+            )
+        }
+        val downloadPcTitle = stringResource(R.string.connect_download_pc)
+        row(downloadPcTitle, "download", "pc", "desktop", "windows", "macos", "linux", "mac") {
+            val context = LocalContext.current
+            SettingsRow(
+                icon = Icons.Rounded.Download,
+                badgeColor = Color(0xFF3B82F6),
+                title = downloadPcTitle,
+                subtitle = stringResource(R.string.connect_download_pc_subtitle),
+                onClick = {
+                    runCatching {
+                        context.startActivity(
+                            Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://raaga.me"))
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                    }
+                },
+            )
+        }
+    }
 }

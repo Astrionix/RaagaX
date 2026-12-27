@@ -1750,6 +1750,8 @@ A safety checkpoint of your current state will be automatically created before r
     <string name="advanced_automix_subtitle">Mixes like a DJ: keeps the beats locked, makes each move on the beat, and cuts between songs that won\'t blend. No extra processing.</string>
     <string name="app_icon">App icon</string>
     <string name="app_icon_default">Default</string>
+    <string name="app_icon_christmas" translatable="false">Christmas</string>
+    <string name="app_icon_christmas_frost" translatable="false">Christmas Frost</string>
     <string name="app_icon_liquid_glass" translatable="false">Liquid Glass</string>
     <string name="app_icon_liquid_glass_clear" translatable="false">Liquid Glass Clear</string>
     <string name="app_icon_liquid_glass_clear_dark" translatable="false">Liquid Glass Clear Dark</string>
@@ -2266,4 +2268,19 @@ A safety checkpoint of your current state will be automatically created before r
     <string name="settings_group_devices_data">Devices &amp; Data</string>
     <string name="connect_download_pc">Download Raaga for PC</string>
     <string name="connect_download_pc_subtitle">Windows, macOS and Linux</string>
+    <string name="connect_to_pc">Connect to PC</string>
+    <string name="connect_visible_as">Visible as</string>
+    <string name="connect_visible_as_subtitle">Device name shown to Raaga Desktop &amp; Web</string>
+    <string name="connect_visible_as_dialog_title">Device name</string>
+    <string name="connect_visible_as_dialog_message">Choose how this phone appears to Raaga Desktop and Web on your network.</string>
+    <string name="connect_visible_as_hint">Visible device name</string>
+    <string name="connect_visible_as_reset">Use phone default</string>
+    <string name="connect_paired_devices">Paired devices</string>
+    <string name="connect_open_controls">Open Connect &amp; audio output</string>
+    <string name="connect_open_controls_subtitle">Switch playback between phone, PC and speakers</string>
+    <string name="connect_forget_device_title">Unpair device?</string>
+    <string name="connect_forget_device_message">Remove %1$s from paired devices? You can pair again anytime.</string>
+    <string name="connect_forget_action">Unpair</string>
+    <string name="connect_save">Save</string>
+    <string name="connect_pairing_footer">Open Raaga Desktop on the same Wi-Fi or hotspot and click Pair. A 6-digit confirmation alert will appear here.</string>
 </resources>
