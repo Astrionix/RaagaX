@@ -1759,9 +1759,11 @@ fun SettingsScreen(
         row(lockScreenPlayerTitle, "lock screen", "lockscreen", "keyguard", "player") {
             val context = LocalContext.current
             var lockAccess by remember { mutableStateOf(LockScreenAccess.granted(context)) }
+            var popupsOff by remember { mutableStateOf(LockScreenAccess.backgroundPopupsOff(context)) }
             var enableOnReturn by rememberSaveable { mutableStateOf(false) }
             androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
                 lockAccess = LockScreenAccess.granted(context)
+                popupsOff = LockScreenAccess.backgroundPopupsOff(context)
                 if (enableOnReturn) {
                     enableOnReturn = false
                     if (lockAccess || LockScreenAccess.canDrawOverlays(context)) {
@@ -1792,7 +1794,7 @@ fun SettingsScreen(
                 },
                 onClick = { setLockScreenPlayer(!lockScreenPlayer) },
             )
-            if (lockScreenPlayer && !lockAccess) {
+            if (lockScreenPlayer && (!lockAccess || popupsOff)) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1809,7 +1811,13 @@ fun SettingsScreen(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = stringResource(R.string.lock_screen_player_permission_subtitle),
+                            text = stringResource(
+                                if (lockAccess) {
+                                    R.string.lock_screen_player_background_popups
+                                } else {
+                                    R.string.lock_screen_player_permission_subtitle
+                                },
+                            ),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

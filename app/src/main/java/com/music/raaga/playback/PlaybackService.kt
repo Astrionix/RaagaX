@@ -91,6 +91,7 @@ import com.music.raaga.playback.audio.bitperfect.BitPerfectRoutingSink
 import com.music.raaga.playback.audio.bitperfect.DacVolume
 import com.music.raaga.playback.audio.bitperfect.usb.UsbDirectDevices
 import com.music.raaga.data.settings.BitPerfectMode
+import com.music.raaga.data.settings.RecentReleases
 import com.music.raaga.playback.audio.DirectAudioProbe
 import com.music.raaga.playback.audio.OutputNegotiator
 import com.music.raaga.playback.audio.PcmEncoding
@@ -1492,6 +1493,12 @@ class PlaybackService : MediaLibraryService() {
                 addAction(Intent.ACTION_SCREEN_ON)
                 addAction(Intent.ACTION_USER_PRESENT)
             },
+            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        androidx.core.content.ContextCompat.registerReceiver(
+            this,
+            becomingNoisyReceiver,
+            android.content.IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
             androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
         )
 
@@ -3122,6 +3129,27 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
+    /**
+     * Pauses local playback when an audio output disconnects, unless the
+     * broadcast was triggered by our own direct USB driver claiming or
+     * releasing the DAC. Replaces ExoPlayer's built-in becoming-noisy receiver,
+     * which pauses unconditionally before the two can be told apart.
+     */
+    private val becomingNoisyReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action != AudioManager.ACTION_AUDIO_BECOMING_NOISY) return
+            if (BitPerfectOutput.noisyFromDirectSwitch(this@PlaybackService)) {
+                TrackLog.i("AUDIO_OUT", "ignoring becoming-noisy caused by direct USB DAC switch")
+                return
+            }
+            val live = player ?: return
+            if (live.playWhenReady) {
+                TrackLog.i("AUDIO_OUT", "pausing playback: audio becoming noisy")
+                live.pause()
+            }
+        }
+    }
+
     private fun toggleFavoriteFromNotification(videoId: String) {
         favoriteActionJob?.cancel()
         val previous = LikeState.overrides.value[videoId] ?: LikeStatus.INDIFFERENT
@@ -3166,6 +3194,8 @@ class PlaybackService : MediaLibraryService() {
         .setLoadControl(farBufferingLoadControl())
         .setAudioAttributes(AUDIO_ATTRIBUTES, /* handleAudioFocus = */ ownsSession)
         .setHandleAudioBecomingNoisy(ownsSession)
+        // Handled by [becomingNoisyReceiver] so direct USB DAC switches don't pause playback.
+        .setHandleAudioBecomingNoisy(false)
         // Back restarts the track once you're this far into it; only a
         // press before that steps to the previous one.
         .setMaxSeekToPreviousPositionMs(BACK_RESTARTS_AFTER_MS)
@@ -3278,6 +3308,8 @@ class PlaybackService : MediaLibraryService() {
      * cutting the outgoing track dead instead of fading it. Focus follows the
      * session, and so does "becoming noisy" — unplugging headphones should pause
      * the song you are listening to, which is whichever one the session is on.
+     * session; "becoming noisy" is handled centrally by [becomingNoisyReceiver]
+     * against the active [player] so direct USB DAC switches are filtered out.
      */
     private fun setSessionOwner(target: ExoPlayer, owns: Boolean) {
         target.setAudioAttributes(AUDIO_ATTRIBUTES, /* handleAudioFocus = */ owns)
@@ -3367,6 +3399,7 @@ class PlaybackService : MediaLibraryService() {
     private fun registerCurrentPlay() {
         val item = player?.currentMediaItem ?: return
         PlaybackTracker.onPlaying(item.mediaId, isLocalFile = isLocalPlayback(item.mediaId, item))
+        RecentReleases.releaseOf(item.toSong())?.let(AppSettings::noteReleasePlayed)
     }
 
     /**
@@ -6961,7 +6994,22 @@ class PlaybackService : MediaLibraryService() {
         return AudioRouting.kindOf(device.type) ?: AudioRouting.Kind.PHONE
     }
 
+    /**
+     * The direct USB driver claims the DAC from Android, so the framework route
+     * reads as PHONE while audio is really going to the DAC.
+     */
+    private fun usbDirectDacReady(): Boolean {
+        val mode = AppSettings.bitPerfectMode.value
+        if (mode != BitPerfectMode.USB_DIRECT && mode != BitPerfectMode.AUTOMATIC) return false
+        val manager = UsbDirectDevices.manager(this) ?: return false
+        val device = UsbDirectDevices.audioDevice(manager) ?: return false
+        return manager.hasPermission(device)
+    }
+
     private fun shouldEnableFloatOutput(): Boolean {
+        // With float off, Media3 cuts 24-bit sources to 16-bit before the
+        // direct driver sees them. The speaker cap must not apply here.
+        if (usbDirectDacReady()) return true
         val activeDevice = resolveActiveOutputDevice()
         val routeKind = resolveActiveRouteKind(activeDevice)
         val advertisesFloat = activeDevice?.encodings?.contains(AudioFormat.ENCODING_PCM_FLOAT) == true
@@ -7831,6 +7879,7 @@ class PlaybackService : MediaLibraryService() {
             }
         }
         runCatching { unregisterReceiver(screenStateReceiver) }
+        runCatching { unregisterReceiver(becomingNoisyReceiver) }
         scope.cancel()
         crossfade?.release()
         crossfade = null
@@ -7873,7 +7922,7 @@ class PlaybackService : MediaLibraryService() {
             val localUri = currentSong.localUri
             var lines: List<LyricLine>? = null
             if (localUri != null) {
-                lines = EmbeddedLyrics.forUri(this@PlaybackService, localUri)
+                lines = EmbeddedLyrics.forUri(this@PlaybackService, localUri, currentSong.localPath)
             }
             if (lines == null) {
                 if (NetworkMonitor.isCurrentlyOffline()) {

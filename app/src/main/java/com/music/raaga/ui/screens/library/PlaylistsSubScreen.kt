@@ -72,9 +72,12 @@ import com.music.raaga.ui.components.SourceBadge
 import com.music.raaga.ui.components.playlistSourceLogo
 import com.music.raaga.R
 import com.music.raaga.data.YtMusicRepository
+import com.music.raaga.data.model.HomeShelf
 import com.music.raaga.data.model.ShelfItem
 import com.music.raaga.data.settings.AppSettings
 import com.music.raaga.data.settings.LibraryViewType
+import com.music.raaga.ui.screens.pinnedFirst
+import com.music.raaga.ui.screens.recentFirst
 import com.music.raaga.ui.screens.shelfCardKeys
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -96,6 +99,7 @@ fun PlaylistsSubScreen(
 
     val viewType by AppSettings.playlistsViewType.collectAsStateWithLifecycle()
     val pinnedPlaylists by AppSettings.pinnedPlaylists.collectAsStateWithLifecycle()
+    val recentlyPlayed by AppSettings.recentlyPlayedReleases.collectAsStateWithLifecycle()
     val folderEntries by AppSettings.playlistFolderEntries.collectAsStateWithLifecycle()
     val gridState = rememberLazyGridState()
     val listState = rememberLazyListState()
@@ -116,7 +120,7 @@ fun PlaylistsSubScreen(
 
     // Filter and sort playlists - All playlists shown directly without sub-category splits
     val activeFolder = activeFolderId
-    val displayedPlaylists = remember(playlists, searchQuery, currentSort, activeFolder, folderMap) {
+    val displayedPlaylists = remember(playlists, searchQuery, currentSort, activeFolder, folderMap, pinnedPlaylists, recentlyPlayed) {
         var list = playlists.filter {
             it.browseId?.startsWith(SPOTIFY_PAGE_PREFIX) == true || (
                 it.browseId != YtMusicRepository.LIKED_MUSIC &&
@@ -144,7 +148,11 @@ fun PlaylistsSubScreen(
         when (currentSort) {
             PlaylistSortOption.TITLE -> list.sortedBy { it.title.lowercase() }
             PlaylistSortOption.RECENTLY_ADDED -> list.reversed()
-            PlaylistSortOption.TYPE, PlaylistSortOption.RECENTLY_PLAYED, PlaylistSortOption.RECENTLY_UPDATED -> list
+            PlaylistSortOption.TYPE, PlaylistSortOption.RECENTLY_PLAYED, PlaylistSortOption.RECENTLY_UPDATED ->
+                HomeShelf(YtMusicRepository.PLAYLISTS_SHELF, list)
+                    .recentFirst(recentlyPlayed)
+                    .pinnedFirst(pinnedPlaylists)
+                    .items
         }
     }
 
@@ -356,7 +364,7 @@ fun PlaylistsSubScreen(
                 // Playlist Cards in 2-column Grid
                 items(displayedPlaylists.size, key = { playlistKeys[it] }) { index ->
                     val playlist = displayedPlaylists[index]
-                    val isPinned = playlist.browseId != null && playlist.browseId in pinnedPlaylists
+                    val isPinned = AppSettings.isPlaylistPinned(playlist.browseId)
                     var menuExpanded by remember { mutableStateOf(false) }
 
                     Column(
@@ -638,7 +646,7 @@ fun PlaylistsSubScreen(
                 // Playlist Items in List
                 items(displayedPlaylists.size, key = { playlistKeys[it] }) { index ->
                     val playlist = displayedPlaylists[index]
-                    val isPinned = playlist.browseId != null && playlist.browseId in pinnedPlaylists
+                    val isPinned = AppSettings.isPlaylistPinned(playlist.browseId)
                     var menuExpanded by remember { mutableStateOf(false) }
 
                     Column(

@@ -30,9 +30,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -44,6 +48,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.unit.Dp
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.History
@@ -63,6 +72,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlin.math.abs
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -91,10 +102,10 @@ import com.music.raaga.R
 import com.music.raaga.data.model.SearchHistoryEntity
 import com.music.raaga.ui.components.MessageState
 import com.music.raaga.ui.components.PAGE_GUTTER
-import com.music.raaga.ui.components.topBarContentPadding
 import com.music.raaga.ui.components.ROW_DIVIDER_INSET
 import com.music.raaga.ui.components.SearchField
 import com.music.raaga.ui.components.SongRow
+import com.music.raaga.ui.components.SongSwipeAction
 import com.music.raaga.ui.components.SwipeToQueueBox
 import com.music.raaga.ui.components.thumbnailBorder
 import com.music.raaga.ui.components.songListSkeleton
@@ -128,11 +139,12 @@ fun SearchScreen(
     onLoadMore: () -> Unit,
     listState: LazyListState,
     scrollResetTrigger: Int,
+    onScrollResetHandled: () -> Unit = {},
     focusRequested: Boolean,
     onFocusHandled: () -> Unit,
     onSongClick: (List<Song>, Int) -> Unit,
     onSongLongPress: (Song) -> Unit,
-    onSongSwipe: (Song) -> Unit,
+    onSongSwipe: (Song, SongSwipeAction) -> Unit,
     onTopResultPlay: (Song) -> Unit,
     onTopResultPlaylist: (Song) -> Unit,
     onBrowseClick: (BrowseItem) -> Unit,
@@ -172,8 +184,10 @@ fun SearchScreen(
     val focusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
-    // Tapping the search tab from the nav bar sets focusRequested;
-    // respond by focusing the field and opening the keyboard.
+    val dismissKeyboard: () -> Unit = {
+        focusManager.clearFocus()
+        keyboardController?.hide() ?: Unit
+    }
     LaunchedEffect(focusRequested) {
         if (focusRequested) {
             focusRequester.requestFocus()
@@ -183,9 +197,14 @@ fun SearchScreen(
     }
     // Search keeps one list state while its contents change. Reset it for each
     // new request so choosing a recent search cannot inherit the history's
-    // previous scroll position (or a previous result page's position).
+    // previous scroll position (or a previous result page's position), and mark
+    // the trigger handled so navigating back from a detail page does not snap
+    // back to index 0.
     LaunchedEffect(scrollResetTrigger) {
-        if (scrollResetTrigger > 0) listState.scrollToItem(0)
+        if (scrollResetTrigger > 0) {
+            listState.scrollToItem(0)
+            onScrollResetHandled()
+        }
     }
     // A non-empty suggestion list means the field is mid-edit — see
     // MainViewModel.suggestions. Nothing below it is worth showing while it is
@@ -201,226 +220,298 @@ fun SearchScreen(
         if (results !is UiState.Success || searchingAddons) return@LaunchedEffect
         snapshotFlow {
             val layout = listState.layoutInfo
-            (layout.visibleItemsInfo.lastOrNull()?.index ?: -1) to layout.totalItemsCount
-        }.collect { (lastVisible, total) ->
-            if (!loadingMore && total > 0 && lastVisible >= total - 4) onLoadMore()
+            val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: -1
+            shouldTriggerSearchLoadMore(
+                loadingMore = loadingMore,
+                lastVisibleIndex = lastVisible,
+                totalItemsCount = layout.totalItemsCount,
+            )
+        }
+            .distinctUntilChanged()
+            .collect { shouldLoad ->
+                if (shouldLoad) onLoadMore()
+            }
+    }
+    // Dismiss the keyboard once the listener starts dragging the list so
+    // suggestions and results get the full viewport without an extra Back tap.
+    val scrollToDismissConnection = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && abs(available.y) > 2f) {
+                    dismissKeyboard()
+                }
+                return Offset.Zero
+            }
         }
     }
-    Column(modifier = modifier.fillMaxSize()) {
-        // Search field and filter tabs stay fixed at the top, outside the
-        // scrolling list, so they're always reachable rather than scrolling
-        // away with the results or recent searches beneath them.
-        // The FrostedTopBar is visible on this tab (showing "Search"), so we
-        // clear it fully — status bar inset + bar height + breathing gap — so
-        // the search field sits cleanly below the bar instead of overlapping it.
-        Column(modifier = Modifier.padding(top = topBarContentPadding())) {
-            SearchField(
-                query = query,
-                onQueryChange = onQueryChange,
-                onSubmit = onSubmit,
-                focusRequester = focusRequester,
-                placeholder = if (searchingAddons) {
-                    stringResource(R.string.search_addons_hint)
-                } else {
-                    stringResource(R.string.search_hint)
-                },
-                onVoiceSearch = onVoiceSearch,
-                pulseTrigger = searchFieldPulseTrigger,
-                modifier = Modifier
-                    .onGloballyPositioned { onSearchFieldBounds?.invoke(it.boundsInWindow()) }
-                    .padding(start = PAGE_GUTTER, end = PAGE_GUTTER, bottom = 4.dp),
-            )
-            if (sourceSwitcher != null) {
-                AnimatedVisibility(
-                    visible = query.isEmpty(),
-                    enter = fadeIn() + expandVertically(),
-                    exit = fadeOut() + shrinkVertically(),
-                ) {
-                    Box(Modifier.padding(start = PAGE_GUTTER, end = PAGE_GUTTER, bottom = 4.dp)) {
-                        sourceSwitcher()
+    val imeBottom = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
+    val effectiveBottomPadding = resolveSearchBottomPadding(
+        contentBottomPadding = contentPadding.calculateBottomPadding(),
+        imeBottomPadding = imeBottom,
+    )
+
+    LazyColumn(
+        state = listState,
+        modifier = modifier
+            .fillMaxSize()
+            .imePadding()
+            .nestedScroll(scrollToDismissConnection),
+        // The FrostedTopBar sits above index 0, while the search field and
+        // filter chips scroll inside the list beneath it like every other tab's
+        // top content so results can use the full vertical height.
+        contentPadding = PaddingValues(
+            top = contentPadding.calculateTopPadding(),
+            bottom = effectiveBottomPadding,
+        ),
+    ) {
+        item(key = "search:field") {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                SearchField(
+                    query = query,
+                    onQueryChange = onQueryChange,
+                    onSubmit = onSubmit,
+                    focusRequester = focusRequester,
+                    placeholder = if (searchingAddons) {
+                        stringResource(R.string.search_addons_hint)
+                    } else {
+                        stringResource(R.string.search_hint)
+                    },
+                    onVoiceSearch = onVoiceSearch,
+                    pulseTrigger = searchFieldPulseTrigger,
+                    modifier = Modifier
+                        .onGloballyPositioned { onSearchFieldBounds?.invoke(it.boundsInWindow()) }
+                        .padding(start = PAGE_GUTTER, end = PAGE_GUTTER, bottom = 4.dp),
+                )
+                if (sourceSwitcher != null) {
+                    AnimatedVisibility(
+                        visible = query.isEmpty(),
+                        enter = fadeIn() + expandVertically(),
+                        exit = fadeOut() + shrinkVertically(),
+                    ) {
+                        Box(Modifier.padding(start = PAGE_GUTTER, end = PAGE_GUTTER, bottom = 4.dp)) {
+                            sourceSwitcher()
+                        }
                     }
                 }
-            }
-            // The filters only mean something once there is a result set to narrow;
-            // they stay up for an empty or failed search too, or picking a filter
-            // that finds nothing would take away the control needed to leave it.
-            if (results != null && !suggesting && !searchingAddons) {
-                SearchFilterTabs(filter = filter, onFilterChange = onFilterChange)
+                // The filters only mean something once there is a result set to narrow;
+                // they stay up for an empty or failed search too, or picking a filter
+                // that finds nothing would take away the control needed to leave it.
+                if (results != null && !suggesting && !searchingAddons) {
+                    SearchFilterTabs(
+                        filter = filter,
+                        onFilterChange = {
+                            dismissKeyboard()
+                            onFilterChange(it)
+                        },
+                    )
+                }
             }
         }
-
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            contentPadding = PaddingValues(bottom = contentPadding.calculateBottomPadding()),
-        ) {
-            when {
-                searchingAddons -> addonSearchResults(
-                    query = query.trim(),
-                    results = addonResults,
-                    addonHistory = addonHistory,
-                    onAddonHistoryClick = onAddonHistoryClick,
-                    onAddonHistoryRemove = onAddonHistoryRemove,
-                    onAddonHistoryClear = onAddonHistoryClear,
-                    onSongClick = onAddonSongClick,
-                    onSongLongPress = onSongLongPress,
-                    onSongSwipe = onSongSwipe,
+        when {
+            searchingAddons -> addonSearchResults(
+                query = query.trim(),
+                results = addonResults,
+                addonHistory = addonHistory,
+                onAddonHistoryClick = { term ->
+                    dismissKeyboard()
+                    onAddonHistoryClick(term)
+                },
+                onAddonHistoryRemove = onAddonHistoryRemove,
+                onAddonHistoryClear = onAddonHistoryClear,
+                onSongClick = { songs, index ->
+                    dismissKeyboard()
+                    onAddonSongClick(songs, index)
+                },
+                onSongLongPress = onSongLongPress,
+                onSongSwipe = onSongSwipe,
+            )
+            suggesting -> {
+                searchSuggestions(
+                    suggestions = suggestions,
+                    typedQuery = query,
+                    showTypeahead = showTypeahead,
+                    // Picking one is done typing, so the keyboard comes down
+                    // with it and the results get the whole screen.
+                    onClick = { term ->
+                        dismissKeyboard()
+                        onSuggestionClick(term)
+                    },
+                    onFill = onQueryChange,
                 )
-                suggesting -> {
-                    searchSuggestions(
-                        suggestions = suggestions,
-                        typedQuery = query,
-                        showTypeahead = showTypeahead,
-                        // Picking one is done typing, so the keyboard comes down
-                        // with it and the results get the whole screen.
-                        onClick = { term ->
-                            onSuggestionClick(term)
-                            focusManager.clearFocus()
+                if (showTypeahead) {
+                    searchTypeaheadDropdown(
+                        typeaheadResults = typeaheadResults,
+                        onSongClick = { song ->
+                            dismissKeyboard()
+                            onTopResultPlay(song)
                         },
-                        onFill = onQueryChange,
+                        onSongLongPress = onTypeaheadLongPress,
+                        onSongSwipe = onSongSwipe,
+                        onBrowseClick = { item ->
+                            dismissKeyboard()
+                            onBrowseClick(item)
+                        },
                     )
-                    if (showTypeahead) {
-                        searchTypeaheadDropdown(
-                            typeaheadResults = typeaheadResults,
-                            onSongClick = { song -> onTopResultPlay(song) },
-                            onSongLongPress = onTypeaheadLongPress,
-                            onSongSwipe = onSongSwipe,
-                            onBrowseClick = { item ->
-                                onBrowseClick(item)
-                            },
-                        )
+                }
+            }
+            results == null -> if (history.isEmpty()) {
+                item {
+                    if (filter == SearchFilter.LYRICS) {
+                        MessageState("Search by song lyrics.\nType any phrase or line you remember.")
+                    } else {
+                        MessageState(stringResource(R.string.search_empty))
                     }
                 }
-                results == null -> if (history.isEmpty()) {
+            } else {
+                recentSearches(
+                    history = history,
+                    onClick = { entity ->
+                        dismissKeyboard()
+                        onHistoryClick(entity)
+                    },
+                    onRemove = onHistoryRemove,
+                    onClear = onHistoryClear,
+                    onSongSwipe = onSongSwipe,
+                    onSongLongPress = onSongLongPress,
+                )
+            }
+            results is UiState.Loading -> songListSkeleton(circular = filter == SearchFilter.ARTISTS)
+            results is UiState.Error -> item { MessageState(results.message) }
+            results is UiState.Success -> {
+                if (results.data.isEmpty()) {
                     item {
                         if (filter == SearchFilter.LYRICS) {
-                            MessageState("Search by song lyrics.\nType any phrase or line you remember.")
+                            MessageState("No songs found matching these lyrics.\nTry searching with different words or a shorter line.")
                         } else {
-                            MessageState(stringResource(R.string.search_empty))
+                            MessageState("No results found.\nTry a different search term.")
                         }
                     }
                 } else {
-                    recentSearches(
-                        history = history,
-                        onClick = onHistoryClick,
-                        onRemove = onHistoryRemove,
-                        onClear = onHistoryClear,
-                        onSongSwipe = onSongSwipe,
-                        onSongLongPress = onSongLongPress,
+                val tracks = results.data
+                    .mapNotNull { row -> when (row) {
+                        is SearchResult.TopTrack -> row.song
+                        is SearchResult.Track -> row.song
+                        is SearchResult.Browse -> null
+                        else -> null
+                    } }
+                val topResult = results.data.filterIsInstance<SearchResult.TopTrack>().firstOrNull()
+                    ?: if (forceTopResult) results.data.filterIsInstance<SearchResult.Track>().firstOrNull()?.let { SearchResult.TopTrack(it.song) } else null
+                if (filter == SearchFilter.ALL && topResult != null) {
+                    item(key = "search:top-result:${topResult.song.videoId}") {
+                        SwipeToQueueBox(
+                            onSwipeToQueue = { action -> onSongSwipe(topResult.song, action) },
+                        ) {
+                            TopResultCard(
+                                song = topResult.song,
+                                onPlay = {
+                                    dismissKeyboard()
+                                    onTopResultPlay(topResult.song)
+                                },
+                                onPlaylist = { onTopResultPlaylist(topResult.song) },
+                                onLongPress = { onSongLongPress(topResult.song) },
+                                pulseTrigger = topResultPulseTrigger,
+                                onBounds = { artwork, title, artist ->
+                                    onTopResultBounds?.invoke(
+                                        TopResultBounds(
+                                            videoId = topResult.song.videoId,
+                                            songTitle = topResult.song.title,
+                                            songArtist = topResult.song.artist,
+                                            artwork = artwork,
+                                            title = title,
+                                            artist = artist,
+                                        ),
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
+                searchSections(results.data, filter).forEach { section ->
+                    section.title?.let { title ->
+                        item(key = "search-section:$title") {
+                            Text(
+                                text = title,
+                                modifier = Modifier.padding(
+                                    start = PAGE_GUTTER,
+                                    end = PAGE_GUTTER,
+                                    top = 16.dp,
+                                    bottom = 6.dp,
+                                ),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
+                    itemsIndexed(
+                        items = section.rows,
+                        key = { index, row ->
+                            when (row) {
+                                is SearchResult.TopTrack -> "top_${row.song.videoId}_$index"
+                                is SearchResult.Track -> "track_${row.song.videoId}_$index"
+                                is SearchResult.Browse -> "browse_${row.item.browseId}_$index"
+                            }
+                        },
+                    ) { index, row ->
+                        when (row) {
+                            is SearchResult.TopTrack -> Unit
+                            is SearchResult.Track -> SongRow(
+                                song = row.song,
+                                onClick = {
+                                    dismissKeyboard()
+                                    onSongClick(tracks, tracks.indexOf(row.song).coerceAtLeast(0))
+                                },
+                                onLongPress = { onSongLongPress(row.song) },
+                                onSwipeToQueue = { action -> onSongSwipe(row.song, action) },
+                            )
+                            is SearchResult.Browse -> BrowseRow(
+                                item = row.item,
+                                onClick = {
+                                    dismissKeyboard()
+                                    onBrowseClick(row.item)
+                                },
+                                onLongPress = onBrowseLongPress?.let { { it(row.item) } },
+                            )
+                        }
+                        if (index < section.rows.lastIndex) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(start = ROW_DIVIDER_INSET),
+                                thickness = 0.5.dp,
+                                color = MaterialTheme.colorScheme.outline,
+                            )
+                        }
+                    }
+                }
+                if (loadingMore) {
+                    songListSkeleton(
+                        count = 3,
+                        keyPrefix = "skeleton:search:more",
+                        circular = filter == SearchFilter.ARTISTS,
                     )
                 }
-                results is UiState.Loading -> songListSkeleton(circular = filter == SearchFilter.ARTISTS)
-                results is UiState.Error -> item { MessageState(results.message) }
-                results is UiState.Success -> {
-                    if (results.data.isEmpty()) {
-                        item {
-                            if (filter == SearchFilter.LYRICS) {
-                                MessageState("No songs found matching these lyrics.\nTry searching with different words or a shorter line.")
-                            } else {
-                                MessageState("No results found.\nTry a different search term.")
-                            }
-                        }
-                    } else {
-                    val tracks = results.data
-                        .mapNotNull { row -> when (row) {
-                            is SearchResult.TopTrack -> row.song
-                            is SearchResult.Track -> row.song
-                            is SearchResult.Browse -> null
-                            else -> null
-                        } }
-                    val topResult = results.data.filterIsInstance<SearchResult.TopTrack>().firstOrNull()
-                        ?: if (forceTopResult) results.data.filterIsInstance<SearchResult.Track>().firstOrNull()?.let { SearchResult.TopTrack(it.song) } else null
-                    if (filter == SearchFilter.ALL && topResult != null) {
-                        item(key = "search:top-result:${topResult.song.videoId}") {
-                            SwipeToQueueBox(
-                                onSwipeToQueue = { onSongSwipe(topResult.song) },
-                            ) {
-                                TopResultCard(
-                                    song = topResult.song,
-                                    onPlay = { onTopResultPlay(topResult.song) },
-                                    onPlaylist = { onTopResultPlaylist(topResult.song) },
-                                    onLongPress = { onSongLongPress(topResult.song) },
-                                    pulseTrigger = topResultPulseTrigger,
-                                    onBounds = { artwork, title, artist ->
-                                        onTopResultBounds?.invoke(
-                                            TopResultBounds(
-                                                videoId = topResult.song.videoId,
-                                                songTitle = topResult.song.title,
-                                                songArtist = topResult.song.artist,
-                                                artwork = artwork,
-                                                title = title,
-                                                artist = artist,
-                                            ),
-                                        )
-                                    },
-                                )
-                            }
-                        }
-                    }
-                    searchSections(results.data, filter).forEach { section ->
-                        section.title?.let { title ->
-                            item(key = "search-section:$title") {
-                                Text(
-                                    text = title,
-                                    modifier = Modifier.padding(
-                                        start = PAGE_GUTTER,
-                                        end = PAGE_GUTTER,
-                                        top = 16.dp,
-                                        bottom = 6.dp,
-                                    ),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                            }
-                        }
-                        itemsIndexed(
-                            items = section.rows,
-                            key = { index, row ->
-                                when (row) {
-                                    is SearchResult.TopTrack -> "top_${row.song.videoId}_$index"
-                                    is SearchResult.Track -> "track_${row.song.videoId}_$index"
-                                    is SearchResult.Browse -> "browse_${row.item.browseId}_$index"
-                                }
-                            },
-                        ) { index, row ->
-                            when (row) {
-                                is SearchResult.TopTrack -> Unit
-                                is SearchResult.Track -> SongRow(
-                                    song = row.song,
-                                    onClick = {
-                                        onSongClick(tracks, tracks.indexOf(row.song).coerceAtLeast(0))
-                                    },
-                                    onLongPress = { onSongLongPress(row.song) },
-                                    onSwipeToQueue = { onSongSwipe(row.song) },
-                                )
-                                is SearchResult.Browse -> BrowseRow(
-                                    item = row.item,
-                                    onClick = { onBrowseClick(row.item) },
-                                    onLongPress = onBrowseLongPress?.let { { it(row.item) } },
-                                )
-                            }
-                            if (index < section.rows.lastIndex) {
-                                HorizontalDivider(
-                                    modifier = Modifier.padding(start = ROW_DIVIDER_INSET),
-                                    thickness = 0.5.dp,
-                                    color = MaterialTheme.colorScheme.outline,
-                                )
-                            }
-                        }
-                    }
-                    if (loadingMore) {
-                        songListSkeleton(
-                            count = 3,
-                            keyPrefix = "skeleton:search:more",
-                            circular = filter == SearchFilter.ARTISTS,
-                        )
-                    }
-                    }
                 }
             }
         }
     }
 }
+
+/**
+ * Returns the bottom content padding for the Search list once the IME inset is
+ * subtracted so items scroll cleanly above an open keyboard while still
+ * clearing the floating bottom bars when the keyboard is closed.
+ */
+internal fun resolveSearchBottomPadding(
+    contentBottomPadding: Dp,
+    imeBottomPadding: Dp,
+    fallbackBottomPadding: Dp = 16.dp,
+): Dp = (contentBottomPadding - imeBottomPadding).coerceAtLeast(fallbackBottomPadding)
+
+/** Returns true when the search results list has scrolled near its tail and can load another page. */
+internal fun shouldTriggerSearchLoadMore(
+    loadingMore: Boolean,
+    lastVisibleIndex: Int,
+    totalItemsCount: Int,
+    prefetchDistance: Int = 4,
+): Boolean = !loadingMore && totalItemsCount > 0 && lastVisibleIndex >= totalItemsCount - prefetchDistance
 
 private data class SearchSection(val title: String?, val rows: List<SearchResult>)
 
@@ -668,7 +759,7 @@ private fun LazyListScope.searchTypeaheadDropdown(
     typeaheadResults: List<SearchResult>,
     onSongClick: (Song) -> Unit,
     onSongLongPress: ((Song) -> Unit)?,
-    onSongSwipe: ((Song) -> Unit)? = null,
+    onSongSwipe: ((Song, SongSwipeAction) -> Unit)? = null,
     onBrowseClick: (BrowseItem) -> Unit,
 ) {
     item(key = "typeahead:divider") {
@@ -690,7 +781,7 @@ private fun LazyListScope.searchTypeaheadDropdown(
                 song = result.song,
                 onClick = { onSongClick(result.song) },
                 onLongPress = onSongLongPress?.let { { it(result.song) } },
-                onSwipeToQueue = onSongSwipe?.let { { it(result.song) } },
+                onSwipeToQueue = onSongSwipe?.let { cb -> { action -> cb(result.song, action) } },
             )
             is SearchResult.Browse -> BrowseRow(
                 item = result.item,
@@ -701,7 +792,7 @@ private fun LazyListScope.searchTypeaheadDropdown(
                 song = result.song,
                 onClick = { onSongClick(result.song) },
                 onLongPress = onSongLongPress?.let { { it(result.song) } },
-                onSwipeToQueue = onSongSwipe?.let { { it(result.song) } },
+                onSwipeToQueue = onSongSwipe?.let { cb -> { action -> cb(result.song, action) } },
             )
         }
     }
@@ -718,7 +809,7 @@ private fun LazyListScope.recentSearches(
     onClick: (SearchHistoryEntity) -> Unit,
     onRemove: (String) -> Unit,
     onClear: () -> Unit,
-    onSongSwipe: ((Song) -> Unit)? = null,
+    onSongSwipe: ((Song, SongSwipeAction) -> Unit)? = null,
     onSongLongPress: ((Song) -> Unit)? = null,
 ) {
     item(key = "recent:header") {
@@ -765,7 +856,7 @@ private fun LazyListScope.recentSearches(
         }
 
         if (song != null && onSongSwipe != null) {
-            SwipeToQueueBox(onSwipeToQueue = { onSongSwipe(song) }) {
+            SwipeToQueueBox(onSwipeToQueue = { action -> onSongSwipe(song, action) }) {
                 rowContent()
             }
         } else {
@@ -783,7 +874,7 @@ private fun LazyListScope.addonSearchResults(
     onAddonHistoryClear: () -> Unit,
     onSongClick: (List<Song>, Int) -> Unit,
     onSongLongPress: (Song) -> Unit,
-    onSongSwipe: (Song) -> Unit,
+    onSongSwipe: (Song, SongSwipeAction) -> Unit,
 ) {
     when (results) {
         null -> if (query.isEmpty() && addonHistory.isNotEmpty()) {
@@ -806,7 +897,7 @@ private fun LazyListScope.addonSearchResults(
                     song = song,
                     onClick = { onSongClick(tracks, index) },
                     onLongPress = { onSongLongPress(song) },
-                    onSwipeToQueue = { onSongSwipe(song) },
+                    onSwipeToQueue = { action -> onSongSwipe(song, action) },
                     showSourceQuality = true,
                 )
                 if (index < tracks.lastIndex) {

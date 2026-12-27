@@ -146,6 +146,7 @@ object SpotifySyncManager {
                 val sortedVideoIds = matchedVideoIds.sortedBy { it.first }.map { it.second }
 
                 // Create or append to "Spotify Liked Songs" playlist
+                var missingFromPlaylist = 0
                 if (createDedicatedPlaylist && sortedVideoIds.isNotEmpty()) {
                     val firstBatch = sortedVideoIds.take(50)
                     val remainingBatches = sortedVideoIds.drop(50).chunked(4)
@@ -158,16 +159,23 @@ object SpotifySyncManager {
                     createRes.onSuccess { playlistId ->
                         for (batch in remainingBatches) {
                             if (!isActive) break
-                            runCatching { YtMusicRepository.addToPlaylist(playlistId, batch) }
+                            if (!YtMusicRepository.addToPlaylistWithRetry(playlistId, batch)) {
+                                missingFromPlaylist += batch.size
+                            }
                             delay(100L)
                         }
                     }
                 }
 
-                val msg = "Successfully synced ${sortedVideoIds.size} of $total songs from Spotify Liked Songs"
-                _syncState.value = SpotifySyncProgress.Completed(sortedVideoIds.size, total, msg)
+                val addedCount = (sortedVideoIds.size - missingFromPlaylist).coerceAtLeast(0)
+                val msg = if (missingFromPlaylist > 0) {
+                    "Synced $addedCount of $total songs from Spotify Liked Songs ($missingFromPlaylist couldn't be added)"
+                } else {
+                    "Successfully synced ${sortedVideoIds.size} of $total songs from Spotify Liked Songs"
+                }
+                _syncState.value = SpotifySyncProgress.Completed(addedCount, total, msg)
                 _isSyncing.value = false
-                onComplete?.invoke(Result.success(sortedVideoIds.size))
+                onComplete?.invoke(Result.success(addedCount))
 
             } catch (e: CancellationException) {
                 Log.d(TAG, "Liked songs sync cancelled")
@@ -270,7 +278,7 @@ object SpotifySyncManager {
                             totalImportedPlaylists++
                             for (batch in remainingBatches) {
                                 if (!isActive) break
-                                runCatching { YtMusicRepository.addToPlaylist(newPlaylistId, batch) }
+                                YtMusicRepository.addToPlaylistWithRetry(newPlaylistId, batch)
                                 delay(100L)
                             }
                         }

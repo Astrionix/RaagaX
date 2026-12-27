@@ -18,6 +18,7 @@ import com.music.raaga.data.model.UiState
 import com.music.raaga.ui.components.MessageState
 import com.music.raaga.ui.components.ROW_DIVIDER_INSET
 import com.music.raaga.ui.components.SongRow
+import com.music.raaga.ui.components.SongSwipeAction
 import com.music.raaga.ui.components.songListSkeleton
 
 /**
@@ -37,7 +38,7 @@ fun HistoryScreen(
     listState: LazyListState,
     onSongClick: (List<Song>, Int) -> Unit,
     onSongLongPress: (Song) -> Unit,
-    onSongSwipe: (Song) -> Unit,
+    onSongSwipe: (Song, SongSwipeAction) -> Unit,
     onRetry: () -> Unit,
     contentPadding: PaddingValues,
     modifier: Modifier = Modifier,
@@ -68,7 +69,7 @@ fun HistoryScreen(
                         song = song,
                         onClick = { onSongClick(songs, index) },
                         onLongPress = { onSongLongPress(song) },
-                        onSwipeToQueue = { onSongSwipe(song) },
+                        onSwipeToQueue = { action -> onSongSwipe(song, action) },
                     )
                     if (index < songs.lastIndex) {
                         HorizontalDivider(

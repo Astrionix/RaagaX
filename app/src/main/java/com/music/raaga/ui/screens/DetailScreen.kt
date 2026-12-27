@@ -149,6 +149,7 @@ import com.music.raaga.data.canvas.CanvasSource
 import com.music.raaga.download.Downloads
 import com.music.raaga.playback.isLocallyPlayable
 import com.music.raaga.ui.components.OfflineStatusBadge
+import com.music.raaga.ui.components.SongSwipeAction
 import androidx.compose.ui.draw.alpha
 import com.music.raaga.data.model.BrowseType
 import com.music.raaga.data.model.DetailPage
@@ -304,10 +305,11 @@ fun DetailScreen(
     isPlaying: Boolean,
     onSongClick: (List<Song>, Int) -> Unit,
     onSongLongPress: (Song) -> Unit,
-    onSongSwipe: (Song) -> Unit,
+    onSongSwipe: (Song, SongSwipeAction) -> Unit,
     onShuffle: (List<Song>) -> Unit,
     onPlayPause: (() -> Unit)? = null,
     onPlayAll: ((List<Song>) -> Unit)? = null,
+    onStartRadio: () -> Unit = {},
     onSectionItemClick: (ShelfItem) -> Unit,
     onArtistClick: (String, String) -> Unit,
     onAddSuggested: (Song) -> Unit,
@@ -607,7 +609,7 @@ fun DetailScreen(
                     val offlinePlayDisabled = isOffline && songs.none { it.isLocallyPlayable(savedDownloads) }
                     ActionRow(
                         onPlay = { onPlayAll?.invoke(songs) ?: onSongClick(songs, 0) },
-                        onShuffle = { onShuffle(songs) },
+                        onStartRadio = onStartRadio,
                         playEnabled = !offlinePlayDisabled,
                         offlineMessage = if (offlinePlayDisabled) {
                             stringResource(R.string.offline_playlist_no_downloads)
@@ -704,7 +706,7 @@ fun DetailScreen(
                                 onSongClick(queue, position)
                             },
                             onLongPress = { onSongLongPress(song) },
-                            onSwipeToQueue = { onSongSwipe(song) },
+                            onSwipeToQueue = { action -> onSongSwipe(song, action) },
                             onSwipeDelete = removeAction?.let { remove -> { remove(song) } },
                             swipeDeleteLabel = stringResource(R.string.remove),
                             rowBackground = Color.Transparent,
@@ -1605,11 +1607,11 @@ private val MERGE_BAND = 320.dp
  */
 private val MERGE_BLUR = 100.dp
 
-/** The artist action row: Shuffle, Play circle, and Star / Follow. */
+/** The artist action row: Radio, Play circle, and Star / Follow. */
 @Composable
 private fun ActionRow(
     onPlay: () -> Unit,
-    onShuffle: () -> Unit,
+    onStartRadio: () -> Unit,
     playEnabled: Boolean = true,
     offlineMessage: String? = null,
     bottomSpace: Dp = 22.dp,
@@ -1627,9 +1629,9 @@ private fun ActionRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         CircleIconButton(
-            icon = RaagaIcons.Shuffle,
-            contentDescription = stringResource(R.string.shuffle),
-            onClick = onShuffle,
+            icon = RaagaIcons.Radio,
+            contentDescription = stringResource(R.string.start_radio),
+            onClick = onStartRadio,
             enabled = playEnabled,
             haptic = Haptic.Resume,
             size = ARTIST_SIDE_BUTTON,

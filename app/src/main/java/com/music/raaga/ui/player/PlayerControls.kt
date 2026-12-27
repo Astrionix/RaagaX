@@ -711,14 +711,17 @@ internal fun GlassDiscPair(
     content: @Composable RowScope.() -> Unit,
 ) {
     val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
+    val liquidGlass by AppSettings.liquidGlass.collectAsStateWithLifecycle()
     val autoMixHold = rememberAutoMixFrostHold()
     Box(modifier) {
-        Box(
-            Modifier
-                .matchParentSize()
-                .clip(DiscPairShape)
-                .glassFrost(hazeState, flat = reduceDynamicBlur || overlayOpen() || autoMixHold()),
-        )
+        if (liquidGlass) {
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .clip(DiscPairShape)
+                    .glassFrost(hazeState, flat = reduceDynamicBlur || overlayOpen() || autoMixHold()),
+            )
+        }
         Row(verticalAlignment = Alignment.CenterVertically, content = content)
     }
 }
@@ -1072,6 +1075,7 @@ internal fun CircleGlyph(
         label = "glyphDisc",
     )
     val chrome = LocalPlayerChrome.current
+    val liquidGlass by AppSettings.liquidGlass.collectAsStateWithLifecycle()
     Box(
         modifier = Modifier
             .size(34.dp)
@@ -1096,7 +1100,9 @@ internal fun CircleGlyph(
                 .background(discFill(chrome, discAlpha)),
         )
         // Outside the blend: the rim is light catching the edge, not ink.
-        Box(Modifier.matchParentSize().glassRim(CircleShape))
+        if (liquidGlass) {
+            Box(Modifier.matchParentSize().glassRim(CircleShape))
+        }
         Crossfade(
             targetState = icon,
             animationSpec = tween(durationMillis = 180),

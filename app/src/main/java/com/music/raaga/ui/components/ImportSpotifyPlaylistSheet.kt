@@ -78,6 +78,7 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.music.raaga.R
 import com.music.raaga.data.applemusic.AppleMusicParser
+import com.music.raaga.data.model.PlaylistImportOutcome
 import com.music.raaga.data.model.PlaylistPrivacy
 import com.music.raaga.data.spotify.SpotifyPlaylistInfo
 import com.music.raaga.data.spotify.SpotifyPlaylistParser
@@ -94,7 +95,12 @@ private sealed interface ImportState {
     data object Loading : ImportState
     data class Preview(val info: SpotifyPlaylistInfo) : ImportState
     data class Importing(val progress: Int, val total: Int, val currentSong: String) : ImportState
-    data class Success(val playlistId: String, val title: String, val trackCount: Int) : ImportState
+    data class Success(
+        val playlistId: String,
+        val title: String,
+        val trackCount: Int,
+        val missingCount: Int = 0,
+    ) : ImportState
     data class Error(val message: String, val previousState: ImportState = Input) : ImportState
 }
 
@@ -109,7 +115,7 @@ fun ImportSpotifyPlaylistSheet(
         thumbnailUrl: String?,
         language: String?,
         onProgress: (Int, Int, String) -> Unit,
-        onComplete: (Result<String>) -> Unit,
+        onComplete: (Result<PlaylistImportOutcome>) -> Unit,
     ) -> Unit,
     onCancelImport: () -> Unit = {},
     onOpenPlaylist: (playlistId: String, title: String) -> Unit,
@@ -376,11 +382,12 @@ fun ImportSpotifyPlaylistSheet(
                                     },
                                     { result ->
                                         result.fold(
-                                            onSuccess = { playlistId ->
+                                            onSuccess = { outcome ->
                                                 state = ImportState.Success(
-                                                    playlistId = playlistId,
+                                                    playlistId = outcome.playlistId,
                                                     title = editableTitle.ifBlank { currentState.info.title },
-                                                    trackCount = currentState.info.tracks.size,
+                                                    trackCount = outcome.addedCount,
+                                                    missingCount = outcome.missingCount,
                                                 )
                                             },
                                             onFailure = { err ->
@@ -414,6 +421,7 @@ fun ImportSpotifyPlaylistSheet(
                         SuccessContent(
                             title = currentState.title,
                             trackCount = currentState.trackCount,
+                            missingCount = currentState.missingCount,
                             accentColor = accentColor,
                             onOpenPlaylist = {
                                 onOpenPlaylist(currentState.playlistId, currentState.title)
@@ -823,6 +831,7 @@ private fun ImportingContent(
 private fun SuccessContent(
     title: String,
     trackCount: Int,
+    missingCount: Int = 0,
     accentColor: Color,
     onOpenPlaylist: () -> Unit,
     onDone: () -> Unit,
@@ -841,7 +850,11 @@ private fun SuccessContent(
         )
         Spacer(Modifier.height(14.dp))
         Text(
-            text = stringResource(R.string.import_completed, title, trackCount),
+            text = if (missingCount > 0) {
+                stringResource(R.string.spotify_import_partial, title, missingCount)
+            } else {
+                stringResource(R.string.import_completed, title, trackCount)
+            },
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.onBackground,

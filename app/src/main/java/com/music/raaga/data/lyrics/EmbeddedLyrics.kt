@@ -3,11 +3,13 @@ package com.music.raaga.data.lyrics
 import android.content.Context
 import android.net.Uri
 import com.music.raaga.data.DebugLog as Log
+import com.music.raaga.data.LocalMediaRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
+import java.util.Locale
 
 /**
  * The lyrics already sitting inside a downloaded file.
@@ -60,14 +62,12 @@ object EmbeddedLyrics {
     private const val MAX_TAG_BYTES = 8 * 1024 * 1024
 
     /**
-     * The lyrics inside [uriString], or null when it has none worth showing.
-     *
-     * Touches the filesystem, so it runs on [Dispatchers.IO] regardless of
-     * where it is called from.
+     * The lyrics for [uriString] — an adjacent `.lrc` beside a local track
+     * when readable, else the ones inside the file — or null when none exist.
      */
-    suspend fun forUri(context: Context, uriString: String): List<LyricLine>? =
+    suspend fun forUri(context: Context, uriString: String, path: String? = null): List<LyricLine>? =
         withContext(Dispatchers.IO) {
-            val raw = runCatching { read(context, Uri.parse(uriString)) }
+            val raw = runCatching { read(context, Uri.parse(uriString), path) }
                 .onFailure { Log.d(TAG, "no embedded lyrics in $uriString: ${it.message}") }
                 .getOrNull()
                 ?: return@withContext null
@@ -91,10 +91,43 @@ object EmbeddedLyrics {
     /** Whether [lines] carries timestamps, rather than plain unsynced text. */
     fun isSynced(lines: List<LyricLine>): Boolean = lines.any { it.timeMs > 0L }
 
-    /** The raw LRC text for the file, preferring this app's word-timed field. */
-    private fun read(context: Context, uri: Uri): String? =
-        sidecar(uri.path.takeIf { uri.scheme == "file" })
+    /** Raw LRC text for the file: sibling `.lrc`, package `lyrics.lrc`, then embedded container tags. */
+    private fun read(context: Context, uri: Uri, path: String?): String? {
+        val file = path ?: uri.path.takeIf { uri.scheme == "file" }
+        return siblingLrc(context, file)
+            ?: sidecar(file)
             ?: open(context, uri)?.use { fromBytes(it.readAtMost(MAX_TAG_BYTES)) }
+    }
+
+    /** Reads `song.lrc` beside [file] via the granted folder tree or direct filesystem access. */
+    private fun siblingLrc(context: Context, file: String?): String? {
+        val lrcPath = siblingLrcPath(file) ?: return null
+        val fromTree = LocalMediaRepository.treeFileUri(lrcPath)?.let { uri ->
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.use {
+                    String(it.readAtMost(MAX_TAG_BYTES), Charsets.UTF_8)
+                }
+            }
+                .onFailure { Log.d(TAG, "no lyrics at $uri: ${it.message}") }
+                .getOrNull()
+        }
+        if (!fromTree.isNullOrBlank()) return fromTree
+        val direct = File(lrcPath).takeIf { it.isFile && it.length() in 1..MAX_TAG_BYTES.toLong() }
+            ?: return null
+        return runCatching { direct.readText() }
+            .onFailure { Log.d(TAG, "could not read $lrcPath: ${it.message}") }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
+    }
+
+    /** Sibling `.lrc` path beside an audio file, or null for playlists/non-audio paths. */
+    internal fun siblingLrcPath(path: String?): String? {
+        val audio = path?.let(::File) ?: return null
+        val name = audio.name
+        if (name.substringAfterLast('.', "").lowercase(Locale.ROOT) !in AUDIO_EXTENSIONS) return null
+        val parent = audio.parentFile ?: return null
+        return File(parent, name.substringBeforeLast('.') + ".lrc").path
+    }
 
     /**
      * The `lyrics.lrc` written next to the offline package playlist at [path].
@@ -472,6 +505,8 @@ object EmbeddedLyrics {
     }
 
     private const val FLAC_VORBIS_COMMENT = 4
+    private val AUDIO_EXTENSIONS =
+        setOf("mp3", "m4a", "mp4", "flac", "ogg", "oga", "opus", "aac", "webm", "wav", "mkv", "dsf", "dff")
     private val FLAC_MAGIC = "fLaC".toByteArray(Charsets.US_ASCII)
     private val ID3_MAGIC = "ID3".toByteArray(Charsets.US_ASCII)
     private val MATROSKA_MAGIC = byteArrayOf(0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte())

@@ -162,7 +162,13 @@ fun Modifier.lightweightLiquidGlass(
                 Modifier
             },
         )
-        .border(GLASS_EDGE_WIDTH, GLASS_EDGE_COLOR, shape)
+        .then(
+            if (useGlass) {
+                Modifier.border(GLASS_EDGE_WIDTH, GLASS_EDGE_COLOR, shape)
+            } else {
+                Modifier
+            },
+        )
 }
 
 /**
@@ -195,7 +201,6 @@ fun LiquidGlassSurface(
             Modifier
                 .clip(shape)
                 .background(fallbackColor, shape)
-                .border(GLASS_EDGE_WIDTH, GLASS_EDGE_COLOR, shape)
         }
     }
 
@@ -252,8 +257,15 @@ fun Modifier.liquidGlass(
     if (!isGlassSupported()) return this
     val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
     if (reduceDynamicBlur) {
+        val showEdge = LocalLiquidGlassEnabled.current
         return background(MaterialTheme.colorScheme.surface, shape)
-            .border(GLASS_EDGE_WIDTH, GLASS_EDGE_COLOR, shape)
+            .then(
+                if (showEdge) {
+                    Modifier.border(GLASS_EDGE_WIDTH, GLASS_EDGE_COLOR, shape)
+                } else {
+                    Modifier
+                },
+            )
     }
     val backdrop = LocalAppBackdrop.current
     val exportedBackdrop = LocalGlassExport.current

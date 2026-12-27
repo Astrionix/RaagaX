@@ -2,9 +2,11 @@ package com.music.raaga.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -77,11 +79,16 @@ fun SearchField(
 ) {
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
+    val focusInput: () -> Unit = {
+        focusRequester.requestFocus()
+        keyboardController?.show() ?: Unit
+    }
     // Both ways of saying "search this" do the same two things, so they're
     // written once here rather than twice.
-    val submit = {
+    val submit: () -> Unit = {
         onSubmit()
         focusManager.clearFocus()
+        keyboardController?.hide() ?: Unit
     }
     val pulseScale = remember { Animatable(1f) }
     LaunchedEffect(pulseTrigger) {
@@ -89,6 +96,7 @@ fun SearchField(
         pulseScale.animateTo(1.02f, animationSpec = tween(120, easing = FastOutSlowInEasing))
         pulseScale.animateTo(1f, animationSpec = tween(130, easing = FastOutSlowInEasing))
     }
+    val pillInteraction = remember { MutableInteractionSource() }
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -99,7 +107,15 @@ fun SearchField(
             }
             // Fixed height prevents the row from growing when text is entered
             .height(46.dp)
+            .clip(RoundedCornerShape(11.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(11.dp))
+            // Because Search no longer opens the keyboard on tab entry, tapping
+            // anywhere on the pill must focus the input reliably.
+            .clickable(
+                interactionSource = pillInteraction,
+                indication = null,
+                onClick = focusInput,
+            )
             // Asymmetric: the magnifier is a button now and wants a real touch
             // target, so it's given the room by pulling the field's own start
             // padding in rather than by pushing the glyph and the text along.
@@ -117,11 +133,16 @@ fun SearchField(
             modifier = Modifier
                 .size(32.dp)
                 .clip(CircleShape)
-                .clickable(enabled = query.isNotBlank(), onClick = submit)
+                .clickable { if (query.isNotBlank()) submit() else focusInput() }
                 .padding(6.dp),
         )
         Spacer(Modifier.width(4.dp))
-        Box(Modifier.weight(1f)) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight(),
+            contentAlignment = Alignment.CenterStart,
+        ) {
             if (query.isEmpty()) {
                 Text(
                     text = placeholder,
@@ -155,8 +176,7 @@ fun SearchField(
                         onQueryChange("")
                         // Clearing is an edit, not a dismissal: leave the user
                         // ready to immediately type their next search.
-                        focusRequester.requestFocus()
-                        keyboardController?.show()
+                        focusInput()
                     },
                 contentAlignment = Alignment.Center,
             ) {

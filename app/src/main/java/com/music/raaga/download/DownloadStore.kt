@@ -343,6 +343,30 @@ object DownloadStore {
         context.contentResolver.openFileDescriptor(uri, "r")?.use { true } == true
     }.getOrDefault(false)
 
+    /**
+     * The media store's added and modified times for a download saved through
+     * it, in seconds, or nulls for anything the store cannot answer for (a
+     * `file://` download, a row since removed, a column left empty).
+     */
+    fun mediaStoreDates(context: Context, uri: Uri): Pair<Long?, Long?> {
+        if (uri.scheme != "content") return null to null
+        return runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(MediaStore.MediaColumns.DATE_ADDED, MediaStore.MediaColumns.DATE_MODIFIED),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (!cursor.moveToFirst()) return@use null
+                fun seconds(index: Int): Long? =
+                    if (cursor.isNull(index)) null else cursor.getLong(index).takeIf { it > 0 }
+                seconds(0) to seconds(1)
+            }
+        }.onFailure { Log.w(TAG, "could not read dates for $uri: ${it.message}") }
+            .getOrNull() ?: (null to null)
+    }
+
     private const val MIN_AUDIO_BYTES = 8L
 
     /**

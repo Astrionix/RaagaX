@@ -472,6 +472,16 @@
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:theme="@style/Theme.Raaga" />
 
+        <!-- Waits under the player for the unlock on ColorOS / OxygenOS. Not showWhenLocked:
+             that is what makes the system start it only once the phone is unlocked. -->
+        <activity
+            android:name=".ui.lockscreen.UnlockSignalActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleInstance"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <service
             android:name=".playback.PlaybackService"
             android:exported="true"

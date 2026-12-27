@@ -1,5 +1,6 @@
 package com.music.raaga.ui.screens.library
 
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -19,12 +20,14 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Queue
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Sort
@@ -45,14 +48,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import com.music.raaga.R
+import com.music.raaga.data.YtMusicRepository
+import com.music.raaga.data.model.HomeShelf
 import com.music.raaga.data.model.ShelfItem
+import com.music.raaga.data.settings.AppSettings
+import com.music.raaga.ui.screens.pinnedFirst
+import com.music.raaga.ui.screens.recentFirst
 import com.music.raaga.ui.screens.shelfCardKeys
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -70,8 +80,12 @@ fun AlbumsSubScreen(
     var currentSort by remember { mutableStateOf(AlbumSortOption.RECENTLY_ADDED) }
     var showSortSheet by remember { mutableStateOf(false) }
 
+    val context = LocalContext.current
+    val pinnedAlbums by AppSettings.pinnedAlbums.collectAsStateWithLifecycle()
+    val recentlyPlayed by AppSettings.recentlyPlayedReleases.collectAsStateWithLifecycle()
+
     // Filter and sort albums - All albums shown directly without sub-category splits
-    val displayedAlbums = remember(albums, searchQuery, currentSort) {
+    val displayedAlbums = remember(albums, searchQuery, currentSort, pinnedAlbums, recentlyPlayed) {
         var list = albums
         if (searchQuery.isNotBlank()) {
             val q = searchQuery.trim().lowercase()
@@ -82,7 +96,11 @@ fun AlbumsSubScreen(
         when (currentSort) {
             AlbumSortOption.TITLE -> list.sortedBy { it.title.lowercase() }
             AlbumSortOption.ARTIST -> list.sortedBy { it.subtitle.lowercase() }
-            AlbumSortOption.RECENTLY_ADDED -> list
+            AlbumSortOption.RECENTLY_ADDED ->
+                HomeShelf(YtMusicRepository.ALBUMS_SHELF, list)
+                    .recentFirst(recentlyPlayed)
+                    .pinnedFirst(pinnedAlbums)
+                    .items
             AlbumSortOption.RELEASE_DATE -> list.reversed()
         }
     }
@@ -141,6 +159,7 @@ fun AlbumsSubScreen(
 
             items(displayedAlbums.size, key = { albumKeys[it] }) { index ->
                 val album = displayedAlbums[index]
+                val isPinned = AppSettings.isAlbumPinned(album.browseId)
                 var menuExpanded by remember { mutableStateOf(false) }
 
                 Column(
@@ -170,6 +189,25 @@ fun AlbumsSubScreen(
                                 tint = TextSecondaryGrey,
                                 modifier = Modifier.size(48.dp),
                             )
+                        }
+
+                        if (isPinned) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(8.dp)
+                                    .size(24.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.7f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PushPin,
+                                    contentDescription = "Pinned",
+                                    tint = RaagaAccentRed,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
                         }
                     }
                     Spacer(Modifier.height(8.dp))
@@ -226,6 +264,34 @@ fun AlbumsSubScreen(
                                         onAlbumClick(album)
                                     },
                                 )
+                                album.browseId?.let { id ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = if (isPinned) stringResource(R.string.unpin) else stringResource(R.string.pin),
+                                                color = Color.White,
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Rounded.PushPin,
+                                                contentDescription = null,
+                                                tint = if (isPinned) RaagaAccentRed else Color.White,
+                                            )
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            val nowPinned = AppSettings.togglePinnedAlbum(id)
+                                            val msg = when {
+                                                !isPinned && !nowPinned ->
+                                                    context.getString(R.string.pinned_album_limit, AppSettings.MAX_PINNED_ALBUMS)
+                                                nowPinned -> context.getString(R.string.album_pinned)
+                                                else -> context.getString(R.string.album_unpinned)
+                                            }
+                                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                        },
+                                    )
+                                }
                                 DropdownMenuItem(
                                     text = { Text("Add to Queue", color = Color.White) },
                                     leadingIcon = {
@@ -240,6 +306,34 @@ fun AlbumsSubScreen(
                                         onAlbumClick(album)
                                     },
                                 )
+                                album.browseId?.let { id ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = if (isPinned) stringResource(R.string.unpin) else stringResource(R.string.pin),
+                                                color = Color.White,
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Rounded.PushPin,
+                                                contentDescription = null,
+                                                tint = if (isPinned) RaagaAccentRed else Color.White,
+                                            )
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            val nowPinned = AppSettings.togglePinnedAlbum(id)
+                                            val msg = when {
+                                                !isPinned && !nowPinned ->
+                                                    context.getString(R.string.pinned_album_limit, AppSettings.MAX_PINNED_ALBUMS)
+                                                nowPinned -> context.getString(R.string.album_pinned)
+                                                else -> context.getString(R.string.album_unpinned)
+                                            }
+                                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                        },
+                                    )
+                                }
                                 DropdownMenuItem(
                                     text = { Text("Download Album", color = Color.White) },
                                     leadingIcon = {

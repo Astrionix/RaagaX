@@ -22,6 +22,7 @@ import com.music.raaga.data.model.ShelfItem
 import com.music.raaga.data.model.Song
 import com.music.raaga.data.model.SongMenu
 import com.music.raaga.data.model.UserPlaylist
+import com.music.raaga.data.model.WatchTarget
 import com.music.raaga.data.settings.AppSettings
 import com.music.raaga.data.sources.TrackMatcher
 import kotlinx.coroutines.CancellationException
@@ -29,6 +30,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import java.util.Locale
@@ -731,14 +733,16 @@ object YtMusicRepository {
             // see [syncLikedMusic] and MainViewModel's fetchLibrary.
             val liked = async { browseSongs(LIKED_MUSIC).getOrNull() }
             val added = async { runCatching { songsPaged(LIBRARY_SONGS) }.getOrDefault(emptyList()) }
-            val shelves = LIBRARY_FEEDS
+            val feeds = LIBRARY_FEEDS
                 .map { (title, browseId) ->
                     async {
-                        HomeShelf(title, runCatching { libraryItemsPaged(browseId) }.getOrDefault(emptyList()))
+                        title to runCatching { itemsPaged(browseId) }.getOrNull()
                     }
                 }
                 .awaitAll()
-                .filter { it.items.isNotEmpty() }
+            val shelves = feeds.mapNotNull { (title, page) ->
+                if (page == null || page.items.isEmpty()) null else HomeShelf(title, page.items)
+            }
 
             val likedPage = liked.await()
             val likedSongs = likedPage?.songs.orEmpty()
@@ -752,6 +756,9 @@ object YtMusicRepository {
                 librarySongs = added.await().filterNot { it.videoId in likedIds },
                 shelves = shelves,
                 likedContinuation = likedPage?.continuation,
+                playlistsComplete = feeds.any { (title, page) ->
+                    title == PLAYLISTS_SHELF && page != null && page.continuation == null
+                },
             )
         }
     }
@@ -802,6 +809,14 @@ object YtMusicRepository {
         AiSongs.keep(InnertubeParser.parseWatchQueue(Innertube.next(videoId)), waitMs = 12_000) { song ->
             song.videoId.takeUnless { it == videoId }
         }
+    }
+
+    /** What YouTube Music serves for an explicit station/watch endpoint (e.g. artist Mix). */
+    suspend fun watchQueue(target: WatchTarget): Result<List<Song>> = call("watch:${target.playlistId}") {
+        AiSongs.keep(
+            InnertubeParser.parseWatchQueue(Innertube.next(target.playlistId, target.videoId, target.params)),
+            waitMs = 12_000,
+        ) { it.videoId }
     }
 
     /**
@@ -998,7 +1013,7 @@ object YtMusicRepository {
      * so collecting the full bounded set before publishing is preferable to a
      * shelf that looks complete and silently is not.
      */
-    private suspend fun itemsPaged(browseId: String, params: String? = null): List<ShelfItem> {
+    private suspend fun itemsPaged(browseId: String, params: String? = null): InnertubeParser.LibraryItemPage {
         val out = LinkedHashMap<String, ShelfItem>()
         var response = Innertube.browse(browseId, params)
         var page = 1
@@ -1008,14 +1023,14 @@ object YtMusicRepository {
                 val key = item.browseId ?: item.videoId ?: "${item.title}\n${item.subtitle}"
                 out.putIfAbsent(key, item)
             }
-            val token = parsed.continuation ?: break
-            if (page++ >= MAX_PAGES) break
-            response = runCatching { Innertube.browseContinuation(token) }.getOrNull() ?: break
+            // A truncated shelf is still useful to display, but a missing row
+            // cannot be treated as a removed playlist while a token remains.
+            val token = parsed.continuation
+            if (token == null || page++ >= MAX_PAGES) return InnertubeParser.LibraryItemPage(out.values.toList(), token)
+            response = runCatching { Innertube.browseContinuation(token) }.getOrNull()
+                ?: return InnertubeParser.LibraryItemPage(out.values.toList(), token)
         }
-        return out.values.toList()
     }
-
-    private suspend fun libraryItemsPaged(browseId: String): List<ShelfItem> = itemsPaged(browseId, null)
 
     const val MAX_PAGES = 10
 
@@ -1044,9 +1059,12 @@ object YtMusicRepository {
      */
     const val PLAYLISTS_SHELF = "Playlists"
 
+    /** The albums shelf, named for the same reason: only an album on it can be pinned. */
+    const val ALBUMS_SHELF = "Albums"
+
     private val LIBRARY_FEEDS = listOf(
         PLAYLISTS_SHELF to LIBRARY_PLAYLISTS,
-        "Albums" to "FEmusic_liked_albums",
+        ALBUMS_SHELF to "FEmusic_liked_albums",
         "Artists" to "FEmusic_library_corpus_track_artists",
         "Subscriptions" to "FEmusic_library_corpus_artists",
         "Podcasts" to "FEmusic_library_non_music_audio_list",
@@ -1096,7 +1114,7 @@ object YtMusicRepository {
      * library-feed response.
      */
     suspend fun userPlaylists(): Result<List<UserPlaylist>> = call("playlists") {
-        InnertubeParser.parseUserPlaylists(libraryItemsPaged(LIBRARY_PLAYLISTS))
+        InnertubeParser.parseUserPlaylists(itemsPaged(LIBRARY_PLAYLISTS).items)
     }
 
     /**
@@ -1126,6 +1144,21 @@ object YtMusicRepository {
         videoIds: List<String>,
     ): Result<Map<String, String>> =
         call("playlist:add") { Innertube.addToPlaylist(playlistId, videoIds) }
+
+    /**
+     * Adds [videoIds] to [playlistId], retrying once after a short backoff if
+     * YouTube Music rejects the batch due to a rate limit or transient blip.
+     */
+    suspend fun addToPlaylistWithRetry(
+        playlistId: String,
+        videoIds: List<String>,
+        retryDelayMs: Long = 1_500L,
+    ): Boolean {
+        if (videoIds.isEmpty()) return true
+        if (addToPlaylist(playlistId, videoIds).isSuccess) return true
+        delay(retryDelayMs)
+        return addToPlaylist(playlistId, videoIds).isSuccess
+    }
 
     /** [entries] are (setVideoId, videoId) pairs — see [Song.setVideoId]. */
     suspend fun removeFromPlaylist(
@@ -1168,7 +1201,7 @@ object YtMusicRepository {
                 async {
                     if (shelf.moreBrowseId != null) {
                         val fullItems = runCatching {
-                            itemsPaged(shelf.moreBrowseId, shelf.moreParams)
+                            itemsPaged(shelf.moreBrowseId, shelf.moreParams).items
                         }.getOrNull()
                         if (!fullItems.isNullOrEmpty()) {
                             shelf.copy(items = fullItems)

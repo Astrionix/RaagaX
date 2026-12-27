@@ -142,7 +142,11 @@ fun LibraryHub(
         )
         // Add user pinned playlists
         pinnedPlaylistIds.forEach { id ->
-            playlists.firstOrNull { it.browseId == id }?.let { item ->
+            val raw = id.removePrefix("VL")
+            playlists.firstOrNull {
+                val b = it.browseId ?: return@firstOrNull false
+                b == id || b == raw || b == "VL$raw"
+            }?.let { item ->
                 list.add(
                     PinnedCollection(
                         id = id,

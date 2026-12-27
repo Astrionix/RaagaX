@@ -58,6 +58,7 @@ import com.music.raaga.data.model.LikeStatus
 import com.music.raaga.data.model.MoodGenre
 import com.music.raaga.data.model.MoodGenreSection
 import com.music.raaga.data.model.NewFeedData
+import com.music.raaga.data.model.PlaylistImportOutcome
 import com.music.raaga.data.model.PlaylistPrivacy
 import com.music.raaga.data.model.SearchFilter
 import com.music.raaga.data.model.SearchResult
@@ -67,6 +68,7 @@ import com.music.raaga.data.model.SongMenu
 import com.music.raaga.data.model.SubscriptionState
 import com.music.raaga.data.model.UiState
 import com.music.raaga.data.model.UserPlaylist
+import com.music.raaga.data.model.WatchTarget
 import com.music.raaga.data.model.SearchHistoryEntity
 import com.music.raaga.data.model.EntityType
 import com.music.raaga.data.settings.AutoDownloadPlaylist
@@ -376,6 +378,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         durationMs: Long,
         album: String? = null,
         localUri: String? = null,
+        localPath: String? = null,
     ) {
         val sources = if (AppSettings.syncedLyrics.value) {
             AppSettings.lyricsSources.value
@@ -419,7 +422,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // nothing is being matched here — these lyrics were written into
             // this exact file, for this exact recording.
             if (localUri != null) {
-                EmbeddedLyrics.forUri(getApplication(), localUri)?.let { embedded ->
+                EmbeddedLyrics.forUri(getApplication(), localUri, localPath)?.let { embedded ->
                     _lyrics.value = embedded
                     // No source to name: what the file records is the lyrics,
                     // not which of the eight services they came from months ago.
@@ -809,11 +812,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun toggleLibrary(browseId: String) {
         if (!requireSignIn()) return
+        val listener = listenerKey()
         val current = _detailStack.value.firstOrNull { it.browseId == browseId }?.library ?: return
         val target = !current.saved
         setSavedOnPage(browseId, target)
         viewModelScope.launch {
             if (YtMusicRepository.setSaved(current.playlistId, target).isSuccess) {
+                if (!target) {
+                    AppSettings.playlistPins.remove(listener, browseId)
+                    if (AppSettings.isAlbumPinned(browseId) && listener == listenerKey()) {
+                        AppSettings.togglePinnedAlbum(browseId)
+                    }
+                }
                 // The Library tab's Albums/Playlists shelf is now out of date.
                 libraryStale = true
                 if (target) {
@@ -1285,9 +1295,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 onSuccess = { playlistId ->
                     for (batch in remainingBatches) {
                         if (!isActive) break
-                        runCatching {
-                            YtMusicRepository.addToPlaylist(playlistId, batch)
-                        }
+                        YtMusicRepository.addToPlaylistWithRetry(playlistId, batch)
                     }
 
                     // Nothing to look up for a playlist this account has just
@@ -1396,7 +1404,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         thumbnailUrl: String?,
         language: String? = null,
         onProgress: (Int, Int, String) -> Unit,
-        onComplete: (Result<String>) -> Unit,
+        onComplete: (Result<PlaylistImportOutcome>) -> Unit,
     ): Job {
         cancelPlaylistImport()
         if (!requireSignIn()) {
@@ -1475,20 +1483,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
             createResult.fold(
                 onSuccess = { playlistId ->
+                    // A batch YouTube Music refuses (rate limit, blip) gets one retry, then counts as missing.
+                    var missing = 0
                     for (batch in remainingBatches) {
                         if (!isActive) return@launch
-                        runCatching {
-                            YtMusicRepository.addToPlaylist(playlistId, batch)
-                        }
+                        val added = YtMusicRepository.addToPlaylistWithRetry(playlistId, batch)
+                        if (!added) missing += batch.size
                         delay(120L)
                     }
 
+                    val addedCount = (sortedVideoIds.size - missing).coerceAtLeast(0)
                     setPlaylistOwned("VL$playlistId", true)
                     libraryStale = true
                     val created = UserPlaylist(
                         playlistId = playlistId,
                         title = name,
-                        subtitle = "${sortedVideoIds.size} songs",
+                        subtitle = "$addedCount songs",
                         thumbnailUrl = thumbnailUrl,
                     )
                     withContext(Dispatchers.Main) {
@@ -1505,7 +1515,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                                 ),
                             ) + items.filterNot { it.browseId == created.browseId }
                         }
-                        onComplete(Result.success(playlistId))
+                        onComplete(Result.success(PlaylistImportOutcome(playlistId, addedCount, missing)))
                     }
                 },
                 onFailure = { error ->
@@ -1768,6 +1778,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun deletePlaylist(playlist: UserPlaylist) {
         if (!canWrite(listOf(playlist))) return
+        val listener = listenerKey()
         viewModelScope.launch {
             if (playlist.isSpotify) {
                 runCatching { SpotifyAccount.delete(playlist.playlistId.removePrefix(SPOTIFY_PAGE_PREFIX)) }
@@ -1775,6 +1786,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 YtMusicRepository.deletePlaylist(playlist.playlistId)
             }.fold(
                 onSuccess = {
+                    AppSettings.playlistPins.remove(listener, playlist.pageId)
+                    if (listener != listenerKey()) return@fold
                     val remainingPlaylists = _playlists.value
                         .filterNot { it.playlistId == playlist.playlistId }
                     _playlists.value = remainingPlaylists
@@ -1896,6 +1909,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     init {
         val app = getApplication<Application>()
         PlaylistCache.init(app)
+        AppSettings.playlistPins.select(listenerKey())
         Downloads.restoreIfNeeded(app)
         viewModelScope.launch(Dispatchers.IO) {
             SpotifyImporter.initCache(java.io.File(app.filesDir, "spotify_match_cache_v1.json"))
@@ -2913,9 +2927,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 next.onSuccess { page ->
                     val current = (_results.value as? UiState.Success)?.data.orEmpty()
                     val merged = (current + page.rows).distinctBy(::searchResultKey)
-                    searchCache.put(session.key, SearchCacheEntry(merged, page.continuation))
-                    searchSession = session.copy(continuation = page.continuation)
+                    val nextToken = nextSearchContinuationToken(
+                        currentToken = token,
+                        nextToken = page.continuation,
+                        previousCount = current.size,
+                        mergedCount = merged.size,
+                    )
+                    searchCache.put(session.key, SearchCacheEntry(merged, nextToken))
+                    searchSession = session.copy(continuation = nextToken)
                     _results.value = UiState.Success(merged)
+                }.onFailure {
+                    // Clear the failed token on this session so scroll listeners do
+                    // not spin-retry an unreachable continuation page.
+                    searchSession = session.copy(continuation = null)
                 }
                 _searchLoadingMore.value = false
             }
@@ -3304,6 +3328,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             var subscriberCountText: String? = null
             var monthlyListenerCount: String? = null
             var subscription: SubscriptionState? = null
+            var radio: WatchTarget? = null
             val remote = remoteLibrary(browseId)
             val localPlaylist = com.music.raaga.data.spotify.LocalPlaylistStore.getPlaylist(browseId)
             val state = when {
@@ -3347,6 +3372,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                                 subscriberCountText = page.subscriberCountText
                                 monthlyListenerCount = page.monthlyListenerCount
                                 subscription = page.subscription
+                                radio = page.radio
                                 if (page.songs.isEmpty()) {
                                     UiState.Error(text(R.string.no_tracks_here))
                                 } else {
@@ -3416,6 +3442,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         subscriberCountText = subscriberCountText,
                         monthlyListenerCount = monthlyListenerCount,
                         subscription = subscription,
+                        radio = radio,
                     )
                 } else {
                     it
@@ -4568,6 +4595,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * itself.
      */
     private fun reloadForAccount() {
+        AppSettings.playlistPins.select(listenerKey())
         viewModelScope.launch {
             Innertube.ensureSessionScope()
             loadHome()
@@ -4604,6 +4632,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _googleAccounts.value = emptyList()
         _activeAccountId.value = null
         _activeProfileId.value = null
+        AppSettings.playlistPins.select(null)
         _library.value = UiState.Loading
         // Ratings and playlists belong to the account that just left; keeping
         // them would show the next signed-in user someone else's hearts.
@@ -4659,3 +4688,18 @@ val UserPlaylist.pageId: String
 
 val UserPlaylist.isSpotify: Boolean
     get() = playlistId.startsWith(SPOTIFY_PAGE_PREFIX)
+
+/**
+ * Drops a continuation token when a page adds no new unique results or repeats
+ * the same token so search paging cannot spin endlessly.
+ */
+internal fun nextSearchContinuationToken(
+    currentToken: String,
+    nextToken: String?,
+    previousCount: Int,
+    mergedCount: Int,
+): String? {
+    val clean = nextToken?.takeIf { it.isNotBlank() } ?: return null
+    if (clean == currentToken || mergedCount <= previousCount) return null
+    return clean
+}

@@ -973,7 +973,7 @@ private fun rememberLockScreenLyrics(song: Song, durationMs: Long): LockLyrics {
             return@LaunchedEffect
         }
         val embedded = withContext(Dispatchers.IO) {
-            song.localUri?.let { EmbeddedLyrics.forUri(context, it) }
+            song.localUri?.let { EmbeddedLyrics.forUri(context, it, song.localPath) }
         }
         if (embedded != null && EmbeddedLyrics.isSynced(embedded)) {
             result = LockLyrics(embedded, true)

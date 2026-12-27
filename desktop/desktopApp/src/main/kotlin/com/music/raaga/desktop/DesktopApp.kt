@@ -5136,8 +5136,11 @@ fun RaagaDesktopApp() {
                                 }
                             },
                             onSongLongPress = ::openMenu,
-                            onSongSwipe = { song ->
-                                if (DesktopAppUiHost.swipeToPlayNext.value) playNext(song) else addToQueue(song)
+                            onSongSwipe = { song, action ->
+                                when (action) {
+                                    com.music.raaga.ui.components.SongSwipeAction.PLAY_NEXT -> playNext(song)
+                                    com.music.raaga.ui.components.SongSwipeAction.ADD_TO_QUEUE -> addToQueue(song)
+                                }
                             },
                             onTopResultPlay = { song ->
                                 recordSongSearch(song)

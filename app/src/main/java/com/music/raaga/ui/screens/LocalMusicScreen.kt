@@ -109,6 +109,7 @@ import com.music.raaga.ui.components.MessageState
 import com.music.raaga.ui.components.PAGE_GUTTER
 import com.music.raaga.ui.components.ROW_DIVIDER_INSET
 import com.music.raaga.ui.components.SongRow
+import com.music.raaga.ui.components.SongSwipeAction
 import com.music.raaga.ui.components.rememberRemoteArtworkUrl
 import com.music.raaga.ui.components.thumbnailBorder
 import com.music.raaga.ui.components.TopBarContentGap
@@ -140,7 +141,7 @@ fun LocalMusicScreen(
     songs: List<Song>,
     onSongClick: (List<Song>, Int) -> Unit,
     onSongLongPress: (Song) -> Unit,
-    onSongSwipe: (Song) -> Unit,
+    onSongSwipe: (Song, SongSwipeAction) -> Unit,
     onShuffle: (List<Song>) -> Unit,
     contentPadding: PaddingValues,
     /**
@@ -524,7 +525,7 @@ private fun SongsTab(
     onSongLongPress: (Song) -> Unit,
     /** The row's ⋮, where holding it does something else — see [SongRow]. */
     onSongMore: ((Song) -> Unit)? = null,
-    onSongSwipe: (Song) -> Unit,
+    onSongSwipe: (Song, SongSwipeAction) -> Unit,
     onDeleteSong: ((Song) -> Unit)? = null,
     contentPadding: PaddingValues,
 ) {
@@ -582,7 +583,7 @@ private fun SongsTab(
                     onClick = { onSongClick(songs, index) },
                     onLongPress = { onSongLongPress(song) },
                     onMore = onSongMore?.let { more -> { more(song) } },
-                    onSwipeToQueue = { onSongSwipe(song) },
+                    onSwipeToQueue = { action -> onSongSwipe(song, action) },
                     onSwipeDelete = onDeleteSong?.let { del -> { del(song) } },
                     swipeDeleteLabel = stringResource(R.string.delete),
                 )
@@ -877,7 +878,7 @@ private fun ArtistGridCard(
  * an album, and the order its tracks go in — and none of those has anywhere to
  * live in a map entry.
  */
-private class AlbumEntry(
+internal class AlbumEntry(
     val title: String,
     val artist: String,
     val thumbnailUrl: String?,
@@ -901,17 +902,11 @@ private class AlbumEntry(
  * The Albums tab's rows: the releases downloaded whole, then whatever else the
  * files' own album tags group up.
  *
- * The two are merged rather than shown as separate sections because they are the
- * same kind of thing to whoever is looking for one — a folder of songs with a
- * name they remember. What matters is only that the *named* ones win a collision:
- * an album downloaded whole also stamps its name onto each of its tracks (see
- * `withAlbum` in MainActivity), so without this every one of them would appear
- * twice, once with its cover and once without.
- *
- * Releases lead within their own alphabetical run rather than being sorted
- * together, because a tag grouping is a guess and a recorded release is not.
+ * A downloaded album replaces a same-title tag grouping only when its collection
+ * already contains every file in that group. Same-title playlists or partial
+ * downloads keep the tag group reachable so those tracks remain visible.
  */
-private fun albumEntries(
+internal fun localAlbumEntries(
     songs: List<Song>,
     collections: List<DownloadedCollection>,
 ): List<AlbumEntry> {
@@ -928,14 +923,23 @@ private fun albumEntries(
             key = "asked:${collection.id}",
         )
     }
-    val claimed = asked.mapTo(HashSet()) { it.title.lowercase(Locale.ROOT) }
+    val downloadedAlbums = collections.asSequence()
+        .filterNot { it.playlist }
+        .groupBy(
+            keySelector = { it.title.lowercase(Locale.ROOT) },
+            valueTransform = { album -> album.songs.mapTo(HashSet()) { it.localUri ?: it.videoId } },
+        )
     val derived = songs
         .groupBy { it.albumName }
         .mapNotNull { (name, group) ->
             // Null is every track that never said what release it was off, and
             // there is no row to draw for "no album" — those are the Songs tab's
             // and nothing else's.
-            if (name == null || name.lowercase(Locale.ROOT) in claimed) return@mapNotNull null
+            if (name == null) return@mapNotNull null
+            val covered = downloadedAlbums[name.lowercase(Locale.ROOT)].orEmpty().any { trackIds ->
+                group.all { (it.localUri ?: it.videoId) in trackIds }
+            }
+            if (covered) return@mapNotNull null
             AlbumEntry(
                 title = name,
                 artist = group.firstOrNull()?.artist.orEmpty(),
@@ -950,6 +954,11 @@ private fun albumEntries(
         compareByDescending<AlbumEntry> { it.asked }.thenBy { it.title.lowercase(Locale.ROOT) },
     )
 }
+
+private fun albumEntries(
+    songs: List<Song>,
+    collections: List<DownloadedCollection>,
+): List<AlbumEntry> = localAlbumEntries(songs, collections)
 
 @Composable
 private fun AlbumsTab(
@@ -1364,7 +1373,7 @@ private fun DrillDownSongList(
     onSongLongPress: (Song) -> Unit,
     /** The row's ⋮, where holding it does something else — see [SongRow]. */
     onSongMore: ((Song) -> Unit)? = null,
-    onSongSwipe: (Song) -> Unit,
+    onSongSwipe: (Song, SongSwipeAction) -> Unit,
     onDeleteSong: ((Song) -> Unit)? = null,
     onShuffle: (List<Song>) -> Unit,
     /** The ⋮ in the header, acting on the whole artist or album. */
@@ -1447,7 +1456,7 @@ private fun DrillDownSongList(
                     onClick = { onSongClick(songs, index) },
                     onLongPress = { onSongLongPress(song) },
                     onMore = onSongMore?.let { more -> { more(song) } },
-                    onSwipeToQueue = { onSongSwipe(song) },
+                    onSwipeToQueue = { action -> onSongSwipe(song, action) },
                     onSwipeDelete = onDeleteSong?.let { del -> { del(song) } },
                     swipeDeleteLabel = stringResource(R.string.delete),
                 )

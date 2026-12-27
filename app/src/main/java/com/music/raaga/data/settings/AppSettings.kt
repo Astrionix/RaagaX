@@ -648,7 +648,10 @@ object AppSettings {
     /** Hides the "Playing from" / "Played by" caption at the top of the main player. */
     val hideSongStatus = MutableStateFlow(false)
 
-    /** Swiping a song row plays it next instead of adding it to the end of the queue. */
+    /**
+     * When true, swiping Start→End on a song row plays it next and End→Start adds it to the queue
+     * (swapping the default directions).
+     */
     val swipeToPlayNext = MutableStateFlow(false)
 
     /** Uses an Apple Music-style star icon instead of a heart for favoriting songs. */
@@ -1145,16 +1148,29 @@ object AppSettings {
     /**
      * Browse ids of the playlists pinned to the top of the Library tab, in the
      * order they were pinned.
-     *
-     * A [List] rather than a [Set]: pin order is part of what a pin means here —
-     * the whole point is a small, hand-picked front row, and a set would leave
-     * that order to hash iteration. Capped at [MAX_PINNED_PLAYLISTS] by
-     * [togglePinnedPlaylist], the only way this is ever written.
      */
-    val pinnedPlaylists = MutableStateFlow<List<String>>(emptyList())
+    internal val playlistPins = PlaylistPins(
+        read = { key -> prefs.getString(key, null) },
+        write = { key, ids -> prefs.edit().putString(key, ids).apply() },
+        onChanged = { appContext?.let { com.music.raaga.widget.MediaWidgetDashboard.refresh(it) } },
+    )
+    val pinnedPlaylists = playlistPins.ids
 
     /** How many playlists [pinnedPlaylists] can hold at once. */
-    const val MAX_PINNED_PLAYLISTS = 5
+    const val MAX_PINNED_PLAYLISTS = PlaylistPins.LIMIT
+
+    /** [pinnedPlaylists] for the Albums shelf, kept separate from playlist pin slots. */
+    val pinnedAlbums = MutableStateFlow<List<String>>(emptyList())
+
+    /** How many albums [pinnedAlbums] can hold at once. */
+    const val MAX_PINNED_ALBUMS = 5
+
+    /**
+     * Browse ids of the albums and playlists played, most recent first: the
+     * order of the Library's Playlists and Albums shelves, behind the pins.
+     * Written only by [noteReleasePlayed].
+     */
+    val recentlyPlayedReleases = MutableStateFlow<List<String>>(emptyList())
 
     /** Browse ids or names of artists pinned to the top of the Artists screen. */
     val pinnedArtists = MutableStateFlow<List<String>>(emptyList())
@@ -1737,7 +1753,8 @@ object AppSettings {
             webdavUsername.value,
             webdavPassword.value,
         )
-        pinnedPlaylists.value = readPinnedPlaylists()
+        pinnedAlbums.value = readPinned(KEY_PINNED_ALBUMS)
+        recentlyPlayedReleases.value = readRecentlyPlayedReleases()
         pinnedArtists.value = readPinnedArtists()
         playlistLocalCovers.value = readPlaylistLocalCovers()
         libraryCategories.value = readLibraryCategories()
@@ -2339,6 +2356,7 @@ object AppSettings {
             KEY_SMB_USERNAME,
             "smb_password",
             KEY_PINNED_PLAYLISTS,
+            KEY_PINNED_ALBUMS,
             KEY_PINNED_ARTISTS,
             "discord_username",
             "discord_name",
@@ -3074,27 +3092,43 @@ object AppSettings {
      * disappears from the row without them ever having touched it, the moment
      * they pin a sixth. Unpinning always succeeds.
      */
-    fun isPlaylistPinned(browseId: String?): Boolean {
-        if (browseId.isNullOrBlank()) return false
-        val raw = browseId.removePrefix("VL")
-        return pinnedPlaylists.value.any { it == browseId || it == raw || it.removePrefix("VL") == raw }
+    fun isPlaylistPinned(browseId: String?): Boolean = playlistPins.isPinned(browseId)
+
+    fun togglePinnedPlaylist(browseId: String): Boolean = playlistPins.toggleDirect(browseId)
+
+    fun isAlbumPinned(browseId: String?): Boolean =
+        !browseId.isNullOrBlank() && browseId in pinnedAlbums.value
+
+    /** Pins or unpins an album up to [MAX_PINNED_ALBUMS], returning whether it is pinned afterwards. */
+    fun togglePinnedAlbum(browseId: String): Boolean {
+        val current = pinnedAlbums.value
+        val updated = when {
+            browseId in current -> current - browseId
+            current.size >= MAX_PINNED_ALBUMS -> return false
+            else -> current + browseId
+        }
+        pinnedAlbums.value = updated
+        prefs.edit().putString(KEY_PINNED_ALBUMS, updated.joinToString(",")).apply()
+        return browseId in updated
     }
 
-    fun togglePinnedPlaylist(browseId: String): Boolean {
-        val current = pinnedPlaylists.value
-        val raw = browseId.removePrefix("VL")
-        val canonicalId = if (browseId.startsWith("VL") || browseId.startsWith("PL")) "VL$raw" else browseId
-        val existing = current.firstOrNull { it == canonicalId || it == raw || it.removePrefix("VL") == raw }
-        val updated = when {
-            existing != null -> current - existing
-            current.size >= MAX_PINNED_PLAYLISTS -> return false
-            else -> current + canonicalId
-        }
-        pinnedPlaylists.value = updated
-        prefs.edit().putString(KEY_PINNED_PLAYLISTS, updated.joinToString(",")).apply()
-        appContext?.let { com.music.raaga.widget.MediaWidgetDashboard.refresh(it) }
-        return existing == null
+    /**
+     * Moves [browseId] to the front of [recentlyPlayedReleases]. Called for
+     * every track of a release as it plays, so an unchanged front short-circuits.
+     */
+    fun noteReleasePlayed(browseId: String) {
+        val current = recentlyPlayedReleases.value
+        val updated = RecentReleases.played(current, browseId)
+        if (updated == current) return
+        recentlyPlayedReleases.value = updated
+        prefs.edit().putString(KEY_RECENTLY_PLAYED_RELEASES, updated.joinToString(",")).apply()
     }
+
+    private fun readRecentlyPlayedReleases(): List<String> =
+        prefs.getString(KEY_RECENTLY_PLAYED_RELEASES, null)
+            ?.split(",")
+            ?.filter { it.isNotBlank() }
+            .orEmpty()
 
     private fun readDetailSongSorts(): Map<String, SongSort> =
         prefs.getString(KEY_DETAIL_SONG_SORTS, null)
@@ -3107,8 +3141,8 @@ object AppSettings {
             ?.toMap()
             ?: emptyMap()
 
-    private fun readPinnedPlaylists(): List<String> {
-        val stored = prefs.getString(KEY_PINNED_PLAYLISTS, null) ?: return emptyList()
+    private fun readPinned(key: String): List<String> {
+        val stored = prefs.getString(key, null) ?: return emptyList()
         return stored.split(",").filter { it.isNotBlank() }
     }
 
@@ -3662,6 +3696,8 @@ object AppSettings {
     private const val KEY_SMB_BASE_PATH = "smb_base_path"
     private const val KEY_SMB_USERNAME = "smb_username"
     private const val KEY_PINNED_PLAYLISTS = "pinned_playlists"
+    private const val KEY_PINNED_ALBUMS = "pinned_albums"
+    private const val KEY_RECENTLY_PLAYED_RELEASES = "recently_played_releases"
     private const val KEY_PINNED_ARTISTS = "pinned_artists"
     private const val KEY_PLAYLIST_LOCAL_COVERS = "playlist_local_covers"
     private const val KEY_LIBRARY_CATEGORIES = "library_categories"

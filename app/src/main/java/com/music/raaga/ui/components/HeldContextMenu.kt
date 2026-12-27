@@ -135,10 +135,10 @@ fun <T : Any> HeldContextMenu(
     val plain by AppSettings.disableBlendEffects.collectAsStateWithLifecycle()
     // Plain white or black at half strength, so the blur shows through as
     // frost rather than the surface greys reading as a flat slab over it. With
-    // no blur behind there is nothing for that to frost, so the plate firms up
-    // to stay legible over the bare scrim.
+    // no blur behind there is nothing for that to frost, so the plate goes
+    // solid, as the three-dot menu does, rather than letting the page show through.
     val plate = (if (dark) Color.Black else Color.White).copy(
-        alpha = if (reduceDynamicBlur) 0.85f else if (!dark) 0.5f else if (plain) 0.65f else 0.5f
+        alpha = if (reduceDynamicBlur) 1f else if (!dark) 0.5f else if (plain) 0.65f else 0.5f
     )
     val hairline = if (dark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.06f)
     // The scrim does less work when the blur is there to push the page back,

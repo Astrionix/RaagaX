@@ -17,6 +17,7 @@ import com.music.raaga.data.model.Song
 import com.music.raaga.data.model.SongMenu
 import com.music.raaga.data.model.SubscriptionState
 import com.music.raaga.data.model.UserPlaylist
+import com.music.raaga.data.model.WatchTarget
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -384,6 +385,22 @@ object InnertubeParser {
             subscriberCountText = subscriberCount(header),
             monthlyListenerCount = monthlyListeners(header),
             subscription = subscription(header),
+            radio = artistRadio(header),
+        )
+    }
+
+    /** The artist header's Mix endpoint (`RDEM…` or similar), when offered. */
+    private fun artistRadio(header: JsonElement?): WatchTarget? {
+        val renderer = header.o("musicImmersiveHeaderRenderer")
+            ?: header.o("musicVisualHeaderRenderer")
+            ?: return null
+        val nav = renderer.o("startRadioButton").o("buttonRenderer").o("navigationEndpoint")
+        val endpoint = nav.o("watchEndpoint") ?: nav.o("watchPlaylistEndpoint") ?: return null
+        val playlistId = endpoint.s("playlistId")?.takeIf { it.isNotBlank() } ?: return null
+        return WatchTarget(
+            playlistId = playlistId,
+            videoId = endpoint.s("videoId")?.takeIf { it.isNotBlank() },
+            params = endpoint.s("params")?.takeIf { it.isNotBlank() },
         )
     }
 

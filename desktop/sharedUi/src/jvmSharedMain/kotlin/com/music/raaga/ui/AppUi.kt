@@ -13,6 +13,10 @@ import kotlinx.coroutines.flow.StateFlow
  * and which tracks are on disk.
  */
 interface AppUiHost {
+    /**
+     * When true, swiping Start→End on a track row plays it next and End→Start adds it to the queue
+     * (swapping the default directions).
+     */
     val swipeToPlayNext: StateFlow<Boolean>
 
     val homeRecentsViewType: StateFlow<LibraryViewType>

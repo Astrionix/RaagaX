@@ -409,7 +409,7 @@ fun SongRow(
      * silently tick a checkbox.
      */
     onMore: (() -> Unit)? = null,
-    onSwipeToQueue: (() -> Unit)? = null,
+    onSwipeToQueue: ((SongSwipeAction) -> Unit)? = null,
     /**
      * What the row paints over the swipe reveal as it slides back.
      *
@@ -465,18 +465,25 @@ fun SongRow(
 
     val currentOnSwipeToQueue by rememberUpdatedState(onSwipeToQueue)
     val currentOnSwipeDelete by rememberUpdatedState(onSwipeDelete)
+    val swipeToPlayNext by AppSettings.swipeToPlayNext.collectAsStateWithLifecycle()
+    val currentSwipeToPlayNext by rememberUpdatedState(swipeToPlayNext)
 
     val swipeState = rememberSwipeToDismissBoxState(
         confirmValueChange = { value ->
             val offset = try { swipeStateHolder.value?.requireOffset() ?: 0f } catch (e: Exception) { 0f }
             val armAt = boxWidth * 0.45f
             if (abs(offset) >= armAt) {
-                if ((value == SwipeToDismissBoxValue.StartToEnd || offset > 0f) && currentOnSwipeDelete != null) {
+                val isStartToEnd = value == SwipeToDismissBoxValue.StartToEnd || offset > 0f
+                if (isStartToEnd && currentOnSwipeDelete != null) {
                     haptics.play(Haptic.Select)
                     currentOnSwipeDelete?.invoke()
                 } else if (currentOnSwipeToQueue != null) {
+                    val action = resolveSongSwipeAction(
+                        startToEnd = isStartToEnd,
+                        swipeToPlayNext = currentSwipeToPlayNext,
+                    )
                     haptics.play(Haptic.Select)
-                    currentOnSwipeToQueue?.invoke()
+                    currentOnSwipeToQueue?.invoke(action)
                 }
             }
             false // never actually dismiss; snap back
@@ -572,6 +579,8 @@ private fun SongSwipeBackground(
     canQueue: Boolean,
 ) {
     val playNext by AppSettings.swipeToPlayNext.collectAsStateWithLifecycle()
+    val startAction = resolveSongSwipeAction(startToEnd = true, swipeToPlayNext = playNext)
+    val endAction = resolveSongSwipeAction(startToEnd = false, swipeToPlayNext = playNext)
     val defaultDeleteText = stringResource(R.string.delete)
     val resolvedDeleteLabel = deleteLabel ?: defaultDeleteText
 
@@ -608,13 +617,13 @@ private fun SongSwipeBackground(
         if (canDelete) {
             DeleteSwipeLabel(resolvedDeleteLabel)
         } else if (canQueue) {
-            QueueSwipeLabel(playNext)
+            QueueSwipeLabel(playNext = startAction == SongSwipeAction.PLAY_NEXT)
         } else {
             Spacer(Modifier.width(1.dp))
         }
 
         if (canQueue) {
-            QueueSwipeLabel(playNext)
+            QueueSwipeLabel(playNext = endAction == SongSwipeAction.PLAY_NEXT)
         } else {
             Spacer(Modifier.width(1.dp))
         }
@@ -657,10 +666,31 @@ private fun QueueSwipeLabel(playNext: Boolean) {
     }
 }
 
+/** Queue action triggered by swiping a track row horizontally. */
+enum class SongSwipeAction {
+    ADD_TO_QUEUE,
+    PLAY_NEXT,
+}
+
+/**
+ * Maps a directional swipe ([startToEnd] = right swipe in LTR, left swipe in RTL)
+ * to its queue action. By default, Start->End adds to queue and End->Start plays next;
+ * enabling [swipeToPlayNext] swaps the two directions.
+ */
+fun resolveSongSwipeAction(
+    startToEnd: Boolean,
+    swipeToPlayNext: Boolean,
+): SongSwipeAction = when {
+    startToEnd -> if (swipeToPlayNext) SongSwipeAction.PLAY_NEXT else SongSwipeAction.ADD_TO_QUEUE
+    else -> if (swipeToPlayNext) SongSwipeAction.ADD_TO_QUEUE else SongSwipeAction.PLAY_NEXT
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun QueueSwipeBackground(swipeState: SwipeToDismissBoxState) {
     val playNext by AppSettings.swipeToPlayNext.collectAsStateWithLifecycle()
+    val startAction = resolveSongSwipeAction(startToEnd = true, swipeToPlayNext = playNext)
+    val endAction = resolveSongSwipeAction(startToEnd = false, swipeToPlayNext = playNext)
     Row(
         modifier = Modifier
             .fillMaxSize()
@@ -681,8 +711,8 @@ fun QueueSwipeBackground(swipeState: SwipeToDismissBoxState) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        QueueSwipeLabel(playNext)
-        QueueSwipeLabel(playNext)
+        QueueSwipeLabel(playNext = startAction == SongSwipeAction.PLAY_NEXT)
+        QueueSwipeLabel(playNext = endAction == SongSwipeAction.PLAY_NEXT)
     }
 }
 
@@ -692,7 +722,7 @@ fun QueueSwipeBackground(swipeState: SwipeToDismissBoxState) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SwipeToQueueBox(
-    onSwipeToQueue: (() -> Unit)?,
+    onSwipeToQueue: ((SongSwipeAction) -> Unit)?,
     modifier: Modifier = Modifier,
     rowBackground: Color = MaterialTheme.colorScheme.background,
     content: @Composable () -> Unit,
@@ -705,14 +735,20 @@ fun SwipeToQueueBox(
     val swipeStateHolder = remember { mutableStateOf<SwipeToDismissBoxState?>(null) }
     var boxWidth by remember { mutableFloatStateOf(0f) }
     val currentOnSwipeToQueue by rememberUpdatedState(onSwipeToQueue)
+    val swipeToPlayNext by AppSettings.swipeToPlayNext.collectAsStateWithLifecycle()
+    val currentSwipeToPlayNext by rememberUpdatedState(swipeToPlayNext)
 
     val swipeState = rememberSwipeToDismissBoxState(
         confirmValueChange = { value ->
             if (value != SwipeToDismissBoxValue.Settled && currentOnSwipeToQueue != null) {
                 val offset = try { swipeStateHolder.value?.requireOffset() ?: 0f } catch (e: Exception) { 0f }
                 if (abs(offset) >= boxWidth * 0.45f) {
+                    val action = resolveSongSwipeAction(
+                        startToEnd = value == SwipeToDismissBoxValue.StartToEnd || offset > 0f,
+                        swipeToPlayNext = currentSwipeToPlayNext,
+                    )
                     haptics.play(Haptic.Select)
-                    currentOnSwipeToQueue?.invoke()
+                    currentOnSwipeToQueue?.invoke(action)
                 }
             }
             false // never actually dismiss; snap back

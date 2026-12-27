@@ -588,7 +588,9 @@ internal fun LibraryGridShelf(
                     item = item,
                     onClick = { onItemClick(item) },
                     onLongPress = { onItemLongPress(item) },
-                    isPinned = AppSettings.isPlaylistPinned(item.browseId),
+                    isPinned = AppSettings.isPlaylistPinned(item.browseId) ||
+                        AppSettings.isAlbumPinned(item.browseId) ||
+                        (item.browseId != null && item.browseId in pinnedPlaylists),
                 )
             }
             trailingCards.forEachIndexed { index, card ->
@@ -616,8 +618,12 @@ fun LibraryGridPage(
     // Re-read live: this page opens from a snapshot, and a pin toggled from its
     // own long-press menu must move the card immediately.
     val pinnedPlaylists by AppSettings.pinnedPlaylists.collectAsStateWithLifecycle()
+    val pinnedAlbums by AppSettings.pinnedAlbums.collectAsStateWithLifecycle()
+    val recentlyPlayed by AppSettings.recentlyPlayedReleases.collectAsStateWithLifecycle()
     val librarySort by AppSettings.librarySort.collectAsStateWithLifecycle()
-    val sortedShelf = shelf.pinnedAndSorted(pinnedPlaylists, librarySort)
+    val isReleaseShelf = shelf.title == PLAYLISTS || shelf.title == YtMusicRepository.ALBUMS_SHELF
+    val orderedShelf = if (isReleaseShelf) shelf.recentFirst(recentlyPlayed) else shelf
+    val sortedShelf = orderedShelf.pinnedAndSorted(pinnedPlaylists + pinnedAlbums, librarySort)
     val cardKeys = remember(sortedShelf.items) { shelfCardKeys(sortedShelf.items) }
     BoxWithConstraints(modifier.fillMaxSize()) {
         val grid = libraryGrid(maxWidth - PAGE_GUTTER * 2)
@@ -636,7 +642,7 @@ fun LibraryGridPage(
                     onClick = { onItemClick(item) },
                     onLongPress = { onItemLongPress(item) },
                     modifier = Modifier.fillMaxWidth(),
-                    isPinned = AppSettings.isPlaylistPinned(item.browseId),
+                    isPinned = AppSettings.isPlaylistPinned(item.browseId) || AppSettings.isAlbumPinned(item.browseId),
                 )
             }
             if (onNewPlaylist != null) {
@@ -666,7 +672,7 @@ fun LibraryGridPage(
 }
 
 /** Moves the cards listed in [pinned] to the front, in pin order. */
-private fun HomeShelf.pinnedFirst(pinned: List<String>): HomeShelf {
+internal fun HomeShelf.pinnedFirst(pinned: List<String>): HomeShelf {
     if (pinned.isEmpty()) return this
     val (pinnedItems, seen) = collectPinned(pinned)
     if (pinnedItems.isEmpty()) return this
@@ -674,11 +680,30 @@ private fun HomeShelf.pinnedFirst(pinned: List<String>): HomeShelf {
 }
 
 /**
- * Pinned playlists always lead the grid; the unpinned remainder is sorted
+ * Moves whichever of this shelf's cards are in [recent] to the front, latest
+ * played first, leaving the ones never played in their existing order behind
+ * them. Pins go on after this, so they stay ahead of it.
+ */
+internal fun HomeShelf.recentFirst(recent: List<String>): HomeShelf {
+    if (recent.isEmpty()) return this
+    val rank = HashMap<String, Int>(recent.size * 2)
+    recent.forEachIndexed { index, id ->
+        rank.putIfAbsent(id, index)
+        val raw = id.removePrefix("VL")
+        if (id.startsWith("VL") || id.startsWith("PL")) {
+            rank.putIfAbsent(raw, index)
+            rank.putIfAbsent("VL$raw", index)
+        }
+    }
+    return copy(items = items.sortedBy { it.browseId?.let(rank::get) ?: Int.MAX_VALUE })
+}
+
+/**
+ * Pinned releases always lead the grid; the unpinned remainder is sorted
  * according to [sort].
  */
 private fun HomeShelf.pinnedAndSorted(pinned: List<String>, sort: LibrarySort): HomeShelf {
-    if (title != PLAYLISTS) return sortedForLibrary(sort)
+    if (title != PLAYLISTS && title != YtMusicRepository.ALBUMS_SHELF) return sortedForLibrary(sort)
     val (pinnedItems, seen) = collectPinned(pinned)
     val unpinned = items.filter { it.browseId !in seen }
     val sortedUnpinned = when (sort) {

@@ -161,6 +161,7 @@ import com.music.raaga.data.model.UiState
 import com.music.raaga.data.model.EntityType
 import com.music.raaga.data.model.SearchHistoryEntity
 import com.music.raaga.data.model.isUnresolvedSpotify
+import com.music.raaga.data.spotify.LocalPlaylistStore
 import com.music.raaga.data.spotify.SPOTIFY_PAGE_PREFIX
 import com.music.raaga.data.spotify.SpotifyAccount
 import com.music.raaga.data.spotify.SpotifyLibrary
@@ -176,6 +177,7 @@ import com.music.raaga.data.NetworkMonitor
 import com.music.raaga.data.scrobbling.LastFM
 import com.music.raaga.data.settings.AppSettings
 import com.music.raaga.data.settings.LibrarySort
+import com.music.raaga.data.settings.PlaylistPins
 import com.music.raaga.data.settings.ThemeMode
 import com.music.raaga.ui.components.AccountProfileSelector
 import com.music.raaga.ui.screens.AccountAndScrobblingScreen
@@ -245,6 +247,7 @@ import com.music.raaga.data.model.UserPlaylist
 import com.music.raaga.ui.components.PlaylistPickerSheet
 import com.music.raaga.ui.components.formatMultiPlaylistAddNotice
 import com.music.raaga.ui.components.SongActionsSheet
+import com.music.raaga.ui.components.SongSwipeAction
 import com.music.raaga.ui.components.rememberAudioPermissionState
 import androidx.media3.session.MediaController
 import android.view.KeyEvent
@@ -260,6 +263,7 @@ import com.music.raaga.playback.rememberPlayerState
 import com.music.raaga.playback.setQueueDragActive
 import com.music.raaga.playback.replayFromHistory
 import com.music.raaga.ui.MainViewModel
+import com.music.raaga.ui.artistRadioTarget
 import com.music.raaga.ui.components.BottomFadeScrim
 import com.music.raaga.ui.components.FloatingBarsTapGuard
 import com.music.raaga.ui.components.BottomTab
@@ -360,6 +364,35 @@ internal fun shouldSkipAfterDislike(
     targetVideoId: String,
     currentVideoId: String?,
 ): Boolean = previousStatus != LikeStatus.DISLIKE && targetVideoId == currentVideoId
+
+internal enum class SearchTabTapAction {
+    OPEN_FRESH,
+    SCROLL_TO_TOP,
+    CLEAR_TO_RECENTS,
+}
+
+/**
+ * Decides what tapping the Search tab icon should do: entering Search from
+ * elsewhere opens it cleanly without raising the keyboard; re-tapping while
+ * scrolled down scrolls back to the top bar without wiping results; re-tapping
+ * while already at the top resets a non-empty query back to recent searches.
+ */
+internal fun resolveSearchTabTapAction(
+    wasAtSearchRoot: Boolean,
+    atTop: Boolean,
+    hasQuery: Boolean,
+): SearchTabTapAction = when {
+    !wasAtSearchRoot -> SearchTabTapAction.OPEN_FRESH
+    !atTop -> SearchTabTapAction.SCROLL_TO_TOP
+    hasQuery -> SearchTabTapAction.CLEAR_TO_RECENTS
+    else -> SearchTabTapAction.SCROLL_TO_TOP
+}
+
+/** Returns true only when a new scroll-reset request has not been consumed yet. */
+internal fun shouldConsumeSearchScrollReset(
+    pendingTrigger: Int,
+    handledTrigger: Int,
+): Boolean = pendingTrigger > handledTrigger
 
 
 class MainActivity : AppCompatActivity() {
@@ -718,9 +751,6 @@ private fun RaagaApp(
     val autoPlayRecognizedSong by AppSettings.autoPlayRecognizedSong.collectAsStateWithLifecycle()
     val partyServerStatus by ListenTogether.serverConnectionState.collectAsStateWithLifecycle()
     val listenBrainzToken by AppSettings.listenBrainzToken.collectAsStateWithLifecycle()
-    // Set each time the search tab is tapped, which SearchScreen uses as a
-    // signal to focus the input field.
-    var searchFocusRequested by remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
     val softwareKeyboard = LocalSoftwareKeyboardController.current
     var showSongRecognition by remember { mutableStateOf(false) }
@@ -831,6 +861,7 @@ private fun RaagaApp(
     val addonHistory by viewModel.addonSearchHistory.collectAsStateWithLifecycle()
     val searchLoadingMore by viewModel.searchLoadingMore.collectAsStateWithLifecycle()
     val searchScrollReset by viewModel.searchScrollReset.collectAsStateWithLifecycle()
+    var handledSearchScrollReset by rememberSaveable { mutableIntStateOf(searchScrollReset) }
     val detailStack by viewModel.detailStack.collectAsStateWithLifecycle()
     val detail = detailStack.lastOrNull()
     // Local Music has no artwork to wash the top inset in, so it renders with
@@ -1051,6 +1082,7 @@ private fun RaagaApp(
                 player.durationMs.takeIf { ms -> ms > 0L } ?: it.durationMillis(),
                 it.albumName,
                 it.localUri,
+                it.localPath,
             )
         }
     }
@@ -1652,6 +1684,55 @@ private fun RaagaApp(
         }
     }
 }
+    /**
+     * An artist page's Radio button: the artist's own YouTube Music Mix when
+     * the page carries one, or a song radio seeded from their top track.
+     */
+    val startArtistRadio: (DetailPage) -> Unit = startArtistRadio@{ page ->
+        if (NetworkMonitor.isCurrentlyOffline()) {
+            Toast.makeText(context, R.string.no_internet_connection, Toast.LENGTH_SHORT).show()
+            return@startArtistRadio
+        }
+        val target = page.artistRadioTarget()
+        if (target == null) {
+            Toast.makeText(context, R.string.couldnt_load_tracks, Toast.LENGTH_SHORT).show()
+            return@startArtistRadio
+        }
+        val remoteDevice = AndroidConnect.manager.activeRemoteDevice.value
+        val request = ++playRequestGeneration
+        scope.launch {
+            val songs = YtMusicRepository.watchQueue(target).getOrNull().orEmpty()
+            if (request != playRequestGeneration) return@launch
+            if (songs.isEmpty()) {
+                Toast.makeText(context, R.string.couldnt_load_tracks, Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            val station = songs.map {
+                it.copy(
+                    radioName = page.title,
+                    playbackSource = page.title,
+                    playbackSourceType = PlaybackSourceType.BROWSE,
+                    playbackSourceId = page.browseId,
+                )
+            }
+            if (remoteDevice != null) {
+                controller?.pause()
+                AndroidConnect.manager.loadSongsOnRemote(station, 0, 0L, true)
+                return@launch
+            }
+            val activeController = controller ?: return@launch
+            if (refusedByHost()) return@launch
+            activeRadioSeed = null
+            activeController.beginRadioQueue()
+            activeController.playSongs(station, 0)
+            activeController.commitRadioQueue()
+            Toast.makeText(
+                context,
+                context.getString(R.string.radio_started, page.title),
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
+    }
     var resumeAfterRecognition by remember { mutableStateOf(false) }
     val startSongRecognition: () -> Unit = {
         focusManager.clearFocus()
@@ -1753,8 +1834,11 @@ private fun RaagaApp(
             }
         }
     }
-    val onSongSwipe: (Song) -> Unit = { song ->
-        if (AppSettings.swipeToPlayNext.value) playNext(song) else addToQueue(song)
+    val onSongSwipe: (Song, SongSwipeAction) -> Unit = { song, action ->
+        when (action) {
+            SongSwipeAction.PLAY_NEXT -> playNext(song)
+            SongSwipeAction.ADD_TO_QUEUE -> addToQueue(song)
+        }
     }
 
     /**
@@ -3345,6 +3429,7 @@ private fun RaagaApp(
                                 }
                             } else null,
                             onAddSongs = if (canAddSongs) ({ addingSongsTo = page.browseId }) else null,
+                            onStartRadio = { startArtistRadio(page) },
                             onShuffle = { songs ->
                                 playCollection(
                                     songs,
@@ -3519,9 +3604,14 @@ private fun RaagaApp(
                             loadingMore = searchLoadingMore,
                             onLoadMore = viewModel::loadMoreSearchResults,
                             listState = searchListState,
-                            scrollResetTrigger = searchScrollReset,
-                            focusRequested = searchFocusRequested,
-                            onFocusHandled = { searchFocusRequested = false },
+                            scrollResetTrigger = if (shouldConsumeSearchScrollReset(searchScrollReset, handledSearchScrollReset)) {
+                                searchScrollReset
+                            } else {
+                                0
+                            },
+                            onScrollResetHandled = { handledSearchScrollReset = searchScrollReset },
+                            focusRequested = false,
+                            onFocusHandled = {},
                             onVoiceSearch = startSongRecognition,
                             onTopResultBounds = { bounds ->
                                 if (showSongRecognition) recognitionTopBounds = bounds
@@ -4147,6 +4237,14 @@ private fun RaagaApp(
                 // One tab handler, whichever bar is drawing it.
                 val onTabSelected: (Int) -> Unit = { barIndex ->
                     val index = visibleTabIds.getOrElse(barIndex) { TAB_HOME }
+                    val wasAtSearchRoot = selectedTab == TAB_SEARCH &&
+                        !showSettings && !showAccountScrobbling && !showSources &&
+                        !showListenTogether && !showEqualizer && !showReplay &&
+                        !showHistory && !showDiscord && !showWearOs &&
+                        !showDriveBackup && !showDriveDevices &&
+                        libraryShowAll == null && detail == null && selectedMoodGenre == null
+                    val searchAtTop = searchListState.firstVisibleItemIndex == 0 &&
+                        searchListState.firstVisibleItemScrollOffset == 0
                     viewModel.clearDetail()
                     viewModel.closeMoodGenre()
                     showSettings = false
@@ -4160,21 +4258,35 @@ private fun RaagaApp(
                     activeLibraryCategory = null
                     selectedTab = index
 
-                    // Every search tab tap resets the field, focuses it, and opens
-                    // the keyboard through SearchScreen's focus request; leaving Search
-                    // dismisses the keyboard so it cannot linger over other pages.
-                    if (index == TAB_SEARCH) {
-                        viewModel.onQueryChange("")
-                        searchFocusRequested = true
-                    } else {
+                    // Leaving Search hides the keyboard. Opening Search from
+                    // another page keeps the keyboard down until the listener
+                    // taps the input pill, and re-tapping Search while scrolled
+                    // down lets onActiveTabTap scroll back to the top bar first.
+                    if (index != TAB_SEARCH) {
                         focusManager.clearFocus()
                         softwareKeyboard?.hide()
+                    } else {
+                        when (
+                            resolveSearchTabTapAction(
+                                wasAtSearchRoot = wasAtSearchRoot,
+                                atTop = searchAtTop,
+                                hasQuery = query.isNotEmpty(),
+                            )
+                        ) {
+                            SearchTabTapAction.OPEN_FRESH,
+                            SearchTabTapAction.CLEAR_TO_RECENTS -> {
+                                focusManager.clearFocus()
+                                softwareKeyboard?.hide()
+                                viewModel.onQueryChange("")
+                            }
+                            SearchTabTapAction.SCROLL_TO_TOP -> Unit
+                        }
                     }
                 }
 
                 val haptics = rememberHaptics()
                 var scrollJob by remember { mutableStateOf<Job?>(null) }
-                /** Scroll the current tab's list back to top when the active tab is tapped (excludes Search). */
+                /** Scroll the current tab's list back to top when the active tab is tapped. */
                 val onActiveTabTap: () -> Unit = fun() {
                     if (showSettings || showAccountScrobbling || showSources || showListenTogether ||
                         showEqualizer || showReplay || showHistory || showDiscord ||
@@ -4187,7 +4299,6 @@ private fun RaagaApp(
                         activeLibraryCategory = null
                         return
                     }
-                    if (selectedTab == TAB_SEARCH) return
                     haptics.play(Haptic.Select)
                     scrollJob?.cancel()
                     scrollJob = scope.launch {
@@ -4936,254 +5047,34 @@ private fun RaagaApp(
             onShowNotice = showQueueNotice,
         )
 
-        // ---- Album / playlist actions ----
-        // Opened by holding a card on any tab, or from the release page's own
-        // overflow. What a track's long-press menu is to one song, this is to
-        // the whole release — the queue rows above all.
         browseActions?.let { target ->
-            // Every row here closes the menu first: the tracks may still have to
-            // be fetched, and leaving the sheet up over a request nothing on it
-            // reports on reads as a tap that didn't land.
-            val act: ((List<Song>) -> Unit) -> () -> Unit = { action ->
-                {
-                    browseActions = null
-                    withBrowseSongs(target, action)
-                }
-            }
-            // Whose playlist this is, asked here rather than carried in by
-            // whatever opened the sheet.
-            //
-            // Only the playlist's own page states it (see
-            // InnertubeParser.parsePlaylistOwned), so a card has to send for the
-            // answer and the sheet is already up by the time it lands — hence
-            // read as state rather than settled once when the target was built.
-            // Rename and Delete are absent until the answer says they apply, so
-            // the sheet's worst moment is a beat without them on the user's own
-            // playlist, rather than offering to delete a stranger's.
-            LaunchedEffect(target.browseId) {
-                viewModel.resolvePlaylistOwnership(target.browseId)
-            }
-            // Spelt out here rather than left to MainViewModel.editablePlaylist,
-            // which is the same rule over the same two lists: that reads them as
-            // plain values, which is right for a click handler and invisible to
-            // Compose. Both are read from collected state so this sheet actually
-            // recomposes when the answer arrives.
-            val ownedPlaylists by viewModel.playlistOwned.collectAsStateWithLifecycle()
-            val playlist = target.browseId
-                ?.takeIf { signedIn && ownedPlaylists[it] == true }
-                ?.let { id -> playlists.firstOrNull { it.browseId == id } }
-                ?: target.browseId
-                    ?.takeIf { it != SPOTIFY_PAGE_PREFIX + SpotifyLibrary.LIKED_ID }
-                    ?.let { id -> spotifyPlaylists.firstOrNull { SPOTIFY_PAGE_PREFIX + it.id == id } }
-                    ?.takeIf(SpotifyAccount::owns)?.asUserPlaylist()
-            val remote = target.browseId?.startsWith("local:") == false
-            val pinnedPlaylists by AppSettings.pinnedPlaylists.collectAsStateWithLifecycle()
-            val pinnableId = target.browseId?.takeIf { target.type == BrowseType.PLAYLIST }
-            val isCurrentPlaylistPlaying = target.browseId != null &&
-                (player.song?.playbackSourceId == target.browseId || (target.songs.isNotEmpty() && player.song?.videoId in target.songs.map { it.videoId }))
-            val isCurrentlyLooping = isCurrentPlaylistPlaying && player.repeatMode == Player.REPEAT_MODE_ALL
-            val onLoopPlaylist: (() -> Unit)? = if (target.type == BrowseType.PLAYLIST || target.type == BrowseType.ALBUM) {
-                act { songs ->
-                    if (isCurrentlyLooping) {
-                        controller?.let {
-                            it.repeatMode = Player.REPEAT_MODE_OFF
-                            AppSettings.setRepeatMode(Player.REPEAT_MODE_OFF)
-                            Toast.makeText(context, context.getString(R.string.loop_playlist_disabled), Toast.LENGTH_SHORT).show()
-                        }
-                    } else {
-                        AppSettings.setRepeatMode(Player.REPEAT_MODE_ALL)
-                        controller?.repeatMode = Player.REPEAT_MODE_ALL
-                        if (isCurrentPlaylistPlaying) {
-                            Toast.makeText(context, context.getString(R.string.loop_playlist_enabled), Toast.LENGTH_SHORT).show()
-                        } else {
-                            playCollection(
-                                songs,
-                                QueueSource(target.title, PlaybackSourceType.BROWSE, target.browseId),
-                                false,
-                            )
-                            Toast.makeText(context, context.getString(R.string.loop_playlist_enabled), Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                }
-            } else null
-
-            ModalBottomSheet(
-                onDismissRequest = { browseActions = null },
-                containerColor = Color.Transparent,
-                dragHandle = null,
-                scrimColor = Color.Black.copy(alpha = 0.28f),
-            ) {
-                BrowseActionsSheet(
-                    hazeState = hazeState,
-                    // The live answer, not the one the target was built with.
-                    target = target.copy(playlist = playlist),
-                    onPlayNext = act(playSongsNext),
-                    onAddToQueue = act(addSongsToQueue),
-                    onAddToPlaylist = if (target.type == BrowseType.ALBUM || target.type == BrowseType.PLAYLIST) {
-                        act { songs ->
-                            viewModel.loadPlaylists()
-                            playlistTargets = songs
-                        }
-                    } else null,
-                    onPlay = act { songs ->
-                        playCollection(
-                            songs,
-                            QueueSource(target.title, PlaybackSourceType.BROWSE, target.browseId),
-                            false,
-                        )
-                    }.takeIf { target.fromCard },
-                    onShuffle = act { songs ->
-                        playCollection(
-                            songs,
-                            QueueSource(target.title, PlaybackSourceType.BROWSE, target.browseId),
-                            true,
-                        )
-                    }.takeIf { target.fromCard },
-                    onLoop = onLoopPlaylist,
-                    isLooping = isCurrentlyLooping,
-                    onOpen = target.browseId
-                        ?.takeIf { target.fromCard }
-                        ?.let { id ->
-                            {
-                                browseActions = null
-                                viewModel.openDetail(
-                                    browseId = id,
-                                    title = target.title,
-                                    subtitle = target.subtitle,
-                                    thumbnailUrl = target.thumbnailUrl,
-                                    type = target.type,
-                                )
-                            }
-                        },
-                    // The one place a whole release is asked for, from a card and
-                    // from the release's own page alike — its header spends that
-                    // spot on the search now. Nothing on this device needs
-                    // fetching to be on it, so a local page is the exception.
-                    // What the target carries that the tracks don't is the
-                    // release's own name and cover, which is exactly what the
-                    // record wants.
-                    onDownloadAll = act { songs ->
-                        startDownload(
-                            songs,
-                            target.browseId
-                                ?.takeIf { target.type != BrowseType.ARTIST }
-                                ?.let { id ->
-                                    DownloadTarget(
-                                        id = id,
-                                        title = target.title,
-                                        subtitle = target.subtitle,
-                                        thumbnailUrl = target.thumbnailUrl,
-                                        playlist = target.type == BrowseType.PLAYLIST,
-                                    )
-                                },
-                        )
-                    }.takeIf { remote },
-                    // The same link a share off YouTube Music's own overflow
-                    // gives — built from the browse id rather than fetched,
-                    // since nothing about it depends on the tracks or the
-                    // account. Left off an artist card (Share there is a
-                    // channel link, not a release, and nobody asked for it)
-                    // and off anything with no real browse id behind it.
-                    onShare = target.browseId
-                        ?.takeIf { remote && (target.type == BrowseType.ALBUM || target.type == BrowseType.PLAYLIST) }
-                        ?.let { id ->
-                            releaseShareUrl(id, target.type == BrowseType.PLAYLIST)?.let { url ->
-                                {
-                                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                        type = "text/plain"
-                                        putExtra(Intent.EXTRA_TEXT, url)
-                                    }
-                                    context.startActivity(Intent.createChooser(sendIntent, target.title))
-                                    browseActions = null
-                                }
-                            }
-                        },
-                    isPinned = AppSettings.isPlaylistPinned(pinnableId),
-                    onTogglePin = pinnableId?.let { id ->
-                        {
-                            val wasPinned = AppSettings.isPlaylistPinned(id)
-                            val nowPinned = AppSettings.togglePinnedPlaylist(id)
-                            if (!wasPinned && !nowPinned) {
-                                Toast.makeText(
-                                    context,
-                                    context.getString(
-                                        R.string.pinned_playlist_limit,
-                                        AppSettings.MAX_PINNED_PLAYLISTS,
-                                    ),
-                                    Toast.LENGTH_SHORT,
-                                ).show()
-                            } else {
-                                Toast.makeText(
-                                    context,
-                                    context.getString(
-                                        if (nowPinned) R.string.playlist_pinned
-                                        else R.string.playlist_unpinned,
-                                    ),
-                                    Toast.LENGTH_SHORT,
-                                ).show()
-                            }
-                            browseActions = null
-                        }
-                    },
-                    onAddSongs = playlist?.let { p ->
-                        {
-                            browseActions = null
-                            val pid = p.pageId
-                            if (detail?.browseId != pid) {
-                                viewModel.openDetail(pid, p.title, p.subtitle, p.thumbnailUrl, BrowseType.PLAYLIST)
-                            }
-                            addingSongsTo = pid
-                        }
-                    },
-                    onEditPlaylist = if (target.type == BrowseType.PLAYLIST && target.browseId?.startsWith(SPOTIFY_PAGE_PREFIX) != true) {
-                        {
-                            val t = target
-                            browseActions = null
-                            withBrowseSongs(t) { songs ->
-                                playlistToEdit = t.copy(songs = songs)
-                            }
-                        }
-                    } else null,
-                    onRename = playlist?.let { p ->
-                        { name: String ->
-                            browseActions = null
-                            viewModel.renamePlaylist(p, name)
-                        }
-                    },
-                    onDelete = playlist?.let { p ->
-                        {
-                            browseActions = null
-                            viewModel.deletePlaylist(p)
-                        }
-                    },
-                    // Change cover: only offered for the account's own playlists
-                    // (playlist != null) so the browseId is always known.
-                    onChangeCover = playlist?.let {
-                        {
-                            browseActions = null
-                            pendingCoverBrowseId = target.browseId
-                            playlistCoverPicker.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            )
-                        }
-                    },
-                    // Reset cover: only shown when there is already a local cover stored.
-                    onResetCover = target.browseId
-                        ?.takeIf { playlist != null && AppSettings.getPlaylistLocalCover(it) != null }
-                        ?.let { id ->
-                            {
-                                browseActions = null
-                                AppSettings.clearPlaylistLocalCover(id)
-                            }
-                        },
-                    onDeleteDownload = target.downloadId?.let { id ->
-                        {
-                            browseActions = null
-                            scope.launch { Downloads.deleteCollection(context, id) }
-                        }
-                    },
-                )
-            }
+            RaagaBrowseActionsSheet(
+                target = target,
+                onDismiss = { browseActions = null },
+                hazeState = hazeState,
+                viewModel = viewModel,
+                signedIn = signedIn,
+                playlists = playlists,
+                spotifyPlaylists = spotifyPlaylists,
+                libraryState = libraryState,
+                player = player,
+                controller = controller,
+                detail = detail,
+                withBrowseSongs = withBrowseSongs,
+                playSongsNext = playSongsNext,
+                addSongsToQueue = addSongsToQueue,
+                onOpenPlaylistTargets = { playlistTargets = it },
+                playCollection = playCollection,
+                startDownload = startDownload,
+                onOpenAddingSongs = { addingSongsTo = it },
+                onEditPlaylistTarget = { playlistToEdit = it },
+                onPickPlaylistCover = { id ->
+                    pendingCoverBrowseId = id
+                    playlistCoverPicker.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                    )
+                },
+            )
         }
 
         playlistToEdit?.let { target ->
@@ -5783,8 +5674,14 @@ private fun RaagaPlaylistImportAndAddSongs(
                     onComplete = { result ->
                         onComplete(result)
                         result.fold(
-                            onSuccess = {
-                                onShowNotice(context.getString(R.string.import_completed, title, tracks.size))
+                            onSuccess = { outcome ->
+                                onShowNotice(
+                                    if (outcome.missingCount > 0) {
+                                        context.getString(R.string.spotify_import_partial, title, outcome.missingCount)
+                                    } else {
+                                        context.getString(R.string.import_completed, title, outcome.addedCount)
+                                    },
+                                )
                             },
                             onFailure = {},
                         )
@@ -6313,7 +6210,7 @@ private fun DeviceFolderDetailContent(
     onShowQueueNotice: (String) -> Unit,
     onPlayFrom: (List<Song>, Int, QueueSource) -> Unit,
     onSongLongPress: (Song) -> Unit,
-    onSongSwipe: (Song) -> Unit,
+    onSongSwipe: (Song, SongSwipeAction) -> Unit,
     onBrowseActions: (BrowseTarget) -> Unit,
     contentPadding: PaddingValues,
 ) {
@@ -6398,4 +6295,270 @@ private fun DeviceFolderDetailContent(
         },
         contentPadding = contentPadding,
     )
+}
+
+/** Album / playlist actions bottom sheet extracted from [RaagaApp] to keep composable bytecode compact. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun RaagaBrowseActionsSheet(
+    target: BrowseTarget,
+    onDismiss: () -> Unit,
+    hazeState: HazeState,
+    viewModel: MainViewModel,
+    signedIn: Boolean,
+    playlists: List<UserPlaylist>,
+    spotifyPlaylists: List<com.music.raaga.data.spotify.SpotifyPlaylist>,
+    libraryState: UiState<com.music.raaga.data.model.LibraryPage>,
+    player: com.music.raaga.playback.PlayerState,
+    controller: MediaController?,
+    detail: DetailPage?,
+    withBrowseSongs: (BrowseTarget, (List<Song>) -> Unit) -> Unit,
+    playSongsNext: (List<Song>) -> Unit,
+    addSongsToQueue: (List<Song>) -> Unit,
+    onOpenPlaylistTargets: (List<Song>) -> Unit,
+    playCollection: (List<Song>, QueueSource, Boolean) -> Unit,
+    startDownload: (List<Song>, DownloadTarget?) -> Unit,
+    onOpenAddingSongs: (String) -> Unit,
+    onEditPlaylistTarget: (BrowseTarget) -> Unit,
+    onPickPlaylistCover: (String?) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val act: ((List<Song>) -> Unit) -> () -> Unit = { action ->
+        {
+            onDismiss()
+            withBrowseSongs(target, action)
+        }
+    }
+    LaunchedEffect(target.browseId) {
+        viewModel.resolvePlaylistOwnership(target.browseId)
+    }
+    val ownedPlaylists by viewModel.playlistOwned.collectAsStateWithLifecycle()
+    val playlist = target.browseId
+        ?.takeIf { signedIn && ownedPlaylists[it] == true }
+        ?.let { id -> playlists.firstOrNull { it.browseId == id } }
+        ?: target.browseId
+            ?.takeIf { it != SPOTIFY_PAGE_PREFIX + SpotifyLibrary.LIKED_ID }
+            ?.let { id -> spotifyPlaylists.firstOrNull { SPOTIFY_PAGE_PREFIX + it.id == id } }
+            ?.takeIf(SpotifyAccount::owns)?.asUserPlaylist()
+    val remote = target.browseId?.startsWith("local:") == false
+    val pinnedPlaylists by AppSettings.pinnedPlaylists.collectAsStateWithLifecycle()
+    val pinnedAlbums by AppSettings.pinnedAlbums.collectAsStateWithLifecycle()
+    val localPlaylists by LocalPlaylistStore.playlists.collectAsStateWithLifecycle()
+    val library = (libraryState as? UiState.Success)?.data
+    val libraryPlaylistIds = remember(library, localPlaylists, spotifyPlaylists) {
+        buildSet {
+            library?.shelves?.firstOrNull { it.title == YtMusicRepository.PLAYLISTS_SHELF }
+                ?.items?.mapNotNull { it.browseId }?.forEach(::add)
+            localPlaylists.forEach { add(it.browseId) }
+            spotifyPlaylists.forEach { add(SPOTIFY_PAGE_PREFIX + it.id) }
+        }
+    }
+    val pinnableId = target.browseId?.takeIf { id ->
+        target.type == BrowseType.PLAYLIST && (
+            id in pinnedPlaylists ||
+                AppSettings.isPlaylistPinned(id) ||
+                id in libraryPlaylistIds ||
+                id.startsWith(SPOTIFY_PAGE_PREFIX) ||
+                id.startsWith("local:playlist:")
+            )
+    }
+    val pinnableAlbumId = target.browseId?.takeIf { id ->
+        target.type == BrowseType.ALBUM && (
+            id in pinnedAlbums ||
+                AppSettings.isAlbumPinned(id) ||
+                library?.shelves.orEmpty().any { shelf ->
+                    shelf.title == YtMusicRepository.ALBUMS_SHELF && shelf.items.any { it.browseId == id }
+                }
+            )
+    }
+    val isCurrentPlaylistPlaying = target.browseId != null &&
+        (player.song?.playbackSourceId == target.browseId || (target.songs.isNotEmpty() && player.song?.videoId in target.songs.map { it.videoId }))
+    val isCurrentlyLooping = isCurrentPlaylistPlaying && player.repeatMode == Player.REPEAT_MODE_ALL
+    val onLoopPlaylist: (() -> Unit)? = if (target.type == BrowseType.PLAYLIST || target.type == BrowseType.ALBUM) {
+        act { songs ->
+            if (isCurrentlyLooping) {
+                controller?.let {
+                    it.repeatMode = Player.REPEAT_MODE_OFF
+                    AppSettings.setRepeatMode(Player.REPEAT_MODE_OFF)
+                    Toast.makeText(context, context.getString(R.string.loop_playlist_disabled), Toast.LENGTH_SHORT).show()
+                }
+            } else {
+                AppSettings.setRepeatMode(Player.REPEAT_MODE_ALL)
+                controller?.repeatMode = Player.REPEAT_MODE_ALL
+                if (isCurrentPlaylistPlaying) {
+                    Toast.makeText(context, context.getString(R.string.loop_playlist_enabled), Toast.LENGTH_SHORT).show()
+                } else {
+                    playCollection(
+                        songs,
+                        QueueSource(target.title, PlaybackSourceType.BROWSE, target.browseId),
+                        false,
+                    )
+                    Toast.makeText(context, context.getString(R.string.loop_playlist_enabled), Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    } else null
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = Color.Transparent,
+        dragHandle = null,
+        scrimColor = Color.Black.copy(alpha = 0.28f),
+    ) {
+        BrowseActionsSheet(
+            hazeState = hazeState,
+            target = target.copy(playlist = playlist),
+            onPlayNext = act(playSongsNext),
+            onAddToQueue = act(addSongsToQueue),
+            onAddToPlaylist = if (target.type == BrowseType.ALBUM || target.type == BrowseType.PLAYLIST) {
+                act { songs ->
+                    viewModel.loadPlaylists()
+                    onOpenPlaylistTargets(songs)
+                }
+            } else null,
+            onPlay = act { songs ->
+                playCollection(
+                    songs,
+                    QueueSource(target.title, PlaybackSourceType.BROWSE, target.browseId),
+                    false,
+                )
+            }.takeIf { target.fromCard },
+            onShuffle = act { songs ->
+                playCollection(
+                    songs,
+                    QueueSource(target.title, PlaybackSourceType.BROWSE, target.browseId),
+                    true,
+                )
+            }.takeIf { target.fromCard },
+            onLoop = onLoopPlaylist,
+            isLooping = isCurrentlyLooping,
+            onOpen = target.browseId
+                ?.takeIf { target.fromCard }
+                ?.let { id ->
+                    {
+                        onDismiss()
+                        viewModel.openDetail(
+                            browseId = id,
+                            title = target.title,
+                            subtitle = target.subtitle,
+                            thumbnailUrl = target.thumbnailUrl,
+                            type = target.type,
+                        )
+                    }
+                },
+            onDownloadAll = act { songs ->
+                startDownload(
+                    songs,
+                    target.browseId
+                        ?.takeIf { target.type != BrowseType.ARTIST }
+                        ?.let { id ->
+                            DownloadTarget(
+                                id = id,
+                                title = target.title,
+                                subtitle = target.subtitle,
+                                thumbnailUrl = target.thumbnailUrl,
+                                playlist = target.type == BrowseType.PLAYLIST,
+                            )
+                        },
+                )
+            }.takeIf { remote },
+            onShare = target.browseId
+                ?.takeIf { remote && (target.type == BrowseType.ALBUM || target.type == BrowseType.PLAYLIST) }
+                ?.let { id ->
+                    releaseShareUrl(id, target.type == BrowseType.PLAYLIST)?.let { url ->
+                        {
+                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, url)
+                            }
+                            context.startActivity(Intent.createChooser(sendIntent, target.title))
+                            onDismiss()
+                        }
+                    }
+                },
+            isPinned = AppSettings.isPlaylistPinned(pinnableId) || AppSettings.isAlbumPinned(pinnableAlbumId),
+            onTogglePin = pinnableId?.let { id ->
+                {
+                    val result = AppSettings.playlistPins.toggle(
+                        browseId = id,
+                        libraryIds = libraryPlaylistIds,
+                        complete = !signedIn || library?.playlistsComplete == true,
+                    )
+                    val message = when (result) {
+                        PlaylistPins.Result.PINNED -> context.getString(R.string.playlist_pinned)
+                        PlaylistPins.Result.UNPINNED -> context.getString(R.string.playlist_unpinned)
+                        PlaylistPins.Result.FULL -> context.getString(R.string.pinned_playlist_limit, PlaylistPins.LIMIT)
+                        PlaylistPins.Result.INCOMPLETE -> context.getString(R.string.pinned_playlist_incomplete)
+                        PlaylistPins.Result.NOT_IN_LIBRARY -> null
+                    }
+                    if (message != null) Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                    onDismiss()
+                }
+            } ?: pinnableAlbumId?.let { id ->
+                {
+                    val wasPinned = AppSettings.isAlbumPinned(id)
+                    val nowPinned = AppSettings.togglePinnedAlbum(id)
+                    val message = when {
+                        !wasPinned && !nowPinned -> context.getString(R.string.pinned_album_limit, AppSettings.MAX_PINNED_ALBUMS)
+                        nowPinned -> context.getString(R.string.album_pinned)
+                        else -> context.getString(R.string.album_unpinned)
+                    }
+                    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                    onDismiss()
+                }
+            },
+            onAddSongs = playlist?.let { p ->
+                {
+                    onDismiss()
+                    val pid = p.pageId
+                    if (detail?.browseId != pid) {
+                        viewModel.openDetail(pid, p.title, p.subtitle, p.thumbnailUrl, BrowseType.PLAYLIST)
+                    }
+                    onOpenAddingSongs(pid)
+                }
+            },
+            onEditPlaylist = if (target.type == BrowseType.PLAYLIST && target.browseId?.startsWith(SPOTIFY_PAGE_PREFIX) != true) {
+                {
+                    val t = target
+                    onDismiss()
+                    withBrowseSongs(t) { songs ->
+                        onEditPlaylistTarget(t.copy(songs = songs))
+                    }
+                }
+            } else null,
+            onRename = playlist?.let { p ->
+                { name: String ->
+                    onDismiss()
+                    viewModel.renamePlaylist(p, name)
+                }
+            },
+            onDelete = playlist?.let { p ->
+                {
+                    onDismiss()
+                    viewModel.deletePlaylist(p)
+                }
+            },
+            onChangeCover = playlist?.let {
+                {
+                    onDismiss()
+                    onPickPlaylistCover(target.browseId)
+                }
+            },
+            onResetCover = target.browseId
+                ?.takeIf { playlist != null && AppSettings.getPlaylistLocalCover(it) != null }
+                ?.let { id ->
+                    {
+                        onDismiss()
+                        AppSettings.clearPlaylistLocalCover(id)
+                    }
+                },
+            onDeleteDownload = target.downloadId?.let { id ->
+                {
+                    onDismiss()
+                    scope.launch { Downloads.deleteCollection(context, id) }
+                }
+            },
+        )
+    }
 }

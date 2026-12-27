@@ -380,7 +380,7 @@ object MediaTagger {
             val sink = if (uri.scheme == "file") {
                 File(requireNotNull(uri.path)).outputStream()
             } else {
-                context.contentResolver.openOutputStream(uri, "wt")
+                openWriteStream(context, uri)
                     ?: error("could not open $uri for writing")
             }
             sink.use { source.copyTo(it, COPY_BUFFER) }
@@ -470,12 +470,16 @@ object MediaTagger {
         }
     }.onFailure { Log.w(TAG, "could not read $uri for tagging: ${it.message}") }.getOrNull()
 
+    private fun openWriteStream(context: Context, uri: Uri) =
+        runCatching { context.contentResolver.openOutputStream(uri, "wt") }.getOrNull()
+            ?: context.contentResolver.openOutputStream(uri, "rwt")
+
     private fun writeAll(context: Context, uri: Uri, bytes: ByteArray) {
         runCatching {
             if (uri.scheme == "file") {
                 File(requireNotNull(uri.path)).writeBytes(bytes)
             } else {
-                context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) }
+                openWriteStream(context, uri)?.use { it.write(bytes) }
             }
         }.onFailure { Log.w(TAG, "could not write tags to $uri: ${it.message}") }
     }

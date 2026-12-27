@@ -8,12 +8,13 @@ import android.net.Uri
 import android.os.Build
 import android.os.Process
 import android.provider.Settings
+import java.util.Locale
 
 /**
  * What the phone has to allow before the lock screen player can stand over the
  * keyguard, and where each of those switches lives.
  *
- * Two things, both outside the app's own say:
+ * Three things, all outside the app's own say:
  *
  * - **Display over other apps.** The player is an activity started by the
  *   playback service the moment the screen goes off — a start from the
@@ -24,6 +25,10 @@ import android.provider.Settings
  *   pop-up windows while running in the background". Off for every app until
  *   someone turns them on, and while they are off `setShowWhenLocked` and a
  *   background start both quietly do nothing.
+ * - **Realme UI / ColorOS / OxygenOS's "Display pop-ups while in background".**
+ *   Checked on top of the overlay access, and off until someone turns it on.
+ *   The start is dropped without an exception, so nothing here can notice it
+ *   failing.
  */
 internal object LockScreenAccess {
 
@@ -33,11 +38,25 @@ internal object LockScreenAccess {
     /** MIUI's private app-op behind "Display pop-up windows while running in the background". */
     private const val MIUI_OP_BACKGROUND_START = 10021
 
-    /** Whether every switch the player needs is on. */
+    /** ColorOS / OxygenOS private app-op behind "Display pop-ups while in background". */
+    private const val OPLUS_OP_BACKGROUND_START = 10003
+
+    /** Whether every switch the player needs is on, bar [backgroundPopupsOff]. */
     fun granted(context: Context): Boolean = canDrawOverlays(context) && miuiAllows(context)
 
     fun canDrawOverlays(context: Context): Boolean =
         Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || Settings.canDrawOverlays(context)
+
+    /**
+     * Whether ColorOS / OxygenOS's switch for background pop-ups is off. Only a
+     * hint for Settings, not part of [granted]: a version that has the op but
+     * doesn't enforce it would otherwise lose a player that works.
+     */
+    fun backgroundPopupsOff(context: Context): Boolean =
+        isOplusMaker(Build.MANUFACTURER) && !opAllowed(context, OPLUS_OP_BACKGROUND_START)
+
+    internal fun isOplusMaker(manufacturer: String?): Boolean =
+        manufacturer?.lowercase(Locale.ROOT) in setOf("realme", "oppo", "oneplus")
 
     /** Opens the page for the first switch still off, so each tap moves one step along. */
     fun openNextMissing(context: Context) {
@@ -47,18 +66,21 @@ internal object LockScreenAccess {
                 Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.fromParts("package", context.packageName, null)),
             )
             !miuiAllows(context) -> openMiuiPermissions(context)
+            // The switch is under Special app access, a page other apps aren't
+            // allowed to open. Settings itself is as close as this can get.
+            backgroundPopupsOff(context) -> open(context, Intent(Settings.ACTION_SETTINGS))
         }
     }
 
     private val isMiui: Boolean by lazy {
-        val maker = Build.MANUFACTURER.lowercase()
+        val maker = Build.MANUFACTURER.lowercase(Locale.ROOT)
         maker == "xiaomi" || maker == "redmi" || maker == "poco" || !systemProperty("ro.miui.ui.version.name").isNullOrBlank()
     }
 
     private fun miuiAllows(context: Context): Boolean =
-        !isMiui || (miuiOpAllowed(context, MIUI_OP_SHOW_WHEN_LOCKED) && miuiOpAllowed(context, MIUI_OP_BACKGROUND_START))
+        !isMiui || (opAllowed(context, MIUI_OP_SHOW_WHEN_LOCKED) && opAllowed(context, MIUI_OP_BACKGROUND_START))
 
-    private fun miuiOpAllowed(context: Context, op: Int): Boolean = try {
+    private fun opAllowed(context: Context, op: Int): Boolean = try {
         val ops = context.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
         val check = AppOpsManager::class.java.getMethod(
             "checkOpNoThrow",

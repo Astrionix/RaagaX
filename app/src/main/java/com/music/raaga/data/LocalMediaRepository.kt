@@ -517,6 +517,32 @@ object LocalMediaRepository {
         return isInFolder(path, selectedFolder(treeUri))
     }
 
+    /**
+     * Resolves a file inside the listener's granted local-music folder tree to
+     * its document [Uri], enabling reads of non-audio sibling files (such as
+     * `.lrc` lyrics) on Android 11+.
+     */
+    fun treeFileUri(absolutePath: String?): Uri? {
+        val path = absolutePath ?: return null
+        val treeUri = AppSettings.localMusicFolderUri.value
+        if (treeUri.isBlank()) return null
+        val tree = Uri.parse(treeUri)
+        val documentId = extractTreeDocumentId(treeUri) ?: return null
+        val childId = if (documentId.startsWith("raw:")) {
+            "raw:$path"
+        } else {
+            val volume = documentId.substringBefore(':')
+            val volumeRoot = if (volume.equals("primary", ignoreCase = true)) {
+                "/storage/emulated/0"
+            } else {
+                "/storage/$volume"
+            }
+            if (!path.startsWith("$volumeRoot/", ignoreCase = true)) return null
+            "$volume:${path.substring(volumeRoot.length + 1)}"
+        }
+        return runCatching { DocumentsContract.buildDocumentUriUsingTree(tree, childId) }.getOrNull()
+    }
+
     private fun isInFolder(path: String?, folder: SelectedFolder?, relativePath: String? = null): Boolean {
         if (folder == null) return false
         val candidate = path?.normalizedPath()

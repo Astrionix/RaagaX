@@ -33,6 +33,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -113,10 +115,12 @@ object InnerTubeXResolver {
             delay(delayMs)
             val start = MonotonicClock.nowMs()
             runCatching {
-                innerTube.cookie = Innertube.cookie
-                innerTube.visitorData = Innertube.ensureVisitorData()
-                innerTube.locale = YouTubeLocale(gl = "US", hl = Innertube.currentLanguage)
-                extractor.prewarm()
+                extractMutex.withLock {
+                    innerTube.cookie = Innertube.cookie
+                    innerTube.visitorData = Innertube.ensureVisitorData()
+                    innerTube.locale = YouTubeLocale(gl = "US", hl = Innertube.currentLanguage)
+                    extractor.prewarm()
+                }
             }.onFailure { if (it is CancellationException) throw it }
                 .onFailure { TrackLog.w(TAG, "InnerTubeX warm-up failed: ${it.message}") }
                 .onSuccess { TrackLog.d(TAG, "InnerTubeX warmed in ${MonotonicClock.nowMs() - start}ms") }
@@ -210,6 +214,12 @@ object InnerTubeXResolver {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    /**
+     * Serializes access to [innerTube] mutable state and [extractor] /
+     * [cipherService] (QuickJS JNI is not re-entrant across concurrent coroutines).
+     */
+    private val extractMutex = Mutex()
+
     /** What each minted URL was, so its fetch can be dressed and its refusal attributed. */
     private val minted = ConcurrentHashMap<String, Extracted>()
 
@@ -237,13 +247,6 @@ object InnerTubeXResolver {
     ): Extracted? {
         playbackUsed = true
         val usesAnonymousIdentity = anonymousOnly || client == VISIONOS_CLIENT || client == "VISIONOS"
-        innerTube.cookie = if (anonymousOnly) null else Innertube.cookie
-        innerTube.visitorData = if (usesAnonymousIdentity) {
-            Innertube.ensureAnonymousVisitorData()
-        } else {
-            Innertube.ensureVisitorData()
-        }
-        innerTube.locale = YouTubeLocale(gl = "US", hl = Innertube.currentLanguage)
         val premiumOpus = premium && !requireM4a && maxKbps >= PREMIUM_OPUS_KBPS
         val baseHints = ContentHints()
             .withPremium(premiumOpus)
@@ -257,13 +260,22 @@ object InnerTubeXResolver {
             premiumOpus -> AudioQuality.HIGH
             else -> AudioQuality.AUTO
         }
-        val stream = extractor.extract(
-            videoId = videoId,
-            hints = hints,
-            excludedClients = excludedClients,
-            audioQuality = audioQuality,
-            clientPlaybackNonce = generateClientPlaybackNonce(),
-        ) ?: return null
+        val stream = extractMutex.withLock {
+            innerTube.cookie = if (anonymousOnly) null else Innertube.cookie
+            innerTube.visitorData = if (usesAnonymousIdentity) {
+                Innertube.ensureAnonymousVisitorData()
+            } else {
+                Innertube.ensureVisitorData()
+            }
+            innerTube.locale = YouTubeLocale(gl = "US", hl = Innertube.currentLanguage)
+            extractor.extract(
+                videoId = videoId,
+                hints = hints,
+                excludedClients = excludedClients,
+                audioQuality = audioQuality,
+                clientPlaybackNonce = generateClientPlaybackNonce(),
+            )
+        } ?: return null
         return rememberExtracted(videoId, stream)
     }
 

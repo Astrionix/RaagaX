@@ -678,6 +678,18 @@ object Innertube {
         put("isAudioOnly", true)
     }
 
+    /** Watch queue for an explicit endpoint such as an artist header's Mix. */
+    suspend fun next(
+        playlistId: String,
+        videoId: String? = null,
+        params: String? = null,
+    ): JsonObject = postMusic("next") {
+        put("playlistId", playlistId)
+        videoId?.let { put("videoId", it) }
+        params?.let { put("params", it) }
+        put("isAudioOnly", true)
+    }
+
     /**
      * youtube.com's own `next` answer for [videoId], asked as the plain WEB
      * client rather than YouTube Music.

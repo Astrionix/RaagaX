@@ -548,6 +548,8 @@ data class LibraryPage(
      * [com.music.raaga.data.LikeState]; never stored as page state.
      */
     val likedContinuation: String? = null,
+    /** False if the Playlists feed failed or stopped with pages still outstanding. */
+    val playlistsComplete: Boolean = false,
 ) {
     val isEmpty: Boolean
         get() = likedSongs.isEmpty() && librarySongs.isEmpty() && shelves.isEmpty()
@@ -578,11 +580,6 @@ data class DetailPage(
      * album or playlist fetched with a session; see [LibraryState].
      */
     val library: LibraryState? = null,
-    /**
-     * The editorial blurb YouTube Music writes for a release or an artist —
-     * absent for most playlists, which is also why the "About" section only
-     * ever shows for an album or an artist page.
-     */
     val description: String? = null,
     /** "1.2M subscribers" off an artist page's header — see [ArtistPage.subscriberCountText]. */
     val subscriberCountText: String? = null,
@@ -594,6 +591,11 @@ data class DetailPage(
      * fetched with a session; see [SubscriptionState].
      */
     val subscription: SubscriptionState? = null,
+    /**
+     * The artist header's Mix button: YouTube Music's own radio for this
+     * artist, them and the artists around them — see [ArtistPage.radio].
+     */
+    val radio: WatchTarget? = null,
 )
 
 /**
@@ -642,6 +644,15 @@ data class ArtistPage(
     val monthlyListenerCount: String? = null,
     /** The header's subscribe button, when the page carries one. */
     val subscription: SubscriptionState? = null,
+    /** The artist header's Mix watch endpoint, when present. */
+    val radio: WatchTarget? = null,
+)
+
+/** YouTube Music watch target for a station or queue request. */
+data class WatchTarget(
+    val playlistId: String,
+    val videoId: String? = null,
+    val params: String? = null,
 )
 
 /**
@@ -675,6 +686,13 @@ data class UserPlaylist(
 ) {
     val browseId: String get() = "VL$playlistId"
 }
+
+/** Result of creating a playlist from imported tracks, including refused batches. */
+data class PlaylistImportOutcome(
+    val playlistId: String,
+    val addedCount: Int,
+    val missingCount: Int = 0,
+)
 
 /**
  * The per-track state that only YouTube can answer: its rating, and whether it

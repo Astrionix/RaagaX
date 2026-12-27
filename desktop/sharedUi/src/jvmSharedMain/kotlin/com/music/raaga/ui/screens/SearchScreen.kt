@@ -87,6 +87,7 @@ import com.music.raaga.ui.components.PlayingAccent
 import com.music.raaga.ui.components.ROW_DIVIDER_INSET
 import com.music.raaga.ui.components.SearchField
 import com.music.raaga.ui.components.SongRow
+import com.music.raaga.ui.components.SongSwipeAction
 import com.music.raaga.ui.components.SwipeToQueueBox
 import com.music.raaga.ui.components.SearchPlayingBars
 import com.music.raaga.ui.components.thumbnailBorder
@@ -112,7 +113,7 @@ fun SearchScreen(
     onFocusHandled: () -> Unit,
     onSongClick: (List<Song>, Int) -> Unit,
     onSongLongPress: (Song) -> Unit,
-    onSongSwipe: (Song) -> Unit,
+    onSongSwipe: (Song, SongSwipeAction) -> Unit,
     onTopResultPlay: (Song) -> Unit,
     onTopResultPlaylist: (Song) -> Unit,
     onBrowseClick: (BrowseItem) -> Unit,
@@ -337,7 +338,7 @@ fun SearchScreen(
                     if (filter == SearchFilter.ALL && topResult != null) {
                         item(key = "search:top-result:${topResult.song.videoId}") {
                             SwipeToQueueBox(
-                                onSwipeToQueue = { onSongSwipe(topResult.song) },
+                                onSwipeToQueue = { action -> onSongSwipe(topResult.song, action) },
                             ) {
                                 TopResultCard(
                                     song = topResult.song,
@@ -382,7 +383,7 @@ fun SearchScreen(
                                         onSongClick(tracks, tracks.indexOf(row.song).coerceAtLeast(0))
                                     },
                                     onLongPress = { onSongLongPress(row.song) },
-                                    onSwipeToQueue = { onSongSwipe(row.song) },
+                                    onSwipeToQueue = { action -> onSongSwipe(row.song, action) },
                                     isCurrent = row.song.isSameTrackAs(currentSong),
                                     isPlaying = isPlaying && row.song.isSameTrackAs(currentSong),
                                     searchPlayingStyle = true,
@@ -448,7 +449,7 @@ private fun LazyListScope.librarySearchResults(
     isPlaying: Boolean,
     onSongClick: (List<Song>, Int) -> Unit,
     onSongLongPress: (Song) -> Unit,
-    onSongSwipe: (Song) -> Unit,
+    onSongSwipe: (Song, SongSwipeAction) -> Unit,
 ) {
     when (results) {
         null -> if (addons && query.isEmpty() && addonHistory.isNotEmpty()) {
@@ -479,7 +480,7 @@ private fun LazyListScope.librarySearchResults(
                     song = song,
                     onClick = { onSongClick(tracks, index) },
                     onLongPress = { onSongLongPress(song) },
-                    onSwipeToQueue = { onSongSwipe(song) },
+                    onSwipeToQueue = { action -> onSongSwipe(song, action) },
                     isCurrent = song.isSameTrackAs(currentSong),
                     isPlaying = isPlaying && song.isSameTrackAs(currentSong),
                     searchPlayingStyle = true,

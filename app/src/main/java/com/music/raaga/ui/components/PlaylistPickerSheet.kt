@@ -79,6 +79,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.raaga.data.settings.AppSettings
+import com.music.raaga.data.settings.PlaylistPins
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -314,20 +315,21 @@ fun PlaylistPickerSheet(
                                 }
                             },
                             onLongClick = {
-                                val wasPinned = AppSettings.isPlaylistPinned(playlist.browseId) || AppSettings.isPlaylistPinned(playlist.playlistId)
-                                val successOrPinned = AppSettings.togglePinnedPlaylist(playlist.browseId)
-                                if (!wasPinned && !successOrPinned) {
-                                    Toast.makeText(
-                                        context,
-                                        context.getString(R.string.pinned_playlist_limit, AppSettings.MAX_PINNED_PLAYLISTS),
-                                        Toast.LENGTH_SHORT,
-                                    ).show()
-                                } else {
-                                    Toast.makeText(
-                                        context,
-                                        context.getString(if (successOrPinned) R.string.playlist_pinned else R.string.playlist_unpinned),
-                                        Toast.LENGTH_SHORT,
-                                    ).show()
+                                val libraryIds = playlists.mapTo(HashSet()) { it.browseId }
+                                val result = AppSettings.playlistPins.toggle(
+                                    browseId = playlist.browseId,
+                                    libraryIds = libraryIds,
+                                    complete = false,
+                                )
+                                val message = when (result) {
+                                    PlaylistPins.Result.PINNED -> context.getString(R.string.playlist_pinned)
+                                    PlaylistPins.Result.UNPINNED -> context.getString(R.string.playlist_unpinned)
+                                    PlaylistPins.Result.FULL -> context.getString(R.string.pinned_playlist_limit, PlaylistPins.LIMIT)
+                                    PlaylistPins.Result.INCOMPLETE -> context.getString(R.string.pinned_playlist_incomplete)
+                                    PlaylistPins.Result.NOT_IN_LIBRARY -> null
+                                }
+                                if (message != null) {
+                                    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
                                 }
                             },
                         )
