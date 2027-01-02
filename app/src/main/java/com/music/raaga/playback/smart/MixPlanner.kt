@@ -487,8 +487,14 @@ object MixPlanner {
      * An outro found before [lastPart] is a mid-song dip, not the end: the blend then rides into the sound's end instead.
      */
     private fun naturalExit(out: TrackAnalysis, g: MixGrid, audibleEnd: Double, blendIn: Double, lastPart: Double): Double {
-        val outro = min(out.outroStartTime.takeIf { it >= lastPart } ?: audibleEnd, audibleEnd)
-        return max(0.0, min(g.phraseAtOrBefore(outro - blendIn), g.phraseAtOrBefore(audibleEnd - blendIn - g.barSec)))
+        val detected = out.outroStartTime.takeIf { it >= lastPart }
+        val latest = audibleEnd - blendIn - g.barSec
+        if (detected == null) {
+            // No usable outro: snap to a bar rather than throwing away up to a whole phrase.
+            return max(0.0, g.downbeatSec + floor((latest - g.downbeatSec) / g.barSec) * g.barSec)
+        }
+        val outro = min(detected, audibleEnd)
+        return max(0.0, min(g.phraseAtOrBefore(outro - blendIn), g.phraseAtOrBefore(latest)))
     }
 
     /** The incoming song's natural entry: [inSpan] before the phrase where it reaches full energy, never before its first downbeat. */

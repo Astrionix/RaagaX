@@ -27,6 +27,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.CancellationException
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -156,12 +157,21 @@ internal fun AndroidLyricsShareSheet(
         val look = listOf(clip, story, showLogo)
         exported?.takeIf { it.first == look && it.second.exists() }?.let { return it.second }
         exporting = true
+        failed = false
         return try {
             // The export lays its own background — the clip, or the backdrop —
             // so the card it is handed is always the bare one.
             val overlay = lyricsCardPainter(context, request, story, showLogo, transparent = true)
             exportLyricsVideo(context, request, clip, overlay, portrait = story)
                 ?.also { exported = look to it }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: OutOfMemoryError) {
+            failed = true
+            null
+        } catch (_: Exception) {
+            failed = true
+            null
         } finally {
             exporting = false
         }
@@ -341,6 +351,12 @@ internal fun AndroidLyricsShareSheet(
                                     } else {
                                         saveToGallery(context, drawn, request.song.title, LYRICS_FILE_PREFIX)
                                     }
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (_: OutOfMemoryError) {
+                                    false
+                                } catch (_: Exception) {
+                                    false
                                 } finally {
                                     saving = false
                                 }
@@ -361,18 +377,32 @@ internal fun AndroidLyricsShareSheet(
                         if (drawn != null) {
                             haptics.play(Haptic.Tap)
                             scope.launch {
-                                val send = if (isVideo) {
-                                    videoFile()?.let { shareVideoIntent(context, it) }
-                                } else {
-                                    cacheForSharing(context, drawn, LYRICS_FILE_NAME)?.let(::sendIntent)
+                                val send = try {
+                                    if (isVideo) {
+                                        videoFile()?.let { shareVideoIntent(context, it) }
+                                    } else {
+                                        cacheForSharing(context, drawn, LYRICS_FILE_NAME)?.let(::sendIntent)
+                                    }
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (_: OutOfMemoryError) {
+                                    null
+                                } catch (_: Exception) {
+                                    null
                                 }
                                 if (send == null) {
                                     failed = true
                                     saved = false
                                 } else {
-                                    context.startActivity(
-                                        Intent.createChooser(send, context.getString(R.string.share_your_lyrics)),
-                                    )
+                                    val launched = runCatching {
+                                        context.startActivity(
+                                            Intent.createChooser(send, context.getString(R.string.share_your_lyrics)),
+                                        )
+                                    }.isSuccess
+                                    if (!launched) {
+                                        failed = true
+                                        saved = false
+                                    }
                                 }
                             }
                         }

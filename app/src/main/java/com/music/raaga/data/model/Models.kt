@@ -305,12 +305,27 @@ fun String?.durationMillis(): Long {
 /** As [Song.artworkAt], for artwork that isn't a track's. */
 fun String?.artworkAt(px: Int): String? {
     if (this == null) return null
+    YT_THUMB_TIER.matchEntire(this)?.let { match ->
+        val tier = when {
+            px >= 720 -> "maxresdefault"
+            px >= 240 -> "sddefault"
+            else -> "hqdefault"
+        }
+        return "${match.groupValues[1]}$tier${match.groupValues[2]}${match.groupValues[3]}"
+    }
     val sized = this.replace(SIZE_HINT, "w$px-h$px")
     return if (isGoogleImageHost(this)) {
         sized.replace(PARAM_SIZE_HINT, "=s$px")
     } else {
         sized
     }
+}
+
+/** Next lower YouTube thumbnail tier when `maxresdefault` is absent for older uploads. */
+fun youTubeThumbnailFallback(url: String): String? {
+    val match = YT_THUMB_TIER.matchEntire(url) ?: return null
+    val replacement = "${match.groupValues[1]}hqdefault${match.groupValues[2]}${match.groupValues[3]}"
+    return replacement.takeUnless { it == url }
 }
 
 private fun isGoogleImageHost(url: String): Boolean {
@@ -324,6 +339,8 @@ private fun isGoogleImageHost(url: String): Boolean {
         host == "googleusercontent.com" || host.endsWith(".googleusercontent.com")
 }
 
+private val YT_THUMB_TIER =
+    Regex("""^(https?://i\.ytimg\.com/vi[^/]*/[^/]+/)(?:default|mqdefault|hqdefault|sddefault|maxresdefault)(\.[^?#]+)(.*)$""")
 private val SIZE_HINT = Regex("""w\d+-h\d+""")
 private val PARAM_SIZE_HINT = Regex("""=s\d+""")
 

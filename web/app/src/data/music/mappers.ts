@@ -69,6 +69,47 @@ function artistsOf(list: { name: string; channel_id?: string | undefined }[] | u
   return (list ?? []).filter((a) => a.name).map((a) => ({ name: a.name, id: a.channel_id ?? null }));
 }
 
+const SUBTITLE_META_RE =
+  /^(?:song|video|album|single|ep|playlist|artist|profile|episode|podcast|live)$/i;
+const SUBTITLE_COUNT_RE =
+  /^(?:\d+(?:\.\d+)?\s*[kmb]?\+?\s*(?:plays?|views?|songs?|subscribers?|monthly(?:\s+audience)?|listeners?|episodes?)|\d{4}|\d+:\d{2}(?::\d{2})?)$/i;
+
+/** Parses an unlinked artist credit from a YouTube Music byline like "KIZZT • KIZZT • 2:40" or "Video • Ava Max • 539M views • 2:43". */
+function unlinkedArtistsFromByline(raw: string): ArtistRef[] {
+  const parts = raw
+    .split(/\s*[•·]\s*/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  for (const part of parts) {
+    if (SUBTITLE_META_RE.test(part) || SUBTITLE_COUNT_RE.test(part)) continue;
+    return [{ name: part, id: null }];
+  }
+  return [];
+}
+
+function durationFromByline(raw: string): number | null {
+  for (const part of raw.split(/\s*[•·]\s*/)) {
+    const trimmed = part.trim();
+    if (!/^\d+:\d{2}(?::\d{2})?$/.test(trimmed)) continue;
+    const nums = trimmed.split(':').map(Number);
+    if (nums.every((n) => Number.isFinite(n))) {
+      return nums.reduce((acc, n) => acc * 60 + n, 0);
+    }
+  }
+  return null;
+}
+
+function unlinkedArtistsFromColumns(node: YTNodes.MusicResponsiveListItem): ArtistRef[] {
+  const cols = node.flex_columns ?? [];
+  for (let i = 1; i < cols.length; i++) {
+    const line = text(cols[i]?.title);
+    if (!line) continue;
+    const found = unlinkedArtistsFromByline(line);
+    if (found.length) return found;
+  }
+  return [];
+}
+
 function kindOf(itemType: string | undefined, id: string | undefined): ItemKind {
   switch (itemType) {
     case 'song':
@@ -109,7 +150,9 @@ export function mapResponsiveItem(node: YTNodes.MusicResponsiveListItem): MusicI
   const id = node.id ?? (linked?.startsWith('MPLAUC') ? linked.slice(4) : linked);
   if (!id) return null;
   const kind = kindOf(node.item_type, id);
-  const artists = artistsOf(node.artists ?? node.authors ?? (node.author ? [node.author] : undefined));
+  const statedArtists = artistsOf(node.artists ?? node.authors ?? (node.author ? [node.author] : undefined));
+  const artists =
+    statedArtists.length || (kind !== 'song' && kind !== 'video') ? statedArtists : unlinkedArtistsFromColumns(node);
   const album: AlbumRef | null = node.album ? { name: node.album.name, id: node.album.id ?? null } : null;
   const title = (kind === 'artist' ? node.name : undefined) ?? node.title ?? node.name ?? '';
   return {
@@ -215,10 +258,11 @@ export function mapTrack(node: unknown): Track | null {
   const plays = n.flex_columns
     ?.map((c) => text(c.title))
     .find((t) => /\b(plays|views)$/i.test(t));
+  const statedArtists = artistsOf(n.artists ?? n.authors);
   return {
     videoId: n.id,
     title: n.title ?? '',
-    artists: artistsOf(n.artists ?? n.authors),
+    artists: statedArtists.length ? statedArtists : unlinkedArtistsFromColumns(n),
     album: n.album ? { name: n.album.name, id: n.album.id ?? null } : null,
     durationSec: n.duration?.seconds ?? null,
     explicit: explicitOf(n.badges),
@@ -453,16 +497,18 @@ export function mapSearch(search: { contents?: readonly unknown[] | null }): Sea
       if (id) {
         const subtitle = text(card.subtitle);
         const kind = kindOf(/^Artist/i.test(subtitle) ? 'artist' : /^Album|^Single|^EP/i.test(subtitle) ? 'album' : /^Playlist/i.test(subtitle) ? 'playlist' : videoId ? (/^Video/i.test(subtitle) ? 'video' : 'song') : undefined, id);
+        const cardArtists =
+          kind === 'song' || kind === 'video' || kind === 'album' ? unlinkedArtistsFromByline(subtitle) : [];
         const item: MusicItem = {
           kind,
           id,
           title: text(card.title),
           subtitle,
-          artists: [],
+          artists: cardArtists,
           album: null,
           thumbnail: thumbnailOf(card),
           wide: false,
-          durationSec: null,
+          durationSec: kind === 'song' || kind === 'video' ? durationFromByline(subtitle) : null,
           explicit: explicitOf(card.subtitle_badges),
         };
         results.top.push(item);

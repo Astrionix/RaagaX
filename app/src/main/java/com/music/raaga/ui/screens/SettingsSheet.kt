@@ -452,6 +452,7 @@ fun SettingsScreen(
     val lockScreenLargeClock by AppSettings.lockScreenLargeClock.collectAsStateWithLifecycle()
     val lockScreenAnimatedArtwork by AppSettings.lockScreenAnimatedArtwork.collectAsStateWithLifecycle()
     val lockScreenTallArtwork by AppSettings.lockScreenTallArtwork.collectAsStateWithLifecycle()
+    val lockScreenVolumeBar by AppSettings.lockScreenVolumeBar.collectAsStateWithLifecycle()
     val lockScreenQuickActions by AppSettings.lockScreenQuickActions.collectAsStateWithLifecycle()
     val lockScreenKeepAwake by AppSettings.lockScreenKeepAwake.collectAsStateWithLifecycle()
     val currentDisplay = LocalView.current.display
@@ -1947,6 +1948,23 @@ fun SettingsScreen(
                     )
                 },
                 onClick = { if (lockScreenPlayer) AppSettings.setLockScreenTallArtwork(!lockScreenTallArtwork) },
+            )
+        }
+        val volumeBarTitle = stringResource(R.string.lock_screen_volume_bar)
+        row(volumeBarTitle, "volume", "slider", "lock screen") {
+            SettingsRow(
+                icon = Icons.AutoMirrored.Rounded.VolumeUp,
+                title = volumeBarTitle,
+                subtitle = stringResource(R.string.lock_screen_volume_bar_subtitle),
+                trailing = {
+                    Switch(
+                        checked = lockScreenVolumeBar,
+                        onCheckedChange = AppSettings::setLockScreenVolumeBar,
+                        enabled = lockScreenPlayer,
+                        colors = settingsSwitchColors(),
+                    )
+                },
+                onClick = { if (lockScreenPlayer) AppSettings.setLockScreenVolumeBar(!lockScreenVolumeBar) },
             )
         }
         val lockScreenQuickActionsTitle = stringResource(R.string.lock_screen_quick_actions)

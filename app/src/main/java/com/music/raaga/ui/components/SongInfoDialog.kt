@@ -82,7 +82,9 @@ private val INFO_BODY_MAX_HEIGHT = 360.dp
 @Composable
 internal fun SongInfoDialog(song: Song, onDismiss: () -> Unit) {
     var retry by remember(song.videoId) { mutableIntStateOf(0) }
-    val info by produceState<SongInfo?>(null, song, retry) {
+    // Keyed on the track rather than the whole Song so background link/download updates
+    // do not wipe and re-spin the sheet while it is open.
+    val info by produceState<SongInfo?>(null, song.videoId, retry) {
         value = null
         value = SongInfoRepository.load(song)
     }

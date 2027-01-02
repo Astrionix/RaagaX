@@ -6,8 +6,10 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import com.music.raaga.data.DebugLog as Log
 import com.music.raaga.data.Http
+import com.music.raaga.data.model.PLAYER_ART_PX
 import com.music.raaga.data.model.Song
 import com.music.raaga.data.model.artworkAt
+import com.music.raaga.data.model.youTubeThumbnailFallback
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.ByteArrayOutputStream
@@ -39,8 +41,13 @@ object MediaTagger {
 
     private const val TAG = "Raaga"
 
-    /** Long side of the embedded cover — plenty for a lock screen or a car head unit, without ballooning the file. */
-    private const val COVER_MAX_SIDE = 1000
+    /**
+     * Long side of the embedded and sidecar cover — matches [PLAYER_ART_PX] so
+     * downloaded artwork renders at the same resolution as streaming covers
+     * without an extra downscale step.
+     */
+    private const val COVER_MAX_SIDE = PLAYER_ART_PX
+    private const val COVER_JPEG_QUALITY = 95
 
     /**
      * How much of a FLAC has to be read to be sure the whole metadata chain is
@@ -161,7 +168,7 @@ object MediaTagger {
     internal fun cacheArtwork(context: Context, sourceUrl: String?): String? {
         if (sourceUrl.isNullOrBlank()) return null
         artworkFile(context, sourceUrl).takeIf { it.isFile }?.let { return Uri.fromFile(it).toString() }
-        val artwork = fetchCover(sourceUrl.artworkAt(1200) ?: sourceUrl, "collection") ?: return null
+        val artwork = fetchCoverCandidates(sourceUrl, "collection") ?: return null
         return persistArtwork(context, sourceUrl, artwork)
     }
 
@@ -430,9 +437,32 @@ object MediaTagger {
         }
     }
 
+    /**
+     * Ordered artwork URLs to try when caching a cover for offline playback:
+     * full player resolution first, then YouTube thumbnail fallbacks when
+     * `maxresdefault` 404s, and finally the original URL as reported.
+     */
+    internal fun coverCandidates(sourceUrl: String): List<String> {
+        val upgraded = sourceUrl.artworkAt(PLAYER_ART_PX) ?: sourceUrl
+        val fallback = youTubeThumbnailFallback(upgraded)
+        val medium = if (fallback != null) sourceUrl.artworkAt(240) else null
+        return listOfNotNull(upgraded, medium, fallback, sourceUrl).distinct()
+    }
+
+    /** True when [bytes] start with the JPEG SOI marker (`FF D8`). */
+    internal fun isJpeg(bytes: ByteArray): Boolean =
+        bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte()
+
     private fun fetchCover(track: Song): Artwork? {
-        val url = track.artworkAt(1200) ?: return null
-        return fetchCover(url, track.videoId)
+        val sourceUrl = track.thumbnailUrl ?: return null
+        return fetchCoverCandidates(sourceUrl, track.videoId)
+    }
+
+    private fun fetchCoverCandidates(sourceUrl: String, logId: String): Artwork? {
+        for (candidate in coverCandidates(sourceUrl)) {
+            fetchCover(candidate, logId)?.let { return it }
+        }
+        return null
     }
 
     private fun fetchCover(url: String, logId: String): Artwork? {
@@ -442,10 +472,24 @@ object MediaTagger {
                 if (!response.isSuccessful) return@runCatching null
                 val raw = response.body?.bytes() ?: return@runCatching null
                 val bitmap = BitmapFactory.decodeByteArray(raw, 0, raw.size) ?: return@runCatching null
-                val scaled = downscale(bitmap, COVER_MAX_SIDE)
-                val out = ByteArrayOutputStream()
-                scaled.compress(Bitmap.CompressFormat.JPEG, 92, out)
-                Artwork(out.toByteArray(), "image/jpeg")
+                try {
+                    val longest = max(bitmap.width, bitmap.height)
+                    // Preserve already-JPEG covers within COVER_MAX_SIDE verbatim
+                    // to avoid a redundant lossy JPEG recompression pass.
+                    if (longest <= COVER_MAX_SIDE && isJpeg(raw)) {
+                        return@runCatching Artwork(raw, "image/jpeg")
+                    }
+                    val scaled = downscale(bitmap, COVER_MAX_SIDE)
+                    try {
+                        val out = ByteArrayOutputStream()
+                        scaled.compress(Bitmap.CompressFormat.JPEG, COVER_JPEG_QUALITY, out)
+                        Artwork(out.toByteArray(), "image/jpeg")
+                    } finally {
+                        if (scaled !== bitmap) scaled.recycle()
+                    }
+                } finally {
+                    bitmap.recycle()
+                }
             }
         }.onFailure { Log.d(TAG, "no cover saved for $logId: ${it.message}") }.getOrNull()
     }

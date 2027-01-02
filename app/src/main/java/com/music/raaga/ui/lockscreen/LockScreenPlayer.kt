@@ -315,7 +315,7 @@ internal fun LockScreenPlayer(
             Modifier
                 .align(Alignment.BottomCenter)
                 .padding(bottom = 8.dp)
-                .graphicsLayer { translationY = lift.value * 0.4f },
+                .graphicsLayer { translationY = lift.value },
         )
     }
 }
@@ -876,8 +876,10 @@ private fun MediaCard(
     }
     val likeOverrides by LikeState.overrides.collectAsStateWithLifecycle()
     val liked = likeOverrides[song.videoId] == LikeStatus.LIKE
+    val volumeBar by AppSettings.lockScreenVolumeBar.collectAsStateWithLifecycle()
 
     LockScreenNowPlaying(
+        volumeBar = volumeBar,
         song = song,
         isPlaying = isPlaying,
         isLoading = isLoading,

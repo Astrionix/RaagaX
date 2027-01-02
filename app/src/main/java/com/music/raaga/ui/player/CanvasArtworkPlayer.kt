@@ -59,6 +59,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.music.raaga.data.Http
@@ -990,11 +991,26 @@ internal fun mimeTypeOf(url: String): String? {
     }
 }
 
+private const val CANVAS_BUFFER_MS = 5_000
+private const val CANVAS_BUFFER_BYTES = 8 * 1024 * 1024
+
 /** Shared by the displayed clip and the AutoMix standby; silent and no audio focus. */
 internal fun newCanvasDecoder(context: Context): ExoPlayer {
     val player = ExoPlayer.Builder(context)
         .setMediaSourceFactory(
             DefaultMediaSourceFactory(CanvasCache.dataSourceFactory(OkHttpDataSource.Factory(Http.client))),
+        )
+        // Cap heap buffering for looping canvas clips so high-bitrate artwork cannot OOM low-heap TVs.
+        .setLoadControl(
+            DefaultLoadControl.Builder()
+                .setBufferDurationsMs(
+                    CANVAS_BUFFER_MS,
+                    CANVAS_BUFFER_MS,
+                    DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS,
+                    DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
+                )
+                .setTargetBufferBytes(CANVAS_BUFFER_BYTES)
+                .build(),
         )
         .build()
     try {
@@ -1003,6 +1019,7 @@ internal fun newCanvasDecoder(context: Context): ExoPlayer {
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
             .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
             .apply { CanvasPlaybackLimits.maxFrameRate?.let(::setMaxVideoFrameRate) }
+            .apply { CanvasPlaybackLimits.maxSizePx?.let { setMaxVideoSize(it, it) } }
             .build()
         return player
     } catch (e: Exception) {
@@ -1031,4 +1048,8 @@ private fun rememberNowPlayingDecoder(context: Context, teardown: Teardown): Now
 object CanvasPlaybackLimits {
     @Volatile
     var maxFrameRate: Int? = null
+
+    /** Maximum width and height in pixels for motion artwork (used on TV). */
+    @Volatile
+    var maxSizePx: Int? = null
 }

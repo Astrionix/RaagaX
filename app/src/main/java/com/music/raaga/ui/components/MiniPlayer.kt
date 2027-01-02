@@ -54,6 +54,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -462,11 +464,14 @@ fun MiniPlayer(
                 contentAlignment = Alignment.Center,
             ) { loading ->
                 if (loading) {
-                    Box(Modifier.size(GLYPH_SLOT), contentAlignment = Alignment.Center) {
+                    val pause = stringResource(R.string.pause)
+                    IconButton(onClick = onPlayPause, modifier = Modifier.size(GLYPH_SLOT)) {
                         CircularProgressIndicator(
                             color = MaterialTheme.colorScheme.onBackground,
                             strokeWidth = 2.dp,
-                            modifier = Modifier.size(SPINNER_SIZE),
+                            modifier = Modifier
+                                .size(SPINNER_SIZE)
+                                .semantics { contentDescription = pause },
                         )
                     }
                 } else {

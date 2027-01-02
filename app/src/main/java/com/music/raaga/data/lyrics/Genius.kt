@@ -1,6 +1,7 @@
 package com.music.raaga.data.lyrics
 
 import com.music.raaga.data.Http
+import com.music.raaga.data.sources.TrackMatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -90,6 +91,11 @@ object Genius {
             else -> cleanArtist
         }
 
+        // A video's channel is often not the artist, so "Artist - Title" is checked against the artist it names.
+        val namedArtist = titleParts?.get(0)?.trim()
+            ?.takeIf { it.isNotBlank() && extractedTitle == titleParts[1].trim() }
+            ?: extractedArtist
+
         val titleWithoutBrackets = extractedTitle
             .replace(BRACKETED_CONTENT, " ")
             .replace(NON_ALPHANUMERIC, " ")
@@ -111,7 +117,7 @@ object Genius {
         // 3. Clean artist + clean title (in case separator wasn't Artist - Title)
         if (cleanTitle != extractedTitle) {
             searchAttempts.add(SearchAttempt("$cleanArtist $cleanTitle".trim(), cleanTitle, cleanArtist))
-            searchAttempts.add(SearchAttempt(cleanTitle, extractedTitle, extractedArtist))
+            searchAttempts.add(SearchAttempt(cleanTitle, extractedTitle, namedArtist))
         }
 
         // 4. Standalone extracted title without artist prefix
@@ -163,32 +169,31 @@ object Genius {
         }.getOrNull()
     }
 
-    private fun bestMatch(
+    internal fun bestMatch(
         candidates: List<JsonObject>,
         targetTitle: String,
         targetArtist: String,
     ): JsonObject? {
         if (candidates.isEmpty()) return null
         val normTitle = targetTitle.lowercase(Locale.ROOT)
-        val normArtist = targetArtist.lowercase(Locale.ROOT)
+        val titleKey = matchKey(targetTitle)
+        val artistKey = matchKey(targetArtist)
 
         val scored = candidates.mapNotNull { item ->
-            val title = item["title"]?.jsonPrimitive?.contentOrNull?.lowercase(Locale.ROOT) ?: ""
-            val artist = item["artist_names"]?.jsonPrimitive?.contentOrNull?.lowercase(Locale.ROOT) ?: ""
-            var score = 0
+            val title = item["title"]?.jsonPrimitive?.contentOrNull ?: ""
+            val artist = item["artist_names"]?.jsonPrimitive?.contentOrNull ?: ""
+            val hitTitleKey = matchKey(title)
+            val sameTitle = titleKey == hitTitleKey
+            val sameArtist = artistKey == matchKey(artist)
 
-            val titleMatches = normTitle.isNotBlank() && (title == normTitle || title.contains(normTitle) || normTitle.contains(title))
-            val artistMatches = normArtist.isNotBlank() && (artist == normArtist || artist.contains(normArtist) || normArtist.contains(artist))
+            // Every text contains "", so a blank title matches nothing.
+            if (titleKey.isBlank() || hitTitleKey.isBlank()) return@mapNotNull null
+            if (!hitTitleKey.contains(titleKey) && !titleKey.contains(hitTitleKey)) return@mapNotNull null
+            // Same title by someone else is another song. Only an unknown artist is let through on title alone.
+            if (targetArtist.isNotBlank() && !sameArtist && !TrackMatcher.sharesArtist(targetArtist, artist)) return@mapNotNull null
 
-            if (!titleMatches && !artistMatches) return@mapNotNull null
-
-            if (title == normTitle) score += 50
-            else if (titleMatches) score += 25
-
-            if (artistMatches) {
-                if (artist == normArtist) score += 40
-                else score += 20
-            }
+            var score = if (sameTitle) 50 else 25
+            if (targetArtist.isNotBlank()) score += if (sameArtist) 40 else 20
 
             // Penalize translations / instrumentals / reviews unless specifically requested
             val path = item["path"]?.jsonPrimitive?.contentOrNull ?: ""
@@ -201,6 +206,15 @@ object Genius {
             Pair(item, score)
         }
         return scored.maxByOrNull { it.second }?.first
+    }
+
+    /**
+     * Letters and digits only, without accents: Genius writes "Don't" where YouTube writes "Don't".
+     * A name that is all symbols is kept as it is.
+     */
+    private fun matchKey(text: String): String {
+        val folded = TrackMatcher.foldLatin(TrackMatcher.normalize(text))
+        return folded.filter { it.isLetterOrDigit() }.ifEmpty { folded.trim() }
     }
 
     /**

@@ -1,6 +1,12 @@
 package com.music.raaga.ui.player
 
 import android.content.Context
+import android.database.ContentObserver
+import android.media.AudioManager
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,9 +37,16 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import kotlin.math.roundToInt
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -81,6 +94,8 @@ fun LockScreenNowPlaying(
     /** The sideways skip, whose slide the credits follow; see [lockScreenTrackSwipe]. */
     swipe: LockScreenTrackSwipe,
     modifier: Modifier = Modifier,
+    /** A volume slider under the transport. */
+    volumeBar: Boolean = false,
 ) {
     CompositionLocalProvider(LocalPlayerChrome provides true) {
         Column(modifier.fillMaxWidth()) {
@@ -105,6 +120,86 @@ fun LockScreenNowPlaying(
                 lyricsOpen = lyricsOpen,
                 onToggleLyrics = onToggleLyrics,
             )
+            if (volumeBar) {
+                Spacer(Modifier.height(4.dp))
+                LockVolume(Modifier.fillMaxWidth().height(20.dp))
+                Spacer(Modifier.height(8.dp))
+            }
+        }
+    }
+}
+
+/** The phone's media volume, quiet speaker to loud, as Apple's card has it. */
+@Composable
+private fun LockVolume(modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val audio = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+    val max = remember(audio) { audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
+    fun current() = audio.getStreamVolume(AudioManager.STREAM_MUSIC) / max.toFloat()
+    var level by remember { mutableStateOf(current()) }
+    var drag by remember { mutableStateOf<Float?>(null) }
+    // The volume keys move the bar too.
+    DisposableEffect(context) {
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                level = current()
+            }
+        }
+        context.contentResolver.registerContentObserver(Settings.System.CONTENT_URI, true, observer)
+        onDispose { context.contentResolver.unregisterContentObserver(observer) }
+    }
+    val ink = sliderInk()
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        LockSpeaker(waves = false)
+        ThinSlider(
+            value = (drag ?: level).coerceIn(0f, 1f),
+            onValueChange = {
+                drag = it
+                runCatching { audio.setStreamVolume(AudioManager.STREAM_MUSIC, (it * max).roundToInt(), 0) }
+            },
+            onValueChangeFinished = {
+                level = current()
+                drag = null
+            },
+            idleHeight = 6.dp,
+            activeHeight = 11.dp,
+            vibrant = ink != null,
+            activeColor = ink?.active ?: Color.White.copy(alpha = 0.92f),
+            inactiveColor = ink?.inactive ?: Color.White.copy(alpha = 0.26f),
+            markerColor = ink?.marker ?: Color.White.copy(alpha = 0.5f),
+            modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
+        )
+        LockSpeaker(waves = true)
+    }
+}
+
+@Composable
+private fun LockSpeaker(waves: Boolean) {
+    Canvas(Modifier.size(if (waves) 18.dp else 10.dp, 14.dp)) {
+        val color = Color.White.copy(alpha = 0.55f)
+        val u = 14.dp.toPx()
+        val cone = Path().apply {
+            moveTo(0f, u * 0.32f)
+            lineTo(u * 0.24f, u * 0.32f)
+            lineTo(u * 0.58f, u * 0.04f)
+            lineTo(u * 0.58f, u * 0.96f)
+            lineTo(u * 0.24f, u * 0.68f)
+            lineTo(0f, u * 0.68f)
+            close()
+        }
+        drawPath(cone, color)
+        if (waves) {
+            for (radius in listOf(u * 0.26f, u * 0.52f)) {
+                drawArc(
+                    color = color,
+                    startAngle = -48f,
+                    sweepAngle = 96f,
+                    useCenter = false,
+                    topLeft = Offset(u * 0.6f - radius, u / 2f - radius),
+                    size = Size(radius * 2, radius * 2),
+                    style = Stroke(width = u * 0.1f, cap = StrokeCap.Round),
+                )
+            }
         }
     }
 }

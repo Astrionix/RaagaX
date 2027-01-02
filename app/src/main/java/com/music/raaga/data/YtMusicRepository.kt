@@ -801,12 +801,21 @@ object YtMusicRepository {
     /**
      * What YouTube Music would play on after [videoId]. Feeds AutoPlay; the
      * seed track itself comes back first, so callers filter what they have.
+     * [preferVideo] keeps the music video cut of paired watch entries when true;
+     * otherwise paired entries collapse to the audio track so both never queue back-to-back.
      */
-    suspend fun radio(videoId: String): Result<List<Song>> = call("radio:$videoId") {
+    suspend fun radio(videoId: String, preferVideo: Boolean = false): Result<List<Song>> = call("radio:$videoId:$preferVideo") {
         // The seed stays: it is the song the listener chose; only what radio adds after it is filtered.
         // A longer wait than a feed's: radio is mostly fetched ahead of need, and a song let
         // through unchecked is one the player then has to take back out of the queue.
-        AiSongs.keep(InnertubeParser.parseWatchQueue(Innertube.next(videoId)), waitMs = 12_000) { song ->
+        AiSongs.keep(
+            InnertubeParser.parseWatchQueue(
+                Innertube.next(videoId),
+                preferAudio = !preferVideo,
+                preferVideo = preferVideo,
+            ),
+            waitMs = 12_000,
+        ) { song ->
             song.videoId.takeUnless { it == videoId }
         }
     }

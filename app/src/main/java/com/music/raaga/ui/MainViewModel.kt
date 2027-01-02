@@ -670,7 +670,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * on a round trip before the heart fills reads as the tap not having
      * registered, and people tap again.
      */
-    fun setLike(videoId: String, status: LikeStatus) {
+    fun setLike(videoId: String, status: LikeStatus, song: Song? = null) {
         // With Spotify like sync on, the heart works signed out of YouTube Music too: Spotify alone takes it.
         val spotifyOnly = spotifyOnlyRating()
         if (!spotifyOnly && !requireSignIn()) return
@@ -695,7 +695,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 onSuccess = {
                     // Liked Music is now out of date either way.
                     libraryStale = true
-                    if (status != LikeStatus.LIKE) dropFromLikedLists(videoId)
+                    if (status != LikeStatus.LIKE) {
+                        dropFromLikedLists(videoId)
+                    } else if (song != null) {
+                        addToLikedLists(song)
+                    }
                     // Clearing the heart means forgetting the song, not
                     // demoting it — see [forgetFromLibrary].
                     val unliked = previous == LikeStatus.LIKE &&
@@ -777,6 +781,36 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
     }
+
+    /**
+     * Puts a track that was just liked into the liked lists already on screen
+     * immediately rather than waiting for the next library refresh.
+     */
+    private fun addToLikedLists(song: Song) {
+        val library = (_library.value as? UiState.Success)?.data
+        if (library != null && library.likedSongs.none { it.videoId == song.videoId }) {
+            _library.value = UiState.Success(
+                library.copy(likedSongs = listOf(song) + library.likedSongs),
+            )
+        }
+        _detailStack.value = _detailStack.value.map { page ->
+            val songs = (page.songs as? UiState.Success)?.data
+            if (page.browseId != YtMusicRepository.LIKED_MUSIC || songs == null ||
+                songs.any { it.videoId == song.videoId }
+            ) {
+                page
+            } else {
+                page.copy(songs = UiState.Success(listOf(song) + songs))
+            }
+        }
+    }
+
+    /** The heart: liked becomes neutral, anything else becomes liked. */
+    fun toggleLike(song: Song) = setLike(
+        song.videoId,
+        if (likeStatusOf(song.videoId) == LikeStatus.LIKE) LikeStatus.INDIFFERENT else LikeStatus.LIKE,
+        song = song,
+    )
 
     /** The heart: liked becomes neutral, anything else becomes liked. */
     fun toggleLike(videoId: String) = setLike(

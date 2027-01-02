@@ -10,6 +10,7 @@ import com.google.android.gms.cast.framework.CastSession
 import com.google.android.gms.cast.framework.SessionManagerListener
 import com.google.android.gms.common.ConnectionResult
 import com.google.android.gms.common.GoogleApiAvailability
+import com.music.raaga.data.connect.LanConnect
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -188,6 +189,7 @@ object CastController {
     }
 
     fun connect(deviceId: String) {
+        if (LanConnect.refusedInParty()) return
         val router = router ?: return
         val route = router.routes.firstOrNull { it.id == deviceId } ?: return
         update { it.copy(connecting = true) }

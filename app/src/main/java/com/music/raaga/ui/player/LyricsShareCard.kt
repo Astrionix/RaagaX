@@ -310,15 +310,31 @@ internal class LyricsCardPainter internal constructor(
 
     /** The card at [positionMs] (track time; null for the still card), into [into] when given. */
     fun render(positionMs: Long?, into: Bitmap? = null): Bitmap {
-        val bitmap = into ?: Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val target = into?.takeIf { !it.isRecycled && it.isMutable }
+        val safeW = width.coerceAtLeast(1)
+        val safeH = height.coerceAtLeast(1)
+        val bitmap = target ?: Bitmap.createBitmap(safeW, safeH, Bitmap.Config.ARGB_8888)
         bitmap.eraseColor(Color.TRANSPARENT)
-        drawOn(Canvas(bitmap), positionMs)
+        val canvas = Canvas(bitmap)
+        if (bitmap.width != safeW || bitmap.height != safeH) {
+            canvas.save()
+            canvas.scale(bitmap.width.toFloat() / safeW, bitmap.height.toFloat() / safeH)
+            try {
+                drawOn(canvas, positionMs)
+            } finally {
+                canvas.restore()
+            }
+        } else {
+            drawOn(canvas, positionMs)
+        }
         return bitmap
     }
 
     /** Draws the card onto [canvas] at the card's own pixel size. */
     fun drawOn(canvas: Canvas, positionMs: Long?) {
-        canvas.drawBitmap(layout.base, 0f, 0f, basePaint)
+        if (!layout.base.isRecycled) {
+            canvas.drawBitmap(layout.base, 0f, 0f, basePaint)
+        }
         val active = positionMs?.let(::activeLine) ?: -1
         for (placed in layout.rows) drawRow(canvas, placed, positionMs, active)
     }
@@ -502,17 +518,32 @@ internal fun renderLyricsShareBackdrop(card: LyricsShareRequest, height: Int): B
 private fun drawPlayerBackdrop(canvas: Canvas, backdrop: ImageBitmap?, height: Float) {
     canvas.drawColor(Color.BLACK)
     val source = backdrop?.asAndroidBitmap() ?: return
+    if (source.isRecycled || source.width <= 0 || source.height <= 0) return
     // A software canvas can't draw a hardware bitmap, which is what a layer gives.
-    val image = if (source.config == Bitmap.Config.HARDWARE) {
-        source.copy(Bitmap.Config.ARGB_8888, false) ?: return
+    val copied = if (source.config == Bitmap.Config.HARDWARE) {
+        try {
+            source.copy(Bitmap.Config.ARGB_8888, false)
+        } catch (_: OutOfMemoryError) {
+            null
+        } catch (_: IllegalStateException) {
+            null
+        } catch (_: IllegalArgumentException) {
+            null
+        } ?: return
     } else {
-        source
+        null
     }
-    val scale = maxOf(CARD_W / image.width.toFloat(), height / image.height)
-    val w = image.width * scale
-    val h = image.height * scale
-    val dst = RectF((CARD_W - w) / 2f, (height - h) / 2f, (CARD_W + w) / 2f, (height + h) / 2f)
-    canvas.drawBitmap(image, null, dst, Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
+    val image = copied ?: source
+    try {
+        if (image.isRecycled || image.width <= 0 || image.height <= 0) return
+        val scale = maxOf(CARD_W / image.width.toFloat(), height / image.height)
+        val w = image.width * scale
+        val h = image.height * scale
+        val dst = RectF((CARD_W - w) / 2f, (height - h) / 2f, (CARD_W + w) / 2f, (height + h) / 2f)
+        canvas.drawBitmap(image, null, dst, Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
+    } finally {
+        if (copied != null && !copied.isRecycled) copied.recycle()
+    }
 }
 
 // ── Fitting ────────────────────────────────────────────────────────────────

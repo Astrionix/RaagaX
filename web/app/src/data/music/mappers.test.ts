@@ -306,6 +306,44 @@ describe('search', () => {
     const ids = [...results.songs, ...results.albums, ...results.artists, ...results.playlists, ...results.videos].map((i) => i.id);
     expect(new Set(ids).size).toBe(ids.length);
   });
+
+  it('extracts unlinked artists from MusicCardShelf subtitles and song bylines', () => {
+    const mapped = mapSearch({
+      contents: [
+        {
+          type: 'MusicCardShelf',
+          title: { text: 'Kings & Queens' },
+          subtitle: { text: 'Video • Ava Max • 539M views • 2:43' },
+          on_tap: {
+            payload: {
+              videoId: 'jH1RNk8954Q',
+            },
+          },
+        },
+        {
+          type: 'ItemSection',
+          contents: [
+            {
+              type: 'MusicResponsiveListItem',
+              id: 'WOu_TW0F2rw',
+              item_type: 'song',
+              title: 'Kings & Queens',
+              artists: [],
+              flex_columns: [
+                { title: { text: 'Kings & Queens' } },
+                { title: { text: 'KIZZT • KIZZT • 2:40' } },
+              ],
+              album: { name: 'KIZZT', id: 'MPREb_KIZZT' },
+              duration: { seconds: 160 },
+            },
+          ],
+        },
+      ],
+    });
+    expect(mapped.top[0]?.artists).toEqual([{ name: 'Ava Max', id: null }]);
+    expect(mapped.top[0]?.durationSec).toBe(163);
+    expect(mapped.songs[0]?.artists).toEqual([{ name: 'KIZZT', id: null }]);
+  });
 });
 
 describe('suggestions', () => {

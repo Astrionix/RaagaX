@@ -159,4 +159,64 @@ class QueueBuilderTest {
         val extra = QueueBuilder.extend(listOf(seed), candidates, limit = 10)
         assertEquals(listOf("v1", "v2"), extra.map { it.videoId })
     }
+
+    @Test
+    fun `music video and localized official video variants match the album cut`() {
+        val album = song("a1", "PASIEMPRE", "Tainy")
+        val variants = listOf(
+            song("v1", "PASIEMPRE (Music Video)", "Tainy"),
+            song("v2", "PASIEMPRE (Video Oficial)", "Tainy"),
+            song("v3", "PASIEMPRE (Official M/V)", "Tainy"),
+            song("v4", "PASIEMPRE (Explicit)", "Tainy"),
+            song("v5", "PASIEMPRE - Official Music Video", "Tainy"),
+            song("v6", "PASIEMPRE - Video Oficial", "Tainy"),
+        )
+        for (variant in variants) {
+            assertTrue(
+                "Expected same recording for '${variant.title}'",
+                QueueBuilder.isSameRecording(album, variant),
+            )
+        }
+    }
+
+    @Test
+    fun `extend does not queue album audio and music video back to back`() {
+        val seed = song("seed", "Seed", "Feid")
+        val extra = QueueBuilder.extend(
+            existing = listOf(seed),
+            candidates = listOf(
+                song("a1", "PASIEMPRE", "Tainy"),
+                song("v1", "PASIEMPRE (Music Video)", "Tainy"),
+                song("v2", "PASIEMPRE (Video Oficial)", "Tainy"),
+                song("a2", "LUNA", "Feid"),
+            ),
+            limit = 10,
+        )
+        assertEquals(listOf("a1", "a2"), extra.map { it.videoId })
+    }
+
+    @Test
+    fun `trailing dash video label does not erase a remix marker`() {
+        assertFalse(
+            QueueBuilder.isSameRecording(
+                song("a1", "PASIEMPRE", "Tainy"),
+                song("v1", "PASIEMPRE - Official Music Video (Remix)", "Tainy"),
+            ),
+        )
+        assertFalse(
+            QueueBuilder.isSameRecording(
+                song("a2", "Legends", "Artist"),
+                song("a3", "Legends (MVPs)", "Artist"),
+            ),
+        )
+    }
+
+    @Test
+    fun `explicit and clean tags do not swallow remix or acoustic markers`() {
+        val original = song("a1", "Kesariya", "Arijit Singh")
+        assertFalse(QueueBuilder.isSameRecording(original, song("r1", "Kesariya (Explicit Remix)", "Arijit Singh")))
+        assertFalse(QueueBuilder.isSameRecording(original, song("r2", "Kesariya (Clean Acoustic)", "Arijit Singh")))
+        assertTrue(QueueBuilder.isSameRecording(original, song("e1", "Kesariya (Explicit Version)", "Arijit Singh")))
+        assertTrue(QueueBuilder.isSameRecording(original, song("c1", "Kesariya (Clean)", "Arijit Singh")))
+    }
 }

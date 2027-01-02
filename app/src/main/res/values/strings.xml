@@ -187,7 +187,6 @@
     <string name="no_playlists_match">No playlists match “%1$s”</string>
     <string name="password">Password</string>
     <string name="username">Username</string>
-    <string name="diwali_announcement">🪔 Happy Diwali! Wishing you and your family a joyous festival of lights filled with peace, prosperity, and wonderful music! ✨</string>
     <string name="login_failed">Login failed</string>
     <string name="song_cache_cleared">Song cache cleared</string>
     <string name="image_cache_cleared">Image cache cleared</string>
@@ -845,6 +844,8 @@
     <string name="lock_screen_animated_artwork_subtitle">Plays Canvas and motion covers on the lock screen. Spotify Canvas fills the screen</string>
     <string name="lock_screen_tall_artwork">Tall artwork</string>
     <string name="lock_screen_tall_artwork_subtitle">Crops still covers to a tall 3:4 frame instead of a square</string>
+    <string name="lock_screen_volume_bar">Volume bar</string>
+    <string name="lock_screen_volume_bar_subtitle">Adds a volume slider under the player controls</string>
     <string name="lock_screen_quick_actions">Flashlight and Raaga buttons</string>
     <string name="lock_screen_quick_actions_subtitle">The two round buttons under the player: the flashlight, and one that unlocks into the app</string>
     <string name="lock_screen_keep_awake">Keep screen awake</string>

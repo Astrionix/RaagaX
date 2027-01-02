@@ -284,6 +284,24 @@ class MixPlannerTest {
     }
 
     @Test
+    fun endsNearTheSongsEndWhenTheOutroIsRejected() {
+        val out = analysis(
+            bpm = 137.05, duration = 241.441, outroStart = 164.948,
+            tailBeats = BeatSide(emptyList(), listOf(177.561), 137.05, 0.93),
+        )
+        val into = analysis(bpm = 103.0)
+        val p = MixPlanner.plan(
+            MixPlanInput(
+                out = out, into = into, outId = "a", inId = "b",
+                outDurationSec = out.duration, inDurationSec = into.duration,
+                earliestOutSec = 0.0, maxBars = 4,
+            ),
+        )
+        val tail = out.duration - (p.mixOutSec + p.durationSec)
+        assertTrue("lost $tail s of the ending", tail <= 5.0)
+    }
+
+    @Test
     fun everyMixStartsInTheLastQuarter() {
         for (duration in listOf(40.0, 90.0, 180.0, 240.0, 420.0)) {
             for (outro in listOf(0.0, 0.3, 0.5, 0.7, 0.9).map { it * duration }) {

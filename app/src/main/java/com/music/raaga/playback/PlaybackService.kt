@@ -5987,56 +5987,22 @@ class PlaybackService : MediaLibraryService() {
 
     private fun currentSourceName(mediaId: String?, mediaItem: MediaItem?): String? {
         val id = mediaId ?: return null
-        if (isLocalPlayback(id, mediaItem)) {
-            return "Local Storage"
-        }
-
-        // 1. Forced upgrade stream on active playback URI
         val uri = mediaItem?.localConfiguration?.uri
-        if (uri != null) {
-            QualityUpgrade.forcedStream(uri)?.let { upgraded ->
-                val name = upgraded.sourceConfigId?.let { SourceRegistry.config(it)?.displayName }
-                if (!name.isNullOrBlank()) return name
-            }
-        }
-
-        // 2. Exact recorded source for this media item
-        val exactRecorded = NerdStats.exactSourceFor(id)
-        if (!exactRecorded.isNullOrBlank()) return exactRecorded
-
-        // 3. Source-backed track key (e.g. src:<configId>::<trackId>)
-        val sourceTrack = SourceRegistry.parseTrackKey(id)
-        if (sourceTrack != null) {
-            val config = SourceRegistry.config(sourceTrack.first)
-            if (config != null) return config.displayName
-            return "Unknown"
-        }
-
-        // 4. Stream substitution (e.g. YouTube substituted by addon)
-        StreamChoice.of(id)?.let { serving ->
-            val name = serving.sourceConfigId?.let { SourceRegistry.config(it)?.displayName }
-                ?: if (StreamChoice.isSubstitute(id)) "Module" else null
-            if (!name.isNullOrBlank()) return name
-        }
-
-        // 5. Virtual raaga://source?s=... playback URI
-        if (uri?.authority == "source") {
-            val configId = uri.getQueryParameter("s")
-            val name = configId?.let { SourceRegistry.config(it)?.displayName }
-            if (!name.isNullOrBlank()) return name
-            return "Unknown"
-        }
-
-        // 6. Non-prefixed mediaId fallback to recorded source if any
-        val recorded = NerdStats.sourceFor(id)
-        if (!recorded.isNullOrBlank()) return recorded
-
-        // 7. YouTube video ID
-        if (id.length == 11 || uri?.getQueryParameter("v") != null) {
-            return "YouTube"
-        }
-
-        return "Unknown"
+        return resolveSourceDisplayName(
+            mediaId = id,
+            isLocal = isLocalPlayback(id, mediaItem),
+            upgradeSourceConfigId = uri?.let { QualityUpgrade.forcedStream(it)?.sourceConfigId },
+            exactRecorded = NerdStats.exactSourceFor(id),
+            activeStream = StreamChoice.of(id)?.let { serving ->
+                StreamChoiceSource(
+                    sourceConfigId = serving.sourceConfigId,
+                    substituted = StreamChoice.isSubstitute(id),
+                )
+            },
+            hasSourceUri = uri?.authority == "source",
+            sourceUriConfigId = uri?.getQueryParameter("s"),
+            recordedSource = NerdStats.sourceFor(id),
+        )
     }
 
     private fun publishNerdStats() {
@@ -10048,12 +10014,18 @@ private open class FfmpegFallbackRenderersFactory(context: Context) : DefaultRen
  * vendor codec is still better than none. Wraps rather than replaces, so a
  * subclass's own selector (the FLAC one) keeps working underneath.
  *
+ * Opus, which is most of what YouTube serves, goes to FFmpeg to save CPU:
+ * Android's software Opus decoder runs in another process, so every 20 ms
+ * packet crosses IPC and back.
+ *
  * AC-4 is deliberately not excluded: it goes to Android's own AC-4 decoder
  * for Dolby, which renders its Atmos.
  */
 private fun withoutUnreliablePlatformDecoders(selector: MediaCodecSelector) =
     MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
-        if (mimeType == MimeTypes.AUDIO_ALAC && ffmpegDecodesAlac) {
+        if ((mimeType == MimeTypes.AUDIO_ALAC && ffmpegDecodesAlac) ||
+            (mimeType == MimeTypes.AUDIO_OPUS && ffmpegDecodesOpus)
+        ) {
             emptyList()
         } else {
             selector.getDecoderInfos(mimeType, requiresSecureDecoder, requiresTunnelingDecoder)
@@ -10066,6 +10038,9 @@ private fun withoutUnreliablePlatformDecoders(selector: MediaCodecSelector) =
  * than on the main thread while a player is built.
  */
 private val ffmpegDecodesAlac by lazy { FfmpegLibrary.supportsFormat(MimeTypes.AUDIO_ALAC) }
+
+/** See [ffmpegDecodesAlac]. */
+private val ffmpegDecodesOpus by lazy { FfmpegLibrary.supportsFormat(MimeTypes.AUDIO_OPUS) }
 
 /** The session wrapper when present, because it routes pause to the active speaker. */
 internal fun sleepPauseTarget(sessionPlayer: Player?, localPlayer: Player?): Player? = sessionPlayer ?: localPlayer

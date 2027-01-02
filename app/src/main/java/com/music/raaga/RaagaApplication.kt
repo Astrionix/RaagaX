@@ -12,6 +12,7 @@ import coil3.memory.MemoryCache
 import coil3.request.allowHardware
 import coil3.request.crossfade
 import com.music.raaga.auth.AuthStore
+import com.music.raaga.data.LocalTrackArtworkFetcher
 import com.music.raaga.data.canvas.CanvasCache
 import com.music.raaga.data.smb.SmbCoverFetcher
 import com.music.raaga.data.webdav.WebDavCoilAuth
@@ -205,6 +206,9 @@ class RaagaApplication : Application(), SingletonImageLoader.Factory {
                 add(coil3.svg.SvgDecoder.Factory())
                 add(com.music.raaga.data.UserAgentInterceptor())
                 add(WebDavCoilAuth())
+                // Full-resolution embedded cover art for local MediaStore tracks
+                // before MediaProvider downscales `/albumart` into a thumbnail.
+                add(LocalTrackArtworkFetcher.Factory())
                 // Covers filed on the SMB share; anything else falls
                 // through to Coil's own fetchers. See SmbCoverFetcher.
                 add(SmbCoverFetcher.Factory())

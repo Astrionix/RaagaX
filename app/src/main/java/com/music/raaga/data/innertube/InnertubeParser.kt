@@ -1255,10 +1255,37 @@ object InnertubeParser {
         }.distinctBy { it.key }
 
     /** Tracks of a watch queue (`next` response) — the AutoPlay radio mix. */
-    fun parseWatchQueue(root: JsonElement): List<Song> {
+    fun parseWatchQueue(
+        root: JsonElement,
+        preferAudio: Boolean = false,
+        preferVideo: Boolean = false,
+    ): List<Song> {
+        val replacements = HashMap<String, JsonObject>()
+        val dropped = HashSet<String>()
+        if (preferAudio || preferVideo) {
+            collectRenderers(root, "playlistPanelVideoWrapperRenderer").forEach { wrapper ->
+                val halves = wrapperRenderers(wrapper)
+                val primary = halves.firstOrNull() ?: return@forEach
+                val primaryId = primary.s("videoId") ?: return@forEach
+                val chosen = halves.firstOrNull {
+                    if (preferVideo) it.musicVideoType().asVideoOrNull() == true
+                    else it.isAudioTrack()
+                } ?: if (preferVideo) halves.firstOrNull { !it.isAudioTrack() } else null
+                if (chosen != null) {
+                    replacements[primaryId] = chosen
+                }
+                halves.filter { it !== primary }
+                    .mapNotNull { it.s("videoId") }
+                    .filterTo(dropped) { it != primaryId }
+            }
+        }
         val out = LinkedHashMap<String, Song>()
-        collectRenderers(root, "playlistPanelVideoRenderer").forEach { renderer ->
+        collectRenderers(root, "playlistPanelVideoRenderer").forEach { found ->
+            val foundId = found.s("videoId") ?: return@forEach
+            if (foundId in dropped) return@forEach
+            val renderer = replacements[foundId] ?: found
             val videoId = renderer.s("videoId") ?: return@forEach
+            if (videoId in out) return@forEach
             val title = renderer.o("title").runs()
             if (title.isBlank()) return@forEach
             // The byline packs artist, views and likes into one run list; only
@@ -1269,24 +1296,44 @@ object InnertubeParser {
             // Those same runs link out to the artist and album pages, which is
             // how a track started from the queue knows where it came from.
             val credits = creditsOf(bylineRuns)
+            val thumbnails = renderer.o("thumbnail").a("thumbnails")
+            val musicVideoType = renderer.musicVideoType()
+            val isPodcast = musicVideoType == MUSIC_VIDEO_TYPE_PODCAST_EPISODE
+            val isVideo = !isPodcast && (
+                musicVideoType.asVideoOrNull()
+                    ?: (thumbnails.isNotSquare() || byline.any(::isViewCountRun))
+                )
             out[videoId] = Song(
                 videoId = videoId,
                 title = title,
                 artist = artist,
-                thumbnailUrl = renderer.o("thumbnail").a("thumbnails").best(),
+                thumbnailUrl = thumbnails.best(),
                 durationText = renderer.o("lengthText").runs().takeIf { it.isNotBlank() },
                 artistId = credits.artistId,
                 albumId = credits.albumId,
                 albumName = credits.albumName,
-                // A catalogue track is credited "Artist • Album • Year"; the
-                // matching music video is "Artist • 417M views • 2.4M likes".
-                isVideo = byline.any { it.contains("views", ignoreCase = true) },
-                isPodcast = renderer.isPodcastEpisode(),
+                isVideo = isVideo,
+                isPodcast = isPodcast,
                 isExplicit = renderer.hasExplicitBadge(),
             )
         }
         return out.values.toList()
     }
+
+    private fun wrapperRenderers(wrapper: JsonObject): List<JsonObject> = buildList {
+        wrapper.o("primaryRenderer")?.o("playlistPanelVideoRenderer")?.let(::add)
+        wrapper.a("counterpart")?.forEach { entry ->
+            entry.o("counterpartRenderer")?.o("playlistPanelVideoRenderer")?.let(::add)
+        }
+    }
+
+    private fun isViewCountRun(text: String): Boolean =
+        text.any(Char::isDigit) && VIEW_COUNT_LABEL.containsMatchIn(text)
+
+    private val VIEW_COUNT_LABEL = Regex(
+        """\b(?:views?|reproducciones|visualizaciones|vistas|vues|aufrufe|visualizações|visualizzazioni|weergaven|wyświetleń|görüntüleme|tontonan|lượt xem)\b|просмотр|回視聴|조회|次觀看|次观看|बार देखा""",
+        RegexOption.IGNORE_CASE,
+    )
 
     /**
      * The account's own state for one track, read off the watch queue's row
@@ -1646,9 +1693,24 @@ private fun JsonElement?.findString(key: String): String? = when (this) {
     else -> null
 }
 
+private const val MUSIC_VIDEO_TYPE_ATV = "MUSIC_VIDEO_TYPE_ATV"
+private const val MUSIC_VIDEO_TYPE_OMV = "MUSIC_VIDEO_TYPE_OMV"
+private const val MUSIC_VIDEO_TYPE_UGC = "MUSIC_VIDEO_TYPE_UGC"
+private const val MUSIC_VIDEO_TYPE_PODCAST_EPISODE = "MUSIC_VIDEO_TYPE_PODCAST_EPISODE"
+
+private fun JsonObject.musicVideoType(): String? = findString("musicVideoType")
+
+private fun JsonObject.isAudioTrack(): Boolean = musicVideoType() == MUSIC_VIDEO_TYPE_ATV
+
+private fun String?.asVideoOrNull(): Boolean? = when (this) {
+    MUSIC_VIDEO_TYPE_ATV, MUSIC_VIDEO_TYPE_PODCAST_EPISODE -> false
+    MUSIC_VIDEO_TYPE_OMV, MUSIC_VIDEO_TYPE_UGC -> true
+    else -> null
+}
+
 /** Whether a row plays a podcast episode, by the type its play action states. */
 private fun JsonObject.isPodcastEpisode(): Boolean =
-    findString("musicVideoType") == "MUSIC_VIDEO_TYPE_PODCAST_EPISODE"
+    musicVideoType() == MUSIC_VIDEO_TYPE_PODCAST_EPISODE
 
 
 private fun JsonElement?.runs(): String =

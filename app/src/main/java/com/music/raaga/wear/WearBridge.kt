@@ -46,6 +46,7 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import com.google.android.gms.wearable.ChannelClient
 import com.music.raaga.data.settings.AudioQuality
+import com.music.raaga.data.connect.LanConnect
 import com.music.raaga.playback.AudioCache
 import com.music.raaga.playback.AudioRouting
 import com.music.raaga.playback.toMediaItem
@@ -868,7 +869,7 @@ internal class WatchSpeaker(
     // ---- start / stop -------------------------------------------------------
 
     fun start() {
-        if (active) return
+        if (active || LanConnect.refusedInParty()) return
         val player = localPlayer() ?: return
         if (player.mediaItemCount == 0) return
         active = true

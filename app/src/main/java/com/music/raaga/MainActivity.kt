@@ -303,6 +303,7 @@ import com.music.raaga.ui.components.WebDavConflictAlert
 import com.music.raaga.ui.components.FieldConfig
 import com.music.raaga.ui.icons.RaagaIcons
 import androidx.media3.common.Player
+import androidx.media3.common.util.Util
 import com.music.raaga.data.YtMusicRepository
 import com.music.raaga.ui.player.LocalPlayerDock
 import com.music.raaga.ui.player.NowPlayingScreen
@@ -402,23 +403,19 @@ class MainActivity : AppCompatActivity() {
         enableEdgeToEdge()
         // Before the composition, so a cold launch from a widget's artwork has
         // the request already standing by the time RaagaApp first reads it.
-        PlayerDeepLink.consume(intent)
-        JamInviteLink.consume(intent)
-        // Likewise for a link tapped or shared from another app — see [MusicLink].
-        MusicLink.consume(intent)
+        // Only on a real start: restoring from Recents or process death re-delivers the old intent.
+        if (savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) {
+            PlayerDeepLink.consume(intent)
+            JamInviteLink.consume(intent)
+            // Likewise for a link tapped or shared from another app — see [MusicLink].
+            MusicLink.consume(intent)
+        }
         com.music.raaga.data.sources.LosslessRenewLink.consume(this, intent)
         if (RecognitionNotificationActions.consume(intent)) {
             RecognitionNotifications.cancel(this)
         }
         com.music.raaga.data.spotify.SpotifyAuthManager.consumeIntent(intent)
         com.music.raaga.data.LibrarySongAggregator.syncOfflineSongs(this)
-        if (AppSettings.shouldShowDiwaliGreeting()) {
-            Toast.makeText(
-                applicationContext,
-                getString(R.string.diwali_announcement),
-                Toast.LENGTH_LONG
-            ).show()
-        }
         setContent {
             val theme by AppSettings.themeMode.collectAsStateWithLifecycle()
             val highPerformance by AppSettings.highPerformanceMode.collectAsStateWithLifecycle()
@@ -1040,14 +1037,13 @@ private fun RaagaApp(
         if (remoteDevice != null) {
             AndroidConnect.manager.sendToggle()
         } else {
-            controller?.let { c ->
+            controller?.takeUnless { ListenTogether.awaitingStart.value }?.let { c ->
                 val party = ListenTogether.state.value
                 if (party.controlsLocked && !party.playback.isPlaying && !c.isPlaying) {
                     showHostOnlyNotice()
-                } else if (c.isPlaying) {
-                    c.pause()
                 } else {
-                    c.play()
+                    // Also stops a song that is still loading.
+                    Util.handlePlayPauseButtonAction(c)
                 }
             }
         }
@@ -2724,7 +2720,7 @@ private fun RaagaApp(
             autoplayEnabled = autoplayEnabled,
             signedIn = signedIn,
             likeStatus = likeStatuses[song.videoId] ?: LikeStatus.INDIFFERENT,
-            onToggleLike = { viewModel.toggleLike(song.videoId) },
+            onToggleLike = { viewModel.toggleLike(song) },
             // The service owns both the queue and the Shuffle state. Keeping
             // the toggle on that side prevents the UI from changing the icon
             // before its asynchronous reorder command has actually landed.
@@ -4786,7 +4782,7 @@ private fun RaagaApp(
                         },
                     // The sheet stays up for a rating: it shows the new state
                     // in place, and people often thumb a song and then queue it.
-                    onToggleLike = { viewModel.toggleLike(song.videoId) },
+                    onToggleLike = { viewModel.toggleLike(song) },
                     onToggleDislike = {
                         val previousStatus = viewModel.toggleDislike(song.videoId)
                         if (

@@ -15,6 +15,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import com.music.raaga.BuildConfig
+import com.music.raaga.R
 import com.music.raaga.data.LikeState
 import com.music.raaga.data.lyrics.LyricAlignment
 import com.music.raaga.data.lyrics.LyricLine
@@ -262,9 +263,19 @@ object LanConnect {
 
     fun declinePairing() = pairingDecision?.complete(false)
 
+    /**
+     * Whether playback output must stay on this device during an active Listen Together party.
+     */
+    internal fun refusedInParty(): Boolean {
+        if (!com.music.raaga.data.listentogether.ListenTogether.state.value.inParty) return false
+        toast(app.getString(R.string.direct_source_stream_in_party))
+        return true
+    }
+
     // ---- Switching speaker ownership (Phone -> PC) ------------------------------
 
     fun selectPeer(id: String) {
+        if (refusedInParty()) return
         main.post {
             val peer = _peers.value.firstOrNull { it.id == id } ?: return@post
             if (_speakerPeer.value == id) return@post

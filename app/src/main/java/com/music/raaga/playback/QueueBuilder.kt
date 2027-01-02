@@ -107,10 +107,12 @@ object QueueBuilder {
         .toSet()
 
     private val NOISE = Regex(
-        """\((?:official|lyric|lyrics|lyrical|audio|video|visuali[sz]er|full song|hd|4k)[^)]*\)""" +
-            """|\(from[^)]*\)""" +
+        """\((?:official|music\s+video|m/v|mv|lyric|lyrics|lyrical|letra|audio|video|visuali[sz]er|full\s+song|full\s+video|hd|4k|sub\.?\s*español)\b[^)]*\)""" +
+            """|\((?:explicit|clean)(?:\s+(?:version|edit|audio))?\)""" +
+            """|\(from\b[^)]*\)""" +
             """|\[[^]]*]""" +
-            """|\b(?:official (?:video|audio|music video)|lyrical video|full video|4k video)\b""",
+            """|\s[-–—]\s*(?:official(?:\s+music)?\s+video|official\s+audio|music\s+video|video\s+oficial|audio\s+oficial|lyric\s+video|lyrical\s+video|visuali[sz]er|full\s+video|4k\s+video)\b""" +
+            """|\b(?:official\s+(?:video|audio|music\s+video|m/v)|music\s+video|video\s+oficial|audio\s+oficial|lyrical\s+video|lyric\s+video|full\s+video|4k\s+video)\b""",
         RegexOption.IGNORE_CASE,
     )
     private val TOPIC = Regex("""\s*-\s*topic\b""", RegexOption.IGNORE_CASE)

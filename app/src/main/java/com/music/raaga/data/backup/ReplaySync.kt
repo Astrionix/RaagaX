@@ -84,11 +84,22 @@ internal object SyncPlanner {
     /**
      * This device's months to upload — changed since last uploaded, or
      * missing from Drive — and to delete, pruned here but still in Drive.
+     * Months in [unreadable] are damaged here, so a copy in Drive is the
+     * better one and is left as it is.
      */
-    fun push(local: Map<String, String>, synced: Map<String, String>, remote: Set<String>): Push = Push(
-        upload = local.filter { (month, hash) -> synced[month] != hash || month !in remote }.keys.sorted(),
-        delete = (remote - local.keys).sorted(),
-    )
+    fun push(
+        local: Map<String, String>,
+        synced: Map<String, String>,
+        remote: Set<String>,
+        unreadable: Set<String> = emptySet(),
+    ): Push {
+        val kept = unreadable intersect remote
+        return Push(
+            upload = local.filter { (month, hash) -> synced[month] != hash || month !in remote }
+                .keys.minus(kept).sorted(),
+            delete = (remote - local.keys - kept).sorted(),
+        )
+    }
 
     data class Pull(val download: List<String>, val drop: List<String>)
 
@@ -237,10 +248,12 @@ object ReplaySync {
             val bytes = own.associate { it.month to BucketMath.canonicalBytes(it) }
             val hashes = bytes.mapValues { BucketMath.hash(it.value) }
             val remoteOwn = listing.months[myId].orEmpty()
+            val unreadable = ListeningStats.unreadableMonths(hashes.keys)
             val plan = SyncPlanner.push(
                 local = hashes,
                 synced = hashes.keys.mapNotNull { m -> syncedHash(context, m)?.let { m to it } }.toMap(),
                 remote = remoteOwn.keys,
+                unreadable = unreadable,
             )
             plan.upload.forEachIndexed { index, month ->
                 onStep(Step.Uploading(index, plan.upload.size))
@@ -266,7 +279,10 @@ object ReplaySync {
                 ownerInstall = me.installId,
                 updatedAt = System.currentTimeMillis(),
                 versionName = BuildConfig.VERSION_NAME,
-                months = hashes,
+                // A month left alone in Drive is still this device's, and a
+                // peer drops any that isn't listed.
+                months = hashes + (unreadable intersect remoteOwn.keys)
+                    .associateWith { ownManifest?.months?.get(it).orEmpty() },
                 settings = AppSettings.exportPrefs().mapNotNull { (k, v) -> Backup.PrefValue.of(v)?.let { k to it } }.toMap(),
             )
             val written = DriveApi.put(
