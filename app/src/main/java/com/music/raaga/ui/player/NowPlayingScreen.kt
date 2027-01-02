@@ -919,11 +919,13 @@ fun NowPlayingScreen(
     var showLyricsProviders by remember { mutableStateOf(false) }
 
     var lastSavedPodcastPos by remember(song.videoId) { mutableLongStateOf(0L) }
-    LaunchedEffect(song.videoId, position.positionMs) {
-        if (position.positionMs > 5_000L && durationMs > 60_000L) {
-            if (kotlin.math.abs(position.positionMs - lastSavedPodcastPos) >= 5_000L) {
-                lastSavedPodcastPos = position.positionMs
-                PodcastEpisodeStore.savePosition(song.videoId, position.positionMs, durationMs)
+    LaunchedEffect(song.videoId, position, durationMs) {
+        snapshotFlow { position.positionMs }.collect { posMs ->
+            if (posMs > 5_000L && durationMs > 60_000L) {
+                if (kotlin.math.abs(posMs - lastSavedPodcastPos) >= 5_000L) {
+                    lastSavedPodcastPos = posMs
+                    PodcastEpisodeStore.savePosition(song.videoId, posMs, durationMs)
+                }
             }
         }
     }
@@ -1759,7 +1761,6 @@ fun NowPlayingScreen(
                 hazeState = drawerHaze,
                 accountName = accountName,
                 onDismiss = { showAudioOutput = false },
-                onOpenPipeline = { showAudioPipeline = true },
             )
         }
         if (showLyricsProviders) {

@@ -36,13 +36,25 @@ class ConnectStore(
         val form: String? = null,
         val enabled: Boolean? = null,
         val phones: SealedBlob? = null,
+        val cloudSecret: SealedBlob? = null,
     )
 
     private var stored: Stored = loadStored()
     private var phones: List<PairedDevice> = loadPhones(stored.phones)
 
     val deviceId: String
+        @Synchronized
         get() = stored.deviceId ?: ConnectCrypto.randomId().also { save(stored.copy(deviceId = it)) }
+
+    val cloudSecret: String
+        @Synchronized
+        get() {
+            val existing = stored.cloudSecret?.let(protector::unseal)?.takeIf { it.length >= 16 }
+            if (existing != null) return existing
+            val generated = ConnectCrypto.randomId() + ConnectCrypto.randomId()
+            save(stored.copy(cloudSecret = protector.seal(generated)))
+            return generated
+        }
 
     var enabled: Boolean
         get() = stored.enabled != false

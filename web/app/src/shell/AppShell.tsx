@@ -5,6 +5,7 @@ import { useDiscordPresence } from '@/playback/discordPresence';
 import { startHistoryReporting } from '@/playback/historyReporting';
 import { startListeningTracker } from '@/data/stats/listeningTracker';
 import { startLivePresence } from '@/playback/livePresence';
+import { useConnect } from '@/playback/connect/connectManager';
 import { Outlet } from 'react-router';
 import { PrefetchLink } from '@/components/PrefetchLink';
 import { config } from '@/config';
@@ -42,6 +43,12 @@ export function AppShell() {
   useEffect(() => startListeningTracker(), []);
   // Counts this tab in the "listening now" figure beside the phone and PC apps.
   useEffect(() => startLivePresence(), []);
+  // Keeps this tab reachable in Raaga Connect Cloud Relay for 6-digit pairing & handoff.
+  useEffect(() => useConnect.getState().startCloud(), []);
+  const incomingPairing = useConnect((s) => s.incomingPairing);
+  const acceptIncomingPairing = useConnect((s) => s.acceptIncomingPairing);
+  const declineIncomingPairing = useConnect((s) => s.declineIncomingPairing);
+  const sidePanel = useUi((s) => s.sidePanel);
   const extension = useExtension();
   const bannerDismissed = useUi((s) => s.installBannerDismissed);
   const dismissBanner = useUi((s) => s.dismissInstallBanner);
@@ -96,6 +103,30 @@ export function AppShell() {
         </main>
         <PlayerBar />
         <SidePanel />
+        {incomingPairing && sidePanel !== 'connect' && (
+          <div className="fixed right-5 bottom-24 z-50 w-80 rounded-2xl border border-green/45 bg-surface/95 backdrop-blur-xl p-4 shadow-2xl space-y-3 text-center">
+            <p className="type-body-emphasized text-primary">
+              Pair with {incomingPairing.name} ({incomingPairing.platform})?
+            </p>
+            <div className="font-mono text-2xl font-bold tracking-widest text-green bg-black/50 py-2 rounded-xl border border-green/30">
+              {incomingPairing.code.slice(0, 3)} - {incomingPairing.code.slice(3)}
+            </div>
+            <div className="flex justify-center gap-2">
+              <button
+                onClick={acceptIncomingPairing}
+                className="flex-1 rounded-lg bg-green py-1.5 text-xs font-bold text-black hover:bg-green/90 cursor-pointer"
+              >
+                Pair
+              </button>
+              <button
+                onClick={declineIncomingPairing}
+                className="flex-1 rounded-lg bg-white/10 py-1.5 text-xs font-semibold text-secondary hover:bg-white/20 cursor-pointer"
+              >
+                Decline
+              </button>
+            </div>
+          </div>
+        )}
       </div>
       {banner}
       {fullScreen && (

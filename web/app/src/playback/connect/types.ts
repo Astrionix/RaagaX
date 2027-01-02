@@ -184,3 +184,18 @@ export interface OutgoingPairingState {
   code?: string;
   message?: string;
 }
+
+export interface IncomingPairingRequest {
+  name: string;
+  platform: string;
+  form: string;
+  code: string;
+}
+
+export interface CloudPeerMeta {
+  id: string;
+  name: string;
+  platform: string;
+  form: string;
+  app?: string;
+}

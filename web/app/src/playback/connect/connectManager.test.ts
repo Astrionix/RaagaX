@@ -260,4 +260,64 @@ describe('connectManager protocol & address handling', () => {
     handleSessionMessage('phone-1', { t: 'control', action: 'previous' });
     expect(previousMock).toHaveBeenCalledTimes(1);
   });
+
+  it('generates and claims 6-digit Cloud pair codes over wss relay cleanly', async () => {
+    const sentFrames: string[] = [];
+    let sockRef: {
+      readyState: number;
+      onopen?: () => void;
+      onmessage?: (ev: { data: string }) => void;
+      onclose?: () => void;
+      onerror?: () => void;
+      send: (d: string) => void;
+      close: () => void;
+    } | null = null;
+    const origWs = globalThis.WebSocket;
+    const prevSecure = Object.getOwnPropertyDescriptor(window, 'isSecureContext');
+    Object.defineProperty(window, 'isSecureContext', { configurable: true, value: true });
+    (globalThis as unknown as { WebSocket: unknown }).WebSocket = function MockWs() {
+      const s = {
+        readyState: 1,
+        send: (d: string) => sentFrames.push(d),
+        close: () => {
+          s.readyState = 3;
+        },
+      };
+      sockRef = s;
+      queueMicrotask(() => s.onopen?.());
+      return s;
+    };
+
+    try {
+      useConnect.getState().setCloudServerUrl('https://relay.example.com');
+      const stop = useConnect.getState().startCloud();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(sentFrames.some((f) => JSON.parse(f).t === 'register')).toBe(true);
+
+      sockRef?.onmessage?.({
+        data: JSON.stringify({ t: 'registered', deviceId: useConnect.getState().deviceId, onlinePeers: [] }),
+      });
+      await Promise.resolve();
+      expect(useConnect.getState().cloudOnline).toBe(true);
+
+      useConnect.getState().requestCloudPairCode();
+      expect(sentFrames.some((f) => JSON.parse(f).t === 'genCode')).toBe(true);
+
+      sockRef?.onmessage?.({
+        data: JSON.stringify({ t: 'pairCode', code: '482910', expiresInSec: 180 }),
+      });
+      await Promise.resolve();
+      expect(useConnect.getState().cloudPairCode).toBe('482910');
+
+      useConnect.getState().pairViaCloudCode('482-910');
+      const claim = sentFrames.map((f) => JSON.parse(f)).find((m) => m.t === 'claimCode');
+      expect(claim?.code).toBe('482910');
+
+      stop();
+    } finally {
+      (globalThis as unknown as { WebSocket: unknown }).WebSocket = origWs;
+      if (prevSecure) Object.defineProperty(window, 'isSecureContext', prevSecure);
+    }
+  });
 });

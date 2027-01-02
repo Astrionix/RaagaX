@@ -108,12 +108,15 @@ internal fun ConnectDeviceContent(
     val pairing by connectManager.pairing.collectAsState()
     val isScanning by connectManager.isScanning.collectAsState()
     val lastError by connectManager.lastError.collectAsState()
+    val cloudConnected by connectManager.cloudConnected.collectAsState()
+    val cloudPairCode by connectManager.cloudPairCode.collectAsState()
     val controlledByDevice by DesktopConnect.controlledByDeviceName.collectAsState()
     val localDeviceName by connectManager.currentDeviceName.collectAsState()
 
     var isEditingName by remember { mutableStateOf(false) }
     var editedName by remember(localDeviceName) { mutableStateOf(localDeviceName) }
     var manualAddress by remember { mutableStateOf("") }
+    var cloudCodeInput by remember { mutableStateOf("") }
 
     val selectedAudio by DesktopAudioDevices.selected.collectAsState()
     val audioChanges by DesktopAudioDevices.changes.collectAsState()
@@ -165,6 +168,8 @@ internal fun ConnectDeviceContent(
                         Text(
                             text = if (activeRemote != null) {
                                 "Playing on ${activeRemote?.name}"
+                            } else if (cloudConnected) {
+                                "LAN WebSocket + Cloud Relay"
                             } else {
                                 "Encrypted LAN WebSocket (mDNS + Hotspot)"
                             },
@@ -354,6 +359,7 @@ internal fun ConnectDeviceContent(
                         val desc = when {
                             !enabled -> "Raaga Connect turned off"
                             controlledByDevice != null -> "Controlled by $controlledByDevice"
+                            cloudConnected -> "Scanning Wi-Fi • Cloud online"
                             else -> "Scanning local Wi-Fi & hotspot"
                         }
                         Text(desc, style = MaterialTheme.typography.bodySmall, color = if (enabled) ConnectGreen else DesktopSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -438,7 +444,7 @@ internal fun ConnectDeviceContent(
             }
         }
 
-        // PAIRED PHONES
+        // CLOUD 6-DIGIT PAIRING (cross-network: Android, Desktop, TV, Web)
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -446,7 +452,139 @@ internal fun ConnectDeviceContent(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "PAIRED PHONES (${pairedDevices.size})",
+                    text = "CLOUD PAIRING (ANY DEVICE)",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = DesktopSecondary,
+                    letterSpacing = 1.2.sp,
+                )
+                Text(
+                    text = if (cloudConnected) "Online" else "Offline",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (cloudConnected) ConnectGreen else DesktopSecondary,
+                )
+            }
+            if (cloudPairCode != null) {
+                val c = cloudPairCode!!
+                val formatted = if (c.length == 6) "${c.substring(0, 3)} - ${c.substring(3)}" else c
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RowShape)
+                        .background(Color(0xFF18181A))
+                        .border(1.dp, ConnectGreen.copy(alpha = 0.4f), RowShape)
+                        .padding(12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = formatted,
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = ConnectGreen,
+                        letterSpacing = 4.sp,
+                    )
+                    Text(
+                        text = "Enter this code on phone, another PC, TV, or Web",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = DesktopSecondary,
+                        textAlign = TextAlign.Center,
+                    )
+                    Text(
+                        text = "Dismiss",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.7f),
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.1f))
+                            .clickable { connectManager.dismissCloudPairCode() }
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    BasicTextField(
+                        value = cloudCodeInput,
+                        onValueChange = { raw -> cloudCodeInput = raw.filter { it.isDigit() }.take(6) },
+                        textStyle = MaterialTheme.typography.bodySmall.copy(
+                            color = Color.White,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 2.sp,
+                        ),
+                        singleLine = true,
+                        decorationBox = { inner ->
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color.White.copy(alpha = 0.06f))
+                                    .border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(10.dp))
+                                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                            ) {
+                                if (cloudCodeInput.isEmpty()) {
+                                    Text(
+                                        text = "6-digit code",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = DesktopSecondary.copy(alpha = 0.6f),
+                                    )
+                                }
+                                inner()
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                    val canClaim = cloudCodeInput.length == 6
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (canClaim) ConnectGreen else Color.White.copy(alpha = 0.1f))
+                            .clickable(enabled = canClaim) {
+                                val c = cloudCodeInput
+                                cloudCodeInput = ""
+                                connectManager.pairViaCloudCode(c)
+                            }
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "Pair",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (canClaim) Color.Black else DesktopSecondary,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(ConnectGreen.copy(alpha = 0.18f))
+                            .clickable { connectManager.requestCloudPairCode() }
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "Get code",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = ConnectGreen,
+                        )
+                    }
+                }
+            }
+        }
+
+        // PAIRED DEVICES
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "PAIRED DEVICES (${pairedDevices.size})",
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
                     color = DesktopSecondary,
@@ -469,7 +607,7 @@ internal fun ConnectDeviceContent(
 
             if (pairedDevices.isEmpty()) {
                 Text(
-                    text = "No paired phones yet. Keep Raaga open on your phone on the same Wi-Fi, hotspot, or USB tether and tap Pair below.",
+                    text = "No paired devices yet. Pair on the same Wi-Fi/hotspot or enter a 6-digit Cloud code above.",
                     style = MaterialTheme.typography.bodySmall,
                     color = DesktopSecondary.copy(alpha = 0.75f),
                     modifier = Modifier.padding(vertical = 4.dp),
@@ -490,7 +628,11 @@ internal fun ConnectDeviceContent(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.PhoneAndroid,
+                            imageVector = when (device.type) {
+                                ConnectDeviceType.PHONE -> Icons.Rounded.PhoneAndroid
+                                ConnectDeviceType.DESKTOP -> Icons.Rounded.Tv
+                                ConnectDeviceType.SPEAKER -> Icons.Rounded.Speaker
+                            },
                             contentDescription = null,
                             tint = if (isOnline) ConnectGreen else DesktopSecondary,
                             modifier = Modifier.size(22.dp),
@@ -508,8 +650,9 @@ internal fun ConnectDeviceContent(
                             Text(
                                 text = when {
                                     isCurrent -> "Playing on ${device.name}"
+                                    isOnline && device.viaCloud -> "Online via Cloud • Click to transfer"
                                     isOnline -> "Connected on LAN • Click to transfer"
-                                    else -> "Away / not on this network"
+                                    else -> "Offline / away"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (isCurrent || isOnline) ConnectGreen else DesktopSecondary,

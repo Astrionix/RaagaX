@@ -17,6 +17,8 @@ export const config = {
     .split(',')
     .map((s: string) => s.trim())
     .filter(Boolean),
+  /** Raaga Connect Cloud E2EE relay server. */
+  connectServerUrl: import.meta.env.VITE_CONNECT_SERVER_URL || 'https://raaga.astrionix.online',
   /** Desktop Compose Multiplatform release downloads (Windows, macOS, Linux). */
   desktopDownloads: {
     version: 'v2.1.7',

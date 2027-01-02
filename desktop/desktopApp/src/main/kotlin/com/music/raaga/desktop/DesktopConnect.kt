@@ -82,7 +82,7 @@ object DesktopConnect {
             State(
                 active = song != null,
                 playing = s?.isPlaying == true,
-                buffering = s?.isLoading == true,
+                buffering = s?.isLoading == true || s?.awaitingAudio == true,
                 ended = false,
                 track = song?.toConnect(),
                 positionMs = s?.positionMs ?: 0L,

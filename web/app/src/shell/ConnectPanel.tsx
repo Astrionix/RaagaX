@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   Laptop,
@@ -8,6 +8,7 @@ import {
   SkipForward,
   Smartphone,
   Trash2,
+  Tv,
   Volume2,
   X,
 } from 'lucide-react';
@@ -29,10 +30,21 @@ export function ConnectPanel() {
     isInsecureOrigin,
     pairedDevices,
     connectedDeviceId,
+    connectedViaCloud,
+    cloudOnline,
+    cloudOnlinePeers,
+    cloudPairCode,
+    incomingPairing,
     activeRemoteId,
     remoteStatus,
     remoteStatusAtMs,
     pairing,
+    startCloud,
+    requestCloudPairCode,
+    dismissCloudPairCode,
+    pairViaCloudCode,
+    acceptIncomingPairing,
+    declineIncomingPairing,
     connectToAddress,
     connectToPaired,
     disconnect,
@@ -44,7 +56,17 @@ export function ConnectPanel() {
     sendControl,
   } = useConnect();
 
+  useEffect(() => startCloud(), [startCloud]);
+
+  const [, setPositionTick] = useState(0);
+  useEffect(() => {
+    if (!activeRemoteId || !remoteStatus?.playing || remoteStatus?.buffering) return;
+    const id = setInterval(() => setPositionTick((t) => (t + 1) % 10_000), 200);
+    return () => clearInterval(id);
+  }, [activeRemoteId, remoteStatus?.playing, remoteStatus?.buffering]);
+
   const [address, setAddress] = useState(lastHost || '');
+  const [cloudCode, setCloudCode] = useState('');
   const [error, setError] = useState<string | null>(null);
   const extension = useExtension();
   const hasConnectTunnel =
@@ -54,6 +76,16 @@ export function ConnectPanel() {
     e.preventDefault();
     setError(null);
     await connectToAddress(address);
+  };
+
+  const handleCloudPair = (e: FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    const digits = cloudCode.replace(/\D/g, '').slice(0, 6);
+    if (digits.length === 6) {
+      setCloudCode('');
+      pairViaCloudCode(digits);
+    }
   };
 
   const handleTransfer = async () => {
@@ -80,15 +112,21 @@ export function ConnectPanel() {
             <ConnectIcon size={18} connected={Boolean(connectedDeviceId)} />
           </div>
           <div className="min-w-0 flex-1">
-            <h3 className="type-title-3-emphasized leading-tight truncate text-primary">Connect to Phone</h3>
+            <h3 className="type-title-3-emphasized leading-tight truncate text-primary">Connect to Devices</h3>
             <p className="mt-0.5 flex items-center gap-1.5 type-footnote leading-tight text-secondary">
               <span
                 className={`size-1.5 flex-none rounded-full ${
-                  connectedDeviceId ? 'bg-green' : 'bg-secondary/50'
+                  connectedDeviceId || cloudOnline ? 'bg-green' : 'bg-secondary/50'
                 }`}
               />
               <span className="truncate">
-                {connectedDeviceId ? 'Encrypted E2EE Session' : 'Direct LAN • No Cloud'}
+                {connectedDeviceId
+                  ? connectedViaCloud
+                    ? 'Encrypted Cloud E2EE Session'
+                    : 'Encrypted LAN E2EE Session'
+                  : cloudOnline
+                    ? 'Cloud Online • LAN Available'
+                    : 'Direct LAN • Cloud Offline'}
               </span>
             </p>
           </div>
@@ -109,15 +147,15 @@ export function ConnectPanel() {
             <p className="type-callout leading-relaxed text-secondary">
               {isHttpsBlocked ? (
                 <>
-                  This page is served over HTTPS. Browsers block plain <code>ws://</code> connections to LAN phones as mixed content. Install or update the{' '}
+                  Use <strong>Cloud 6-digit pairing</strong> below directly in this browser without an extension, or install the{' '}
                   <PrefetchLink to="/extension" onClick={closeSidePanel} className="underline text-key hover:text-primary">
                     Raaga Chrome Extension
                   </PrefetchLink>{' '}
-                  to connect over LAN from HTTPS, use Raaga Desktop, or open Web on <code>http://localhost</code>.
+                  for offline LAN Wi-Fi connections.
                 </>
               ) : (
                 <>
-                  Browser WebCrypto is unavailable on this insecure address. Open Web on <code>http://localhost</code> or use Raaga Desktop to pair over LAN.
+                  Browser WebCrypto is unavailable on this insecure address. Open Web on <code>https://</code> or <code>http://localhost</code> to enable E2EE Connect.
                 </>
               )}
             </p>
@@ -288,6 +326,86 @@ export function ConnectPanel() {
           </div>
         )}
 
+        {/* Cloud 6-Digit Pairing (Phone, Desktop, TV, or Browser anywhere) */}
+        {incomingPairing && (
+          <div className="rounded-xl border border-green/50 bg-black/50 p-4 text-center space-y-2.5">
+            <p className="type-callout-emphasized text-primary">
+              Pair with {incomingPairing.name} ({incomingPairing.platform})?
+            </p>
+            <div className="font-mono text-3xl font-bold tracking-widest text-green bg-black/60 py-2.5 rounded-xl border border-green/35">
+              {incomingPairing.code.slice(0, 3)} - {incomingPairing.code.slice(3)}
+            </div>
+            <div className="flex justify-center gap-2">
+              <button
+                onClick={acceptIncomingPairing}
+                className="px-4 py-1.5 rounded-lg bg-green text-black text-xs font-bold hover:bg-green/90 cursor-pointer"
+              >
+                Pair
+              </button>
+              <button
+                onClick={declineIncomingPairing}
+                className="px-4 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-semibold text-secondary cursor-pointer"
+              >
+                Decline
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="rounded-xl border border-quaternary bg-quinary p-3.5 space-y-2.5">
+          <div className="flex items-center justify-between">
+            <label className="text-[11px] font-bold tracking-wider text-secondary uppercase">
+              Cloud Pairing (6-Digit Code)
+            </label>
+            <span className={`text-[11px] font-semibold ${cloudOnline ? 'text-green' : 'text-secondary'}`}>
+              {cloudOnline ? 'Cloud Online' : 'Connecting...'}
+            </span>
+          </div>
+          {cloudPairCode ? (
+            <div className="rounded-xl border border-green/35 bg-black/45 p-3 text-center space-y-1.5">
+              <div className="font-mono text-2xl font-extrabold tracking-widest text-green">
+                {cloudPairCode.slice(0, 3)} - {cloudPairCode.slice(3)}
+              </div>
+              <p className="type-footnote text-secondary">
+                Enter this code on your Phone, PC, TV, or another browser
+              </p>
+              <button
+                type="button"
+                onClick={dismissCloudPairCode}
+                className="px-3 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-xs text-secondary cursor-pointer"
+              >
+                Hide
+              </button>
+            </div>
+          ) : (
+            <form onSubmit={handleCloudPair} className="flex gap-2">
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={7}
+                value={cloudCode}
+                onChange={(e) => setCloudCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                placeholder="6-digit code"
+                className="flex-1 min-w-0 bg-black/40 border border-quaternary rounded-lg px-3 py-2 text-sm text-primary placeholder:text-tertiary focus:border-green focus:outline-none tracking-widest"
+              />
+              <button
+                type="submit"
+                disabled={cloudCode.length !== 6}
+                className="px-3.5 py-2 rounded-lg bg-green disabled:opacity-40 text-black text-xs font-bold hover:bg-green/90 cursor-pointer flex-none"
+              >
+                Pair
+              </button>
+              <button
+                type="button"
+                onClick={requestCloudPairCode}
+                className="px-3 py-2 rounded-lg bg-green/15 text-green text-xs font-bold hover:bg-green/25 cursor-pointer flex-none"
+              >
+                Get code
+              </button>
+            </form>
+          )}
+        </div>
+
         {/* Direct LAN Connect Form */}
         <form onSubmit={handleConnect} className="rounded-xl border border-quaternary bg-quinary p-3.5 space-y-2.5">
           <label className="block text-[11px] font-bold tracking-wider text-secondary uppercase">
@@ -345,11 +463,18 @@ export function ConnectPanel() {
         {pairedDevices.length > 0 && (
           <div>
             <div className="px-1 mb-2 text-[11px] font-bold tracking-wider text-secondary uppercase">
-              Paired Phones ({pairedDevices.length})
+              Paired Devices ({pairedDevices.length})
             </div>
             <div className="space-y-1.5">
               {pairedDevices.map((p) => {
                 const isConnected = connectedDeviceId === p.id;
+                const isOnlineViaCloud = cloudOnlinePeers.some((cp) => cp.id === p.id);
+                const DeviceIcon =
+                  p.form === 'phone' || p.form === 'tablet'
+                    ? Smartphone
+                    : p.form === 'tv'
+                      ? Tv
+                      : Laptop;
                 return (
                   <div
                     key={p.id}
@@ -370,7 +495,7 @@ export function ConnectPanel() {
                   >
                     <div className="flex items-center gap-3 min-w-0">
                       <div className="grid size-9 flex-none place-items-center rounded-full bg-green/15 text-green">
-                        <Smartphone size={17} />
+                        <DeviceIcon size={17} />
                       </div>
                       <div className="min-w-0">
                         <div className="type-body-emphasized truncate text-primary">{p.name}</div>
@@ -381,7 +506,11 @@ export function ConnectPanel() {
                               : localNowPlaying
                                 ? 'Connected • Click to transfer playback'
                                 : 'Connected'
-                            : `${p.host}:${p.port} • Click to connect`}
+                            : isOnlineViaCloud
+                              ? 'Online via Cloud • Click to connect'
+                              : p.host && p.host !== 'cloud'
+                                ? `${p.host}:${p.port} • Click to connect`
+                                : 'Offline • Waiting for peer'}
                         </div>
                       </div>
                     </div>

@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import com.music.raaga.BuildConfig
 import com.music.raaga.R
 import com.music.raaga.data.AppUpdateChecker
+import com.music.raaga.data.connect.LanConnect
 import com.music.raaga.data.listentogether.ListenTogether
 import com.music.raaga.data.settings.AppSettings
 import com.music.raaga.data.settings.TvSettings
@@ -41,6 +42,7 @@ import com.music.raaga.ui.tv.components.TvChromePinned
 import com.music.raaga.ui.tv.components.TvListHeader
 import com.music.raaga.ui.tv.components.TvListRow
 import com.music.raaga.ui.tv.dialogs.TvAboutDialog
+import com.music.raaga.ui.tv.dialogs.TvConnectDialog
 import com.music.raaga.ui.tv.dialogs.TvEqualizerDialog
 import com.music.raaga.ui.tv.dialogs.TvReverbDialog
 import com.music.raaga.ui.tv.dialogs.TvLyricsSourcesDialog
@@ -56,7 +58,7 @@ import com.music.raaga.ui.tv.theme.TvGlass
 import com.music.raaga.ui.tv.theme.TvType
 
 // Discord Rich Presence is hidden on TV for now; TvDiscordDialog is kept for when it returns.
-private enum class SettingsSheet { Spotify, Theme, RefreshRate, Equalizer, Reverb, Scrobbling, LyricsSources, Sources, Update, About }
+private enum class SettingsSheet { Spotify, Theme, RefreshRate, Equalizer, Reverb, Connect, Scrobbling, LyricsSources, Sources, Update, About }
 
 private const val DefaultBlurb = "Playback, sound and display preferences for Raaga on this TV."
 
@@ -389,6 +391,20 @@ fun TvSettingsScreen(
 
             item { TvListHeader("Connections") }
             item {
+                val connectEnabled by LanConnect.enabled.collectAsState()
+                val cloudConnected by LanConnect.cloudConnected.collectAsState()
+                TvListRow(
+                    title = "Connect to Devices",
+                    value = when {
+                        !connectEnabled -> "Off"
+                        cloudConnected -> "LAN + Cloud"
+                        else -> "LAN"
+                    },
+                    onFocused = { blurb = "Pair and transfer music across Phone, PC, Web, and TV over LAN or Cloud." },
+                    onClick = { sheet = SettingsSheet.Connect },
+                )
+            }
+            item {
                 TvListRow(
                     title = stringResource(R.string.source),
                     onFocused = { blurb = context.getString(R.string.tv_sources_message) },
@@ -438,6 +454,7 @@ fun TvSettingsScreen(
         SettingsSheet.RefreshRate -> TvRefreshRateDialog(onDismiss = { sheet = null })
         SettingsSheet.Equalizer -> TvEqualizerDialog(onDismiss = { sheet = null })
         SettingsSheet.Reverb -> TvReverbDialog(onDismiss = { sheet = null })
+        SettingsSheet.Connect -> TvConnectDialog(onDismiss = { sheet = null })
         SettingsSheet.Scrobbling -> TvScrobbleDialog(onDismiss = { sheet = null })
         SettingsSheet.LyricsSources -> TvLyricsSourcesDialog(onDismiss = { sheet = null })
         SettingsSheet.Sources -> TvSourcesDialog(onDismiss = { sheet = null })

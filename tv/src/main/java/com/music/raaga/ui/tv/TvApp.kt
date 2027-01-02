@@ -26,10 +26,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -55,9 +57,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.media3.session.MediaController
 import com.music.raaga.R
+import com.music.raaga.data.connect.LanConnect
 import com.music.raaga.data.model.BrowseType
 import com.music.raaga.data.settings.TvSettings
 import com.music.raaga.playback.PlayerState
@@ -65,12 +69,15 @@ import com.music.raaga.ui.MainViewModel
 import com.music.raaga.ui.tv.components.LocalTvChrome
 import com.music.raaga.ui.tv.components.TvArtwork
 import com.music.raaga.ui.tv.components.TvChrome
+import com.music.raaga.ui.tv.components.TvDialog
+import com.music.raaga.ui.tv.components.TvDialogButton
 import com.music.raaga.ui.tv.components.TvTabIcon
 import com.music.raaga.ui.tv.components.TvTabPill
 import com.music.raaga.ui.tv.components.rememberDominantCardColor
 import com.music.raaga.ui.tv.components.tvClick
 import com.music.raaga.ui.tv.components.tvLift
 import com.music.raaga.ui.tv.dialogs.TvAccountDialog
+import com.music.raaga.ui.tv.dialogs.TvConnectDialog
 import com.music.raaga.ui.tv.dialogs.TvUpdateDialog
 import com.music.raaga.ui.tv.player.TvNowPlayingScreen
 import com.music.raaga.ui.tv.screens.TvDetailScreen
@@ -141,6 +148,7 @@ fun TvApp(
 
     var sessionAuthenticated by remember { mutableStateOf(!initialProfileLocked) }
     var showAccountDialog by remember { mutableStateOf(initialProfileLocked) }
+    var showConnectDialog by remember { mutableStateOf(false) }
 
     val currentActiveProfileId = remember(googleAccounts, activeAccountId, activeProfileId) {
         if (activeProfileId != null) {
@@ -219,6 +227,7 @@ fun TvApp(
                             sessionAuthenticated = false
                             showAccountDialog = true
                         },
+                        onOpenConnect = { showConnectDialog = true },
                         onRunSetupAgain = { isRunningSetup = true },
                     )
                     AnimatedVisibility(
@@ -249,6 +258,41 @@ fun TvApp(
                 },
                 allowPhoneSignIn = false,
             )
+        }
+
+        if (showConnectDialog && !isRunningSetup) {
+            TvConnectDialog(onDismiss = { showConnectDialog = false })
+        }
+
+        val pendingPair by LanConnect.pairing.collectAsState()
+        pendingPair?.let { req ->
+            val formatted = if (req.code.length == 6) "${req.code.substring(0, 3)} ${req.code.substring(3)}" else req.code
+            TvDialog(
+                title = "Pair with ${req.name}?",
+                message = "Confirm this 6-digit code matches ${req.name} (${req.platform}):",
+                onDismissRequest = { LanConnect.declinePairing() },
+            ) {
+                Text(
+                    text = formatted,
+                    style = com.music.raaga.ui.tv.theme.TvType.Title.copy(
+                        fontSize = 30.sp,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.ExtraBold,
+                        letterSpacing = 4.sp,
+                    ),
+                    color = Color(0xFF1DB954),
+                )
+                androidx.compose.foundation.layout.Spacer(modifier = Modifier.height(18.dp))
+                TvDialogButton(
+                    text = "Pair",
+                    initialFocus = true,
+                    onClick = { LanConnect.acceptPairing() },
+                )
+                androidx.compose.foundation.layout.Spacer(modifier = Modifier.height(8.dp))
+                TvDialogButton(
+                    text = "Decline",
+                    onClick = { LanConnect.declinePairing() },
+                )
+            }
         }
 
         val pendingUpdate = update
@@ -295,6 +339,7 @@ private fun TvMainShell(
     covered: Boolean,
     onOpenNowPlaying: () -> Unit,
     onOpenAccount: () -> Unit,
+    onOpenConnect: () -> Unit,
     onRunSetupAgain: () -> Unit,
 ) {
     val chrome = remember { TvChrome() }
@@ -513,6 +558,7 @@ private fun TvMainShell(
                 onSelect = select,
                 onOpenNowPlaying = openNowPlaying,
                 onOpenAccount = onOpenAccount,
+                onOpenConnect = onOpenConnect,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .zIndex(10f)
@@ -540,6 +586,7 @@ private fun TvTopBar(
     onSelect: (TvDestination) -> Unit,
     onOpenNowPlaying: () -> Unit,
     onOpenAccount: () -> Unit,
+    onOpenConnect: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val googleAccounts by viewModel.googleAccounts.collectAsState()
@@ -622,6 +669,13 @@ private fun TvTopBar(
                 selected = destination == TvDestination.SEARCH,
                 onClick = { onSelect(TvDestination.SEARCH) },
                 modifier = downToContent.then(if (destination == TvDestination.SEARCH) Modifier.focusRequester(tabFocus) else Modifier),
+            )
+            TvTabIcon(
+                icon = Icons.Rounded.Devices,
+                contentDescription = "Connect to Devices",
+                selected = false,
+                onClick = onOpenConnect,
+                modifier = downToContent,
             )
             TvTabIcon(
                 icon = Icons.Rounded.Settings,

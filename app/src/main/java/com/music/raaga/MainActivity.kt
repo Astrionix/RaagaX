@@ -350,6 +350,7 @@ import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.materials.ExperimentalHazeMaterialsApi
 import dev.chrisbanes.haze.materials.HazeMaterials
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import java.util.Locale
@@ -2531,12 +2532,41 @@ private fun RaagaApp(
         )
     }
 
+    val remoteForeground = com.music.raaga.ui.rememberIsForeground()
+    val remoteStatusSeq by AndroidConnect.manager.remoteStatusSeq.collectAsStateWithLifecycle()
     val remotePlaybackPosition = remember { com.music.raaga.playback.PlaybackPosition() }
-    LaunchedEffect(remoteStatus?.positionMs, remoteStatus?.playing) {
-        val pos = remoteStatus?.positionMs ?: 0L
-        val isPlaying = remoteStatus?.playing == true
+    LaunchedEffect(
+        activeRemoteDevice?.id,
+        remoteStatusSeq,
+        remoteStatus?.positionMs,
+        remoteStatus?.playing,
+        remoteStatus?.buffering,
+        remoteStatus?.rate,
+        remoteStatus?.durationMs,
+        remoteStatus?.track?.id,
+        remoteForeground,
+    ) {
+        val remote = activeRemoteDevice
+        val status = remoteStatus
+        if (remote == null || status == null) {
+            remotePlaybackPosition.advancing = false
+            remotePlaybackPosition.report(0L, System.nanoTime())
+            return@LaunchedEffect
+        }
+        val pos = AndroidConnect.manager.remotePositionNow()
+        val isAdvancing = status.playing && !status.buffering
+        val prevPos = remotePlaybackPosition.positionMs
         remotePlaybackPosition.report(pos, System.nanoTime())
-        remotePlaybackPosition.advancing = isPlaying
+        if (kotlin.math.abs(pos - prevPos) > 1_250L) {
+            remotePlaybackPosition.seeks += 1
+        }
+        remotePlaybackPosition.advancing = isAdvancing
+        if (isAdvancing && remoteForeground) {
+            while (isActive) {
+                delay(200L)
+                remotePlaybackPosition.report(AndroidConnect.manager.remotePositionNow(), System.nanoTime())
+            }
+        }
     }
 
     val remoteSong = remember(remoteStatus?.track) {
@@ -2614,8 +2644,11 @@ private fun RaagaApp(
         } else {
             player.position
         }
-        val effectiveDurationMs = if (activeRemoteDevice != null && remoteStatus != null && remoteStatus!!.durationMs > 0) {
-            remoteStatus!!.durationMs
+        val remoteDurationMs = remoteStatus?.durationMs?.takeIf { it > 0L }
+            ?: remoteStatus?.track?.durationMs?.takeIf { it > 0L }
+            ?: 0L
+        val effectiveDurationMs = if (activeRemoteDevice != null) {
+            remoteDurationMs
         } else {
             player.durationMs
         }
@@ -2650,7 +2683,7 @@ private fun RaagaApp(
             },
             previousRestarts = {
                 if (activeRemoteDevice != null) {
-                    (remoteStatus?.positionMs ?: 0L) > 3_000L
+                    AndroidConnect.manager.remotePositionNow() > 3_000L
                 } else {
                     controller?.let {
                         it.currentPosition > it.maxSeekToPreviousPosition || !it.hasPreviousMediaItem()
@@ -2663,9 +2696,11 @@ private fun RaagaApp(
             onBlockedControl = showHostOnlyNotice,
             onSeekFraction = { fraction ->
                 if (activeRemoteDevice != null) {
-                    val dur = remoteStatus?.durationMs ?: 0L
-                    if (dur > 0) {
-                        AndroidConnect.manager.sendSeek((fraction * dur).toLong())
+                    if (remoteDurationMs > 0L) {
+                        val targetMs = (fraction * remoteDurationMs).toLong().coerceIn(0L, remoteDurationMs)
+                        remotePlaybackPosition.report(targetMs, System.nanoTime())
+                        remotePlaybackPosition.seeks += 1
+                        AndroidConnect.manager.sendSeek(targetMs)
                     }
                 } else {
                     controller?.let { player ->
@@ -2687,7 +2722,10 @@ private fun RaagaApp(
             },
             onSeek = { target ->
                 if (activeRemoteDevice != null) {
-                    AndroidConnect.manager.sendSeek(target)
+                    val clamped = target.coerceAtLeast(0L)
+                    remotePlaybackPosition.report(clamped, System.nanoTime())
+                    remotePlaybackPosition.seeks += 1
+                    AndroidConnect.manager.sendSeek(clamped)
                 } else {
                     controller?.let { player ->
                         val duration = player.duration
@@ -5357,7 +5395,6 @@ private fun RaagaApp(
                 hazeState = hazeState,
                 accountName = account?.name,
                 onDismiss = { showConnectSheet = false },
-                onOpenPipeline = { showConnectSheet = false },
             )
         }
 

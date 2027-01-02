@@ -25,10 +25,12 @@ import {
   CONNECT_QUEUE_BEHIND,
   CONNECT_VERSION,
   isPortableTrackId,
+  type CloudPeerMeta,
   type ConnectMessage,
   type ConnectTrack,
   type ControlMessage,
   type HelloMessage,
+  type IncomingPairingRequest,
   type OutgoingPairingState,
   type PairedDevice,
   type QueueMessage,
@@ -36,14 +38,16 @@ import {
 } from './types';
 
 /**
- * Raaga Connect on Web (LAN-only encrypted WebSocket client — zero cloud relay).
+ * Raaga Connect on Web (LAN direct / extension tunnel + Cloud E2EE relay).
  *
- * Browsers cannot run mDNS, read routing tables, or listen on a TCP port, so the user
- * enters the phone's LAN `host:port` (default port 47232). Pairing uses the exact same
- * ephemeral P-256 ECDH + 6-digit visual SAS + AES-256-GCM binary framing as Android and Desktop.
+ * Browsers cannot run mDNS or open listening ports, so LAN pairing dials a phone IP
+ * via direct WebSocket or the Chromium extension tunnel, while Cloud (/ws/connect)
+ * pairs and relays end-to-end encrypted traffic across any Raaga device worldwide
+ * using 6-digit pairing codes with no extension required.
  */
 
 const DEVICE_ID_KEY = 'raaga:connect:deviceId';
+const CLOUD_SECRET_KEY = 'raaga:connect:cloudSecret';
 const PAIRED_KEY = 'raaga:connect:paired';
 const LAST_HOST_KEY = 'raaga:connect:lastHost';
 
@@ -73,6 +77,18 @@ function getOrCreateDeviceId(): string {
     storageSet(DEVICE_ID_KEY, id);
   }
   return id;
+}
+
+function getOrCreateCloudSecret(): string {
+  let sec = storageGet(CLOUD_SECRET_KEY);
+  if (!sec || sec.length < 16) {
+    sec =
+      typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function'
+        ? randomId() + randomId()
+        : `sec-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
+    storageSet(CLOUD_SECRET_KEY, sec);
+  }
+  return sec;
 }
 
 function loadPaired(): PairedDevice[] {
@@ -167,15 +183,57 @@ export interface ConnectSocket {
 
 interface ActiveLink {
   deviceId: string;
-  ws: ConnectSocket;
+  viaCloud: boolean;
   channel: CryptoChannel;
   send: (msg: ConnectMessage) => Promise<boolean>;
   close: () => void;
 }
 
+interface CloudRelaySession {
+  peerId: string;
+  channel: CryptoChannel;
+  sendQueue: Promise<boolean>;
+}
+
+interface PendingCloudResume {
+  peer: CloudPeerMeta;
+  isInitiator: boolean;
+  clientNonce: Uint8Array;
+  startedAtMs: number;
+  channel?: CryptoChannel;
+  peerHello?: HelloMessage;
+}
+
+interface PendingCloudPair {
+  pairId: string;
+  peer: CloudPeerMeta;
+  isClaimant: boolean;
+  keyPair: { privateKey: CryptoKey; pub: Uint8Array };
+  ownNonce: Uint8Array;
+  peerNonce?: Uint8Array;
+  peerHello?: HelloMessage;
+  shared?: Uint8Array;
+  script?: Uint8Array;
+  channel?: CryptoChannel;
+}
+
 const CONNECT_DRIFT_MS = 250;
 
 let activeLink: ActiveLink | null = null;
+let cloudWs: WebSocket | null = null;
+let cloudRunning = false;
+let cloudRetryTimer: ReturnType<typeof setTimeout> | null = null;
+let cloudPingTimer: ReturnType<typeof setInterval> | null = null;
+let cloudCodeExpiryTimer: ReturnType<typeof setTimeout> | null = null;
+let cloudBackoffMs = 1500;
+let cloudRegistered = false;
+let pendingCloudCodeRequest = false;
+let activeCloudPairId: string | null = null;
+let incomingDecision: ((accept: boolean) => void) | null = null;
+const cloudSessions = new Map<string, CloudRelaySession>();
+const cloudOnlineMeta = new Map<string, CloudPeerMeta>();
+const pendingCloudResumes = new Map<string, PendingCloudResume>();
+const pendingCloudPairs = new Map<string, PendingCloudPair>();
 let publishTimer: ReturnType<typeof setInterval> | null = null;
 let unsubAudioEvents: (() => void) | null = null;
 let unsubPlayerStore: (() => void) | null = null;
@@ -202,14 +260,27 @@ interface ConnectState {
   isInsecureOrigin: boolean;
   pairedDevices: PairedDevice[];
   connectedDeviceId: string | null;
+  connectedViaCloud: boolean;
+  cloudOnline: boolean;
+  cloudOnlinePeers: CloudPeerMeta[];
+  cloudPairCode: string | null;
+  incomingPairing: IncomingPairingRequest | null;
   activeRemoteId: string | null;
   remoteStatus: StateMessage | null;
   remoteStatusAtMs: number;
   remoteQueue: QueueMessage | null;
   pairing: OutgoingPairingState;
 
+  startCloud: () => () => void;
+  setCloudServerUrl: (url: string) => void;
+  requestCloudPairCode: () => void;
+  dismissCloudPairCode: () => void;
+  pairViaCloudCode: (code: string) => void;
+  acceptIncomingPairing: () => void;
+  declineIncomingPairing: () => void;
   connectToAddress: (address: string) => Promise<void>;
   connectToPaired: (device: PairedDevice) => Promise<void>;
+  connectCloudPeer: (peerId: string) => void;
   disconnect: () => void;
   cancelPairing: () => void;
   forgetDevice: (id: string) => void;
@@ -657,7 +728,7 @@ function attachLink(deviceId: string, ws: ConnectSocket, channel: CryptoChannel,
   let sendQueue: Promise<boolean> = Promise.resolve(true);
   const link: ActiveLink = {
     deviceId,
-    ws,
+    viaCloud: false,
     channel,
     send: (msg) => {
       const next = sendQueue.then(async () => {
@@ -682,7 +753,7 @@ function attachLink(deviceId: string, ws: ConnectSocket, channel: CryptoChannel,
     },
   };
   activeLink = link;
-  useConnect.setState({ connectedDeviceId: deviceId });
+  useConnect.setState({ connectedDeviceId: deviceId, connectedViaCloud: false });
   startPublishing();
   void link.send({ t: 'addonsRequest' });
   void publishLocalState(true);
@@ -690,10 +761,16 @@ function attachLink(deviceId: string, ws: ConnectSocket, channel: CryptoChannel,
   drain((item) => {
     if ('closed' in item) {
       if (activeLink === link) {
+        const fallback = cloudSessions.get(deviceId);
+        if (fallback) {
+          attachCloudActiveLink(fallback);
+          return;
+        }
         activeLink = null;
         stopPublishing();
         useConnect.setState({
           connectedDeviceId: null,
+          connectedViaCloud: false,
           activeRemoteId: null,
           remoteStatus: null,
           remoteStatusAtMs: 0,
@@ -717,6 +794,646 @@ function attachLink(deviceId: string, ws: ConnectSocket, channel: CryptoChannel,
       } catch {}
     });
   });
+}
+
+function sendCloudEnvelope(env: Record<string, unknown>): boolean {
+  if (!cloudWs || cloudWs.readyState !== CONNECT_WS_OPEN) return false;
+  try {
+    cloudWs.send(JSON.stringify(env));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function sendCloudSealed(session: CloudRelaySession, msg: ConnectMessage, pairId?: string): Promise<boolean> {
+  const next = session.sendQueue.then(async () => {
+    if (!cloudWs || cloudWs.readyState !== CONNECT_WS_OPEN) return false;
+    try {
+      const plain = textEncoder.encode(JSON.stringify(msg));
+      const sealed = await session.channel.seal(plain);
+      return sendCloudEnvelope({
+        t: 'relay',
+        to: session.peerId,
+        ...(pairId ? { pairId } : {}),
+        kind: 'bin',
+        data: toBase64(sealed),
+      });
+    } catch {
+      return false;
+    }
+  });
+  session.sendQueue = next.catch(() => false);
+  return next;
+}
+
+function attachCloudActiveLink(session: CloudRelaySession) {
+  if (activeLink && !activeLink.viaCloud && activeLink.deviceId === session.peerId) {
+    return;
+  }
+  const link: ActiveLink = {
+    deviceId: session.peerId,
+    viaCloud: true,
+    channel: session.channel,
+    send: (msg) => sendCloudSealed(session, msg),
+    close: () => {
+      // Closing active view stops using it cleanly without tearing down relay socket.
+    },
+  };
+  activeLink = link;
+  useConnect.setState({ connectedDeviceId: session.peerId, connectedViaCloud: true });
+  startPublishing();
+  void link.send({ t: 'addonsRequest' });
+  void link.send({ t: 'control', action: 'sync' as unknown as ControlMessage['action'] });
+  void publishLocalState(true);
+}
+
+let customCloudServerUrl: string | null = null;
+
+function cloudWsUrl(): string {
+  const base = (customCloudServerUrl || config.connectServerUrl || 'https://raaga.astrionix.online').trim().replace(/\/+$/, '');
+  const wsBase = base.startsWith('https://')
+    ? `wss://${base.slice(8)}`
+    : base.startsWith('http://')
+      ? `ws://${base.slice(7)}`
+      : base.startsWith('wss://') || base.startsWith('ws://')
+        ? base
+        : `wss://${base}`;
+  return wsBase.endsWith('/ws/connect') ? wsBase : `${wsBase}/ws/connect`;
+}
+
+function sendCloudWatch() {
+  if (!cloudRegistered) return;
+  const peers = useConnect.getState().pairedDevices.map((d) => d.id);
+  sendCloudEnvelope({ t: 'watch', peers });
+}
+
+async function initiateCloudResume(peer: CloudPeerMeta) {
+  const state = useConnect.getState();
+  const paired = state.pairedDevices.find((p) => p.id === peer.id);
+  if (!paired) return;
+  const clientNonce = nonce();
+  pendingCloudResumes.set(peer.id, {
+    peer,
+    isInitiator: true,
+    clientNonce,
+    startedAtMs: Date.now(),
+  });
+  const hello: HelloMessage = {
+    t: 'hello',
+    v: CONNECT_VERSION,
+    id: state.deviceId,
+    name: state.deviceName,
+    platform: 'web',
+    form: 'browser',
+    nonce: toBase64(clientNonce),
+  };
+  sendCloudEnvelope({ t: 'relay', to: peer.id, kind: 'text', data: JSON.stringify(hello) });
+}
+
+function syncCloudOnlinePeers(list: CloudPeerMeta[]) {
+  const onlineIds = new Set(list.map((p) => p.id));
+  for (const id of [...cloudOnlineMeta.keys()]) {
+    if (!onlineIds.has(id)) {
+      cloudOnlineMeta.delete(id);
+      pendingCloudResumes.delete(id);
+      cloudSessions.delete(id);
+      if (activeLink?.viaCloud && activeLink.deviceId === id) {
+        activeLink = null;
+        stopPublishing();
+        useConnect.setState({
+          connectedDeviceId: null,
+          connectedViaCloud: false,
+          activeRemoteId: null,
+          remoteStatus: null,
+          remoteStatusAtMs: 0,
+          remoteQueue: null,
+        });
+      }
+    }
+  }
+  const ownId = useConnect.getState().deviceId;
+  for (const meta of list) {
+    cloudOnlineMeta.set(meta.id, meta);
+    if (!cloudSessions.has(meta.id) && ownId < meta.id) {
+      void initiateCloudResume(meta);
+    }
+  }
+  useConnect.setState({ cloudOnlinePeers: [...cloudOnlineMeta.values()] });
+}
+
+async function handleCloudResumeText(fromId: string, msg: ConnectMessage) {
+  const state = useConnect.getState();
+  if (msg.t === 'error' && msg.code === 'unpaired') {
+    pendingCloudResumes.delete(fromId);
+    cloudSessions.delete(fromId);
+    const cleaned = state.pairedDevices.filter((p) => p.id !== fromId);
+    savePaired(cleaned);
+    useConnect.setState({ pairedDevices: cleaned });
+    sendCloudWatch();
+    return;
+  }
+  if (msg.t !== 'hello' || msg.v !== CONNECT_VERSION) return;
+  const incomingNonce = fromBase64(msg.nonce);
+  const existing = state.pairedDevices.find((p) => p.id === fromId);
+  const pending = pendingCloudResumes.get(fromId);
+
+  if (pending && pending.isInitiator && typeof msg.known === 'boolean') {
+    if (!msg.known || !existing) {
+      pendingCloudResumes.delete(fromId);
+      const cleaned = state.pairedDevices.filter((p) => p.id !== fromId);
+      savePaired(cleaned);
+      useConnect.setState({ pairedDevices: cleaned });
+      sendCloudWatch();
+      return;
+    }
+    const keyBytes = fromBase64(existing.key);
+    const [c2s, s2c] = await sessionKeys(keyBytes, pending.clientNonce, incomingNonce);
+    const ch = await CryptoChannel.create(c2s, s2c);
+    pending.channel = ch;
+    pending.peerHello = msg;
+    const readyBytes = textEncoder.encode(JSON.stringify({ t: 'ready', name: state.deviceName }));
+    const sealed = await ch.seal(readyBytes);
+    sendCloudEnvelope({ t: 'relay', to: fromId, kind: 'bin', data: toBase64(sealed) });
+    return;
+  }
+
+  if (!existing) {
+    const reply: HelloMessage = {
+      t: 'hello',
+      v: CONNECT_VERSION,
+      id: state.deviceId,
+      name: state.deviceName,
+      platform: 'web',
+      form: 'browser',
+      nonce: toBase64(nonce()),
+      known: false,
+    };
+    sendCloudEnvelope({ t: 'relay', to: fromId, kind: 'text', data: JSON.stringify(reply) });
+    return;
+  }
+
+  const sNonce = nonce();
+  const keyBytes = fromBase64(existing.key);
+  const [c2s, s2c] = await sessionKeys(keyBytes, incomingNonce, sNonce);
+  const ch = await CryptoChannel.create(s2c, c2s);
+  const meta = cloudOnlineMeta.get(fromId) ?? { id: msg.id, name: msg.name, platform: msg.platform, form: msg.form };
+  cloudSessions.delete(fromId);
+  pendingCloudResumes.set(fromId, {
+    peer: meta,
+    isInitiator: false,
+    clientNonce: incomingNonce,
+    startedAtMs: Date.now(),
+    channel: ch,
+    peerHello: msg,
+  });
+  const reply: HelloMessage = {
+    t: 'hello',
+    v: CONNECT_VERSION,
+    id: state.deviceId,
+    name: state.deviceName,
+    platform: 'web',
+    form: 'browser',
+    nonce: toBase64(sNonce),
+    known: true,
+  };
+  sendCloudEnvelope({ t: 'relay', to: fromId, kind: 'text', data: JSON.stringify(reply) });
+}
+
+async function handleCloudPairingText(pp: PendingCloudPair, msg: ConnectMessage) {
+  const state = useConnect.getState();
+  if (msg.t === 'error') {
+    pendingCloudPairs.delete(pp.pairId);
+    if (incomingDecision) {
+      incomingDecision(false);
+      incomingDecision = null;
+    }
+    if (pp.isClaimant && activeCloudPairId === pp.pairId) {
+      activeCloudPairId = null;
+      useConnect.setState({
+        pairing: {
+          status: msg.code === 'declined' ? 'declined' : 'failed',
+          host: 'cloud',
+          port: 0,
+          name: pp.peer.name,
+          message: msg.message,
+        },
+      });
+    }
+    return;
+  }
+  if (msg.t === 'hello') {
+    if (msg.v !== CONNECT_VERSION) return;
+    pp.peerNonce = fromBase64(msg.nonce);
+    pp.peerHello = msg;
+    if (pp.isClaimant) {
+      sendCloudEnvelope({
+        t: 'relay',
+        to: pp.peer.id,
+        pairId: pp.pairId,
+        kind: 'text',
+        data: JSON.stringify({ t: 'pair', pub: toBase64(pp.keyPair.pub) }),
+      });
+    } else {
+      const reply: HelloMessage = {
+        t: 'hello',
+        v: CONNECT_VERSION,
+        id: state.deviceId,
+        name: state.deviceName,
+        platform: 'web',
+        form: 'browser',
+        nonce: toBase64(pp.ownNonce),
+        known: false,
+      };
+      sendCloudEnvelope({ t: 'relay', to: pp.peer.id, pairId: pp.pairId, kind: 'text', data: JSON.stringify(reply) });
+    }
+    return;
+  }
+  if (msg.t === 'pair') {
+    const peerPub = fromBase64(msg.pub);
+    const cNonce = pp.isClaimant ? pp.ownNonce : pp.peerNonce;
+    const sNonce = pp.isClaimant ? pp.peerNonce : pp.ownNonce;
+    if (!cNonce || !sNonce) return;
+    const clientId = pp.isClaimant ? state.deviceId : pp.peer.id;
+    const serverId = pp.isClaimant ? pp.peer.id : state.deviceId;
+    const clientPub = pp.isClaimant ? pp.keyPair.pub : peerPub;
+    const serverPub = pp.isClaimant ? peerPub : pp.keyPair.pub;
+
+    const shared = await agree(pp.keyPair.privateKey, peerPub);
+    const script = await transcript(clientId, serverId, cNonce, sNonce, clientPub, serverPub);
+    const sas = await pairingCode(shared, script);
+    const keyBytes = await pairingKey(shared, script);
+    const [c2s, s2c] = await sessionKeys(keyBytes, cNonce, sNonce);
+    pp.shared = shared;
+    pp.script = script;
+
+    if (pp.isClaimant) {
+      pp.channel = await CryptoChannel.create(c2s, s2c);
+      useConnect.setState({
+        pairing: { status: 'waiting', host: 'cloud', port: 0, name: pp.peer.name, code: sas },
+      });
+    } else {
+      pp.channel = await CryptoChannel.create(s2c, c2s);
+      sendCloudEnvelope({
+        t: 'relay',
+        to: pp.peer.id,
+        pairId: pp.pairId,
+        kind: 'text',
+        data: JSON.stringify({ t: 'pair', pub: toBase64(pp.keyPair.pub) }),
+      });
+      const accepted = await new Promise<boolean>((resolve) => {
+        incomingDecision = resolve;
+        useConnect.setState({
+          incomingPairing: {
+            name: pp.peerHello?.name ?? pp.peer.name,
+            platform: pp.peerHello?.platform ?? pp.peer.platform,
+            form: pp.peerHello?.form ?? pp.peer.form,
+            code: sas,
+          },
+        });
+        setTimeout(() => resolve(false), 90_000);
+      });
+      useConnect.setState({ incomingPairing: null });
+      incomingDecision = null;
+      if (!accepted) {
+        sendCloudEnvelope({
+          t: 'relay',
+          to: pp.peer.id,
+          pairId: pp.pairId,
+          kind: 'text',
+          data: JSON.stringify({ t: 'error', code: 'declined' }),
+        });
+        pendingCloudPairs.delete(pp.pairId);
+        return;
+      }
+      const nextPaired: PairedDevice[] = [
+        ...useConnect.getState().pairedDevices.filter((p) => p.id !== pp.peer.id),
+        {
+          id: pp.peer.id,
+          name: pp.peerHello?.name ?? pp.peer.name,
+          platform: pp.peerHello?.platform ?? pp.peer.platform,
+          form: pp.peerHello?.form ?? pp.peer.form,
+          key: toBase64(keyBytes),
+          pairedAt: Date.now(),
+          host: 'cloud',
+          port: 0,
+        },
+      ];
+      savePaired(nextPaired);
+      useConnect.setState({ pairedDevices: nextPaired });
+      const sess: CloudRelaySession = { peerId: pp.peer.id, channel: pp.channel, sendQueue: Promise.resolve(true) };
+      cloudSessions.set(pp.peer.id, sess);
+      pendingCloudPairs.delete(pp.pairId);
+      sendCloudWatch();
+      await sendCloudSealed(sess, { t: 'ready', name: state.deviceName }, pp.pairId);
+      if (!activeLink) attachCloudActiveLink(sess);
+    }
+  }
+}
+
+async function handleCloudPairingBin(pp: PendingCloudPair, msg: ConnectMessage) {
+  if (msg.t !== 'ready' || !pp.isClaimant || !pp.shared || !pp.script || !pp.channel) return;
+  const keyBytes = await pairingKey(pp.shared, pp.script);
+  const state = useConnect.getState();
+  const nextPaired: PairedDevice[] = [
+    ...state.pairedDevices.filter((p) => p.id !== pp.peer.id),
+    {
+      id: pp.peer.id,
+      name: msg.name?.trim() || pp.peer.name,
+      platform: pp.peer.platform,
+      form: pp.peer.form,
+      key: toBase64(keyBytes),
+      pairedAt: Date.now(),
+      host: 'cloud',
+      port: 0,
+    },
+  ];
+  savePaired(nextPaired);
+  const sess: CloudRelaySession = { peerId: pp.peer.id, channel: pp.channel, sendQueue: Promise.resolve(true) };
+  cloudSessions.set(pp.peer.id, sess);
+  pendingCloudPairs.delete(pp.pairId);
+  if (activeCloudPairId === pp.pairId) activeCloudPairId = null;
+  useConnect.setState({
+    pairedDevices: nextPaired,
+    pairing: { status: 'paired', host: 'cloud', port: 0, name: pp.peer.name },
+  });
+  sendCloudWatch();
+  await sendCloudSealed(sess, { t: 'ready', name: state.deviceName }, pp.pairId);
+  attachCloudActiveLink(sess);
+}
+
+async function handleCloudFrame(rawText: string) {
+  let env: any;
+  try {
+    env = JSON.parse(rawText);
+  } catch {
+    return;
+  }
+  const state = useConnect.getState();
+  switch (env.t) {
+    case 'registered':
+      cloudRegistered = true;
+      cloudBackoffMs = 1500;
+      useConnect.setState({ cloudOnline: true });
+      syncCloudOnlinePeers(Array.isArray(env.onlinePeers) ? env.onlinePeers : []);
+      if (pendingCloudCodeRequest) {
+        pendingCloudCodeRequest = false;
+        sendCloudEnvelope({ t: 'genCode' });
+      }
+      break;
+    case 'peers':
+      syncCloudOnlinePeers(Array.isArray(env.onlinePeers) ? env.onlinePeers : []);
+      break;
+    case 'peerOnline':
+      if (env.peer?.id) {
+        cloudOnlineMeta.set(env.peer.id, env.peer);
+        useConnect.setState({ cloudOnlinePeers: [...cloudOnlineMeta.values()] });
+        if (!cloudSessions.has(env.peer.id) && state.deviceId < env.peer.id) {
+          void initiateCloudResume(env.peer);
+        }
+      }
+      break;
+    case 'peerOffline':
+      if (env.id) {
+        cloudOnlineMeta.delete(env.id);
+        pendingCloudResumes.delete(env.id);
+        cloudSessions.delete(env.id);
+        useConnect.setState({ cloudOnlinePeers: [...cloudOnlineMeta.values()] });
+        if (activeLink?.viaCloud && activeLink.deviceId === env.id) {
+          activeLink = null;
+          stopPublishing();
+          useConnect.setState({
+            connectedDeviceId: null,
+            connectedViaCloud: false,
+            activeRemoteId: null,
+            remoteStatus: null,
+            remoteStatusAtMs: 0,
+            remoteQueue: null,
+          });
+        }
+      }
+      break;
+    case 'pairCode':
+      pendingCloudCodeRequest = false;
+      if (!activeCloudPairId && useConnect.getState().pairing.host === 'cloud') {
+        useConnect.setState({ pairing: { status: 'idle', host: '', port: CONNECT_DEFAULT_PORT } });
+      }
+      if (env.code) {
+        useConnect.setState({ cloudPairCode: env.code });
+        if (cloudCodeExpiryTimer) clearTimeout(cloudCodeExpiryTimer);
+        cloudCodeExpiryTimer = setTimeout(() => {
+          if (useConnect.getState().cloudPairCode === env.code) {
+            useConnect.setState({ cloudPairCode: null });
+          }
+        }, Math.max(5000, Number(env.expiresInSec || 180) * 1000));
+      }
+      break;
+    case 'pairCodeError':
+      pendingCloudCodeRequest = false;
+      useConnect.setState({
+        pairing: {
+          status: 'failed',
+          host: 'cloud',
+          port: 0,
+          name: 'Cloud Pairing',
+          message: env.message || env.code || 'Pairing failed',
+        },
+      });
+      break;
+    case 'pairPeer':
+      if (env.pairId && env.peer) {
+        useConnect.setState({ cloudPairCode: null });
+        const kp = await generateKeyPair();
+        pendingCloudPairs.set(env.pairId, {
+          pairId: env.pairId,
+          peer: env.peer,
+          isClaimant: false,
+          keyPair: kp,
+          ownNonce: nonce(),
+        });
+      }
+      break;
+    case 'pairMatched':
+      if (env.pairId && env.peer) {
+        activeCloudPairId = env.pairId;
+        const kp = await generateKeyPair();
+        const cNonce = nonce();
+        pendingCloudPairs.set(env.pairId, {
+          pairId: env.pairId,
+          peer: env.peer,
+          isClaimant: true,
+          keyPair: kp,
+          ownNonce: cNonce,
+        });
+        useConnect.setState({
+          pairing: { status: 'connecting', host: 'cloud', port: 0, name: env.peer.name },
+        });
+        const hello: HelloMessage = {
+          t: 'hello',
+          v: CONNECT_VERSION,
+          id: state.deviceId,
+          name: state.deviceName,
+          platform: 'web',
+          form: 'browser',
+          nonce: toBase64(cNonce),
+        };
+        sendCloudEnvelope({ t: 'relay', to: env.peer.id, pairId: env.pairId, kind: 'text', data: JSON.stringify(hello) });
+      }
+      break;
+    case 'relay': {
+      const fromId: string | undefined = env.from;
+      const kind: string | undefined = env.kind;
+      const data: string | undefined = env.data;
+      const pairId: string | undefined = env.pairId;
+      if (!fromId || !kind || !data) return;
+
+      if (pairId) {
+        const pp = pendingCloudPairs.get(pairId);
+        if (!pp || pp.peer.id !== fromId) return;
+        if (kind === 'text') {
+          await handleCloudPairingText(pp, JSON.parse(data) as ConnectMessage);
+        } else if (kind === 'bin' && pp.channel) {
+          const plain = await pp.channel.open(fromBase64(data));
+          if (plain) await handleCloudPairingBin(pp, JSON.parse(textDecoder.decode(plain)) as ConnectMessage);
+        }
+        return;
+      }
+
+      if (kind === 'text') {
+        await handleCloudResumeText(fromId, JSON.parse(data) as ConnectMessage);
+      } else if (kind === 'bin') {
+        const bytes = fromBase64(data);
+        const existing = cloudSessions.get(fromId);
+        if (existing) {
+          const plain = await existing.channel.open(bytes);
+          if (!plain) return;
+          const msg = JSON.parse(textDecoder.decode(plain)) as ConnectMessage;
+          if (!activeLink && (msg.t === 'load' || (msg.t === 'state' && msg.active))) {
+            attachCloudActiveLink(existing);
+          }
+          if (activeLink?.deviceId === fromId || msg.t === 'load') {
+            handleSessionMessage(fromId, msg);
+          }
+          return;
+        }
+        const pending = pendingCloudResumes.get(fromId);
+        if (pending?.channel) {
+          const plain = await pending.channel.open(bytes);
+          if (!plain) return;
+          const msg = JSON.parse(textDecoder.decode(plain)) as ConnectMessage;
+          if (msg.t === 'ready') {
+            pendingCloudResumes.delete(fromId);
+            const sess: CloudRelaySession = {
+              peerId: fromId,
+              channel: pending.channel,
+              sendQueue: Promise.resolve(true),
+            };
+            cloudSessions.set(fromId, sess);
+            if (!pending.isInitiator) {
+              await sendCloudSealed(sess, { t: 'ready', name: state.deviceName });
+            }
+            if (!activeLink) attachCloudActiveLink(sess);
+          }
+        }
+      }
+      break;
+    }
+    case 'relayError':
+      if (env.pairId) {
+        pendingCloudPairs.delete(env.pairId);
+        if (activeCloudPairId === env.pairId) {
+          activeCloudPairId = null;
+          useConnect.setState({
+            pairing: { status: 'failed', host: 'cloud', port: 0, message: 'Peer unreachable' },
+          });
+        }
+      }
+      break;
+  }
+}
+
+function connectCloudSocket() {
+  if (!cloudRunning || cloudWs) return;
+  if (typeof WebSocket === 'undefined' || isInsecureOrigin()) return;
+  const isVitest = typeof import.meta !== 'undefined' && Boolean((import.meta as { env?: { VITEST?: unknown } }).env?.VITEST);
+  if (isVitest && !customCloudServerUrl) return;
+
+  try {
+    const ws = new WebSocket(cloudWsUrl());
+    cloudWs = ws;
+    ws.onopen = () => {
+      if (cloudWs !== ws) return;
+      const st = useConnect.getState();
+      sendCloudEnvelope({
+        t: 'register',
+        deviceId: st.deviceId,
+        secret: getOrCreateCloudSecret(),
+        name: st.deviceName,
+        platform: 'web',
+        form: 'browser',
+        watch: st.pairedDevices.map((d) => d.id),
+      });
+      if (cloudPingTimer) clearInterval(cloudPingTimer);
+      cloudPingTimer = setInterval(() => {
+        if (!cloudRegistered) return;
+        sendCloudEnvelope({ t: 'ping', at: Date.now() });
+        const ownId = useConnect.getState().deviceId;
+        const now = Date.now();
+        for (const [peerId, meta] of cloudOnlineMeta) {
+          if (ownId >= peerId || cloudSessions.has(peerId)) continue;
+          const p = pendingCloudResumes.get(peerId);
+          if (!p || now - p.startedAtMs > 5000) void initiateCloudResume(meta);
+        }
+      }, 25_000);
+    };
+    ws.onmessage = (ev) => {
+      if (typeof ev.data === 'string') void handleCloudFrame(ev.data);
+    };
+    ws.onclose = () => {
+      if (cloudWs === ws) cloudWs = null;
+      cloudRegistered = false;
+      if (pendingCloudCodeRequest) {
+        pendingCloudCodeRequest = false;
+        useConnect.setState({
+          pairing: {
+            status: 'failed',
+            host: 'cloud',
+            port: 0,
+            name: 'Cloud server',
+            message: 'Cloud server offline or updating',
+          },
+        });
+      }
+      if (cloudPingTimer) {
+        clearInterval(cloudPingTimer);
+        cloudPingTimer = null;
+      }
+      cloudOnlineMeta.clear();
+      pendingCloudResumes.clear();
+      cloudSessions.clear();
+      useConnect.setState({ cloudOnline: false, cloudOnlinePeers: [], cloudPairCode: null });
+      if (activeLink?.viaCloud) {
+        activeLink = null;
+        stopPublishing();
+        useConnect.setState({
+          connectedDeviceId: null,
+          connectedViaCloud: false,
+          activeRemoteId: null,
+          remoteStatus: null,
+          remoteStatusAtMs: 0,
+          remoteQueue: null,
+        });
+      }
+      if (cloudRunning) {
+        cloudRetryTimer = setTimeout(() => {
+          cloudRetryTimer = null;
+          connectCloudSocket();
+        }, cloudBackoffMs);
+        cloudBackoffMs = Math.min(30_000, cloudBackoffMs * 2);
+      }
+    };
+    ws.onerror = () => {};
+  } catch {}
 }
 
 const isInsecureOrigin = (): boolean => {
@@ -864,6 +1581,7 @@ async function dialAddress(address: string, allowRepairRetry: boolean): Promise<
       },
     ];
     savePaired(nextPaired);
+    sendCloudWatch();
     const myReady = textEncoder.encode(JSON.stringify({ t: 'ready', name: deviceName }));
     sock.ws.send(await channel.seal(myReady));
     useConnect.setState({
@@ -893,17 +1611,114 @@ export const useConnect = create<ConnectState>()((set, get) => ({
   isInsecureOrigin: isInsecureOrigin(),
   pairedDevices: loadPaired(),
   connectedDeviceId: null,
+  connectedViaCloud: false,
+  cloudOnline: false,
+  cloudOnlinePeers: [],
+  cloudPairCode: null,
+  incomingPairing: null,
   activeRemoteId: null,
   remoteStatus: null,
   remoteStatusAtMs: 0,
   remoteQueue: null,
   pairing: { status: 'idle', host: '', port: CONNECT_DEFAULT_PORT },
 
+  startCloud: () => {
+    cloudRunning = true;
+    connectCloudSocket();
+    return () => {
+      cloudRunning = false;
+      if (cloudRetryTimer) {
+        clearTimeout(cloudRetryTimer);
+        cloudRetryTimer = null;
+      }
+      if (cloudPingTimer) {
+        clearInterval(cloudPingTimer);
+        cloudPingTimer = null;
+      }
+      cloudWs?.close(1000, 'stop');
+      cloudWs = null;
+    };
+  },
+
+  setCloudServerUrl: (url) => {
+    customCloudServerUrl = url.trim() || null;
+    if (cloudWs) {
+      cloudWs.close(1000, 'switch');
+      cloudWs = null;
+    }
+    if (cloudRunning) connectCloudSocket();
+  },
+
+  requestCloudPairCode: () => {
+    if (!cloudRunning) get().startCloud();
+    if (!cloudRegistered) {
+      pendingCloudCodeRequest = true;
+      set({ pairing: { status: 'connecting', host: 'cloud', port: 0, name: 'Cloud server' } });
+      return;
+    }
+    pendingCloudCodeRequest = false;
+    set({ pairing: { status: 'connecting', host: 'cloud', port: 0, name: 'Cloud server' } });
+    if (!sendCloudEnvelope({ t: 'genCode' })) {
+      set({ pairing: { status: 'failed', host: 'cloud', port: 0, name: 'Cloud server', message: 'Cloud server offline' } });
+    }
+  },
+
+  dismissCloudPairCode: () => {
+    if (cloudCodeExpiryTimer) {
+      clearTimeout(cloudCodeExpiryTimer);
+      cloudCodeExpiryTimer = null;
+    }
+    set({ cloudPairCode: null });
+  },
+
+  pairViaCloudCode: (code) => {
+    const digits = code.replace(/\D/g, '');
+    if (digits.length !== 6) {
+      set({ pairing: { status: 'failed', host: 'cloud', port: 0, message: 'Enter a 6-digit code' } });
+      return;
+    }
+    if (!cloudRegistered) {
+      set({ pairing: { status: 'failed', host: 'cloud', port: 0, message: 'Cloud relay offline' } });
+      return;
+    }
+    set({ pairing: { status: 'connecting', host: 'cloud', port: 0, name: 'Cloud Device' } });
+    sendCloudEnvelope({ t: 'claimCode', code: digits });
+  },
+
+  acceptIncomingPairing: () => {
+    incomingDecision?.(true);
+    incomingDecision = null;
+  },
+
+  declineIncomingPairing: () => {
+    incomingDecision?.(false);
+    incomingDecision = null;
+  },
+
+  connectCloudPeer: (peerId) => {
+    const sess = cloudSessions.get(peerId);
+    if (sess) {
+      attachCloudActiveLink(sess);
+      return;
+    }
+    const meta = cloudOnlineMeta.get(peerId);
+    if (meta) void initiateCloudResume(meta);
+  },
+
   connectToAddress: async (address) => {
     await dialAddress(address, true);
   },
 
   connectToPaired: async (device) => {
+    const sess = cloudSessions.get(device.id);
+    if (sess && (!device.host || device.host === 'cloud' || get().isHttpsBlocked)) {
+      attachCloudActiveLink(sess);
+      return;
+    }
+    if (!device.host || device.host === 'cloud') {
+      get().connectCloudPeer(device.id);
+      return;
+    }
     await get().connectToAddress(`${device.host}:${device.port}`);
   },
 
@@ -913,6 +1728,7 @@ export const useConnect = create<ConnectState>()((set, get) => ({
     stopPublishing();
     set({
       connectedDeviceId: null,
+      connectedViaCloud: false,
       activeRemoteId: null,
       remoteStatus: null,
       remoteStatusAtMs: 0,
@@ -921,16 +1737,23 @@ export const useConnect = create<ConnectState>()((set, get) => ({
   },
 
   cancelPairing: () => {
+    pendingCloudCodeRequest = false;
     pendingCancel?.();
     pendingCancel = null;
+    if (activeCloudPairId) {
+      pendingCloudPairs.delete(activeCloudPairId);
+      activeCloudPairId = null;
+    }
     set({ pairing: { status: 'idle', host: '', port: CONNECT_DEFAULT_PORT } });
   },
 
   forgetDevice: (id) => {
     if (activeLink?.deviceId === id) get().disconnect();
+    cloudSessions.delete(id);
     const updated = get().pairedDevices.filter((p) => p.id !== id);
     savePaired(updated);
     set({ pairedDevices: updated });
+    sendCloudWatch();
   },
 
   attachRemote: () => {

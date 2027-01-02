@@ -22,6 +22,17 @@ internal class ConnectStore private constructor(
     val deviceId: String = plain.getString(KEY_ID, null)
         ?: ConnectCrypto.randomId().also { plain.edit().putString(KEY_ID, it).apply() }
 
+    /** High-entropy device registration secret stored only in Keystore-backed EncryptedPrefs. */
+    val cloudSecret: String
+        @Synchronized
+        get() {
+            val existing = secure.getString(KEY_CLOUD_SECRET, null)?.takeIf { it.length >= 16 }
+            if (existing != null) return existing
+            val generated = ConnectCrypto.randomId() + ConnectCrypto.randomId()
+            secure.edit().putString(KEY_CLOUD_SECRET, generated).commit()
+            return generated
+        }
+
     var enabled: Boolean
         get() = plain.getBoolean(KEY_ENABLED, true)
         set(value) = plain.edit().putBoolean(KEY_ENABLED, value).apply()
@@ -61,6 +72,7 @@ internal class ConnectStore private constructor(
         private const val PLAIN = "raaga_connect"
         private const val SECURE = "raaga_connect_secure"
         private const val KEY_ID = "device_id"
+        private const val KEY_CLOUD_SECRET = "cloud_secret"
         private const val KEY_ENABLED = "enabled"
         private const val KEY_NAME = "name"
         private const val KEY_PAIRED = "paired"

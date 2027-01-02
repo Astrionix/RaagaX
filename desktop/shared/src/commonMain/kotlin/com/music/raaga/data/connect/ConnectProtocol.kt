@@ -14,6 +14,9 @@ object ConnectProtocol {
     const val DEFAULT_PORT = 47232
     const val PATH = "/connect"
 
+    const val CLOUD_DEFAULT_SERVER = "https://raaga.astrionix.online"
+    const val CLOUD_WS_PATH = "/ws/connect"
+
     const val QUEUE_AHEAD = 150
     const val QUEUE_BEHIND = 20
 
@@ -78,6 +81,7 @@ data class ConnectPeer(
     val form: String,
     val paired: Boolean = true,
     val connected: Boolean = true,
+    val viaCloud: Boolean = false,
     val state: State? = null,
     val stateAt: Long = 0L,
     val queue: Queue? = null,

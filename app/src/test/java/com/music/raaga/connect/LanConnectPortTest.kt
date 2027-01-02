@@ -1,7 +1,12 @@
 package com.music.raaga.connect
 
+import com.music.raaga.data.connect.ConnectTrack
+import com.music.raaga.data.connect.State
+import com.music.raaga.data.connect.computeRemotePositionMs
 import com.music.raaga.data.connect.isPortAvailable
+import com.music.raaga.data.connect.isStaleSeekState
 import com.music.raaga.data.connect.selectPreferredLanIpv4
+import com.music.raaga.data.connect.shouldClearSpeakerLoading
 import com.music.raaga.data.connect.startConnectServer
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -108,5 +113,96 @@ class LanConnectPortTest {
             "rndis0" to "192.168.42.129",
         )
         assertEquals("192.168.42.129", selectPreferredLanIpv4(loopbackAndLinkLocal))
+    }
+
+    @Test
+    fun `computeRemotePositionMs extrapolates smoothly during playing ticks and stops when paused or buffering`() {
+        val track = ConnectTrack(id = "dQw4w9WgXcQ", title = "Song", artist = "Artist")
+        val playingState = State(
+            active = true,
+            playing = true,
+            buffering = false,
+            track = track,
+            positionMs = 10_000L,
+            durationMs = 20_000L,
+            rate = 1f,
+        )
+        assertEquals(
+            13_400L,
+            computeRemotePositionMs(
+                state = playingState,
+                statusAtMs = 1_000L,
+                nowMs = 4_400L,
+                speakerLoading = false,
+                requestedPositionMs = 0L,
+                requestedAtMs = 0L,
+            ),
+        )
+        assertEquals(
+            20_000L,
+            computeRemotePositionMs(
+                state = playingState,
+                statusAtMs = 1_000L,
+                nowMs = 15_000L,
+                speakerLoading = false,
+                requestedPositionMs = 0L,
+                requestedAtMs = 0L,
+            ),
+        )
+        assertEquals(
+            10_000L,
+            computeRemotePositionMs(
+                state = playingState.copy(playing = false),
+                statusAtMs = 1_000L,
+                nowMs = 8_000L,
+                speakerLoading = false,
+                requestedPositionMs = 0L,
+                requestedAtMs = 0L,
+            ),
+        )
+        assertEquals(
+            10_000L,
+            computeRemotePositionMs(
+                state = playingState.copy(buffering = true),
+                statusAtMs = 1_000L,
+                nowMs = 8_000L,
+                speakerLoading = false,
+                requestedPositionMs = 0L,
+                requestedAtMs = 0L,
+            ),
+        )
+    }
+
+    @Test
+    fun `stale pre-seek State packets are ignored inside grace window and stuck speakerLoading clears`() {
+        val track = ConnectTrack(id = "track-a", title = "Song", artist = "Artist")
+        assertTrue(
+            isStaleSeekState(
+                incoming = State(active = true, playing = true, track = track, positionMs = 12_000L),
+                pendingTargetMs = 95_000L,
+                pendingTrackId = "track-a",
+                requestedAtMs = 1_000L,
+                nowMs = 1_200L,
+            ),
+        )
+        assertFalse(
+            isStaleSeekState(
+                incoming = State(active = true, playing = true, track = track, positionMs = 95_120L),
+                pendingTargetMs = 95_000L,
+                pendingTrackId = "track-a",
+                requestedAtMs = 1_000L,
+                nowMs = 1_200L,
+            ),
+        )
+        assertTrue(
+            shouldClearSpeakerLoading(
+                incomingTrackId = "other-track",
+                sentList = listOf("expected-track"),
+                sentIdx = 0,
+                nowMs = 1_500L,
+                requestedAtMs = 1_000L,
+                state = State(active = true, playing = true, track = track.copy(id = "other-track"), positionMs = 1_200L),
+            ),
+        )
     }
 }

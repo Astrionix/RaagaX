@@ -1,7 +1,6 @@
 package com.music.raaga.ui.player
 
 import android.content.Context
-import android.media.AudioManager
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -28,14 +27,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.material.icons.rounded.Waves
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.semantics.Role
-import com.music.raaga.data.settings.AppSettings
-import com.music.raaga.playback.audio.bitperfect.BitPerfectOutput
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -51,7 +42,6 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Pause
@@ -69,11 +59,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -101,17 +87,15 @@ import com.music.raaga.data.connect.AndroidConnect
 import com.music.raaga.data.connect.ConnectDeviceType
 import com.music.raaga.data.connect.ConnectPeer
 import com.music.raaga.data.connect.LanConnect
+import com.music.raaga.data.connect.OutgoingPairingStatus
 import com.music.raaga.data.connect.PairedDevice
-import com.music.raaga.playback.AudioOutputStatus
 import com.music.raaga.playback.AudioRouting
 import com.music.raaga.playback.cast.CastController
 import com.music.raaga.ui.components.CastDialog
 import com.music.raaga.ui.haptics.Haptic
 import com.music.raaga.ui.haptics.rememberHaptics
 import dev.chrisbanes.haze.HazeState
-import kotlinx.coroutines.delay
 import java.util.Locale
-import kotlin.math.roundToInt
 
 /**
  * Where the music is coming out, and how loud.
@@ -128,22 +112,16 @@ import kotlin.math.roundToInt
  * effect — see [AudioRouting].
  *
  * A [PlayerDrawer] off the bottom edge, as the rest of the app's sheets are.
- * Outputs come first and volume follows. Every available device stays visible:
- * on a phone there are usually two, so a disclosure would cost a tap merely to
- * reveal a single row.
+ * Every available output device stays visible: on a phone there are usually two,
+ * so a disclosure would cost a tap merely to reveal a single row.
  */
 @Composable
 internal fun AudioOutputSheet(
     hazeState: HazeState,
     accountName: String?,
     onDismiss: () -> Unit,
-    onOpenPipeline: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val context = LocalContext.current
-    val manager = remember(context) {
-        context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-    }
     val outputs = rememberAudioOutputs()
     val castState by CastController.state.collectAsStateWithLifecycle()
     var showCastDialog by remember { mutableStateOf(false) }
@@ -191,12 +169,6 @@ internal fun AudioOutputSheet(
                         onClick = { showCastDialog = true },
                     )
                 }
-
-                VolumeRow(manager, routeKey = outputs)
-
-                ReverbRow()
-
-                AudioPipelineRow(onClick = onOpenPipeline)
             }
         }
     }
@@ -207,188 +179,6 @@ internal fun AudioOutputSheet(
             onDismiss = { showCastDialog = false },
         )
     }
-}
-
-
-/**
- * Drills into [com.music.raaga.ui.components.AudioPipelineDialog] — the
- * subtitle is the negotiated output itself, read live off
- * [AudioOutputStatus], so the row states what's actually leaving the phone
- * before anyone taps in for the rest of the chain.
- */
-@Composable
-private fun AudioPipelineRow(onClick: () -> Unit) {
-    val haptics = rememberHaptics()
-    val outputStatus by AudioOutputStatus.current.collectAsStateWithLifecycle()
-    val subtitle = remember(outputStatus) { outputSummary(outputStatus) }
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val pressScale by animateFloatAsState(
-        targetValue = if (isPressed) 0.97f else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessMediumLow,
-        ),
-        label = "audioPipelineRowScale",
-    )
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .graphicsLayer {
-                scaleX = pressScale
-                scaleY = pressScale
-            }
-            .liquidGlassCard(active = false)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-            ) {
-                haptics.play(Haptic.Select)
-                onClick()
-            }
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(40.dp)
-                .clip(CircleShape)
-                .background(
-                    Brush.radialGradient(
-                        listOf(Color.White.copy(alpha = 0.14f), Color.White.copy(alpha = 0.04f))
-                    )
-                )
-                .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.GraphicEq,
-                contentDescription = null,
-                tint = Color.White.copy(alpha = 0.75f),
-                modifier = Modifier.size(20.dp),
-            )
-        }
-        Spacer(Modifier.width(13.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                text = stringResource(R.string.audio_pipeline),
-                style = MaterialTheme.typography.bodyLarge,
-                color = Color.White.copy(alpha = 0.85f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.labelMedium,
-                color = Color.White.copy(alpha = 0.55f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        Icon(
-            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-            contentDescription = null,
-            tint = Color.White.copy(alpha = 0.35f),
-            modifier = Modifier.size(20.dp),
-        )
-    }
-}
-
-/**
- * Quick toggle for [AppSettings.reverbEnabled] inside the audio-output sheet so it stays in sync
- * with Settings -> Playback -> Reverb and takes effect on the next audio block.
- */
-@Composable
-private fun ReverbRow() {
-    val haptics = rememberHaptics()
-    val enabled by AppSettings.reverbEnabled.collectAsStateWithLifecycle()
-    val locked by BitPerfectOutput.ready.collectAsStateWithLifecycle()
-    val interactionSource = remember { MutableInteractionSource() }
-    val toggle = { on: Boolean ->
-        haptics.play(if (on) Haptic.ToggleOn else Haptic.ToggleOff)
-        AppSettings.setReverbEnabled(on)
-    }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .alpha(if (locked) 0.38f else 1f)
-            .liquidGlassCard(active = enabled)
-            .toggleable(
-                value = enabled,
-                enabled = !locked,
-                interactionSource = interactionSource,
-                indication = null,
-                role = Role.Switch,
-                onValueChange = toggle,
-            )
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(40.dp)
-                .clip(CircleShape)
-                .background(
-                    Brush.radialGradient(
-                        listOf(
-                            Color.White.copy(alpha = if (enabled) 0.22f else 0.14f),
-                            Color.White.copy(alpha = 0.04f),
-                        )
-                    )
-                )
-                .border(1.dp, Color.White.copy(alpha = if (enabled) 0.28f else 0.18f), CircleShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Waves,
-                contentDescription = null,
-                tint = Color.White.copy(alpha = if (enabled) 1f else 0.75f),
-                modifier = Modifier.size(20.dp),
-            )
-        }
-        Spacer(Modifier.width(13.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                text = stringResource(R.string.reverb),
-                style = MaterialTheme.typography.bodyLarge.copy(
-                    fontWeight = if (enabled) FontWeight.SemiBold else FontWeight.Normal,
-                ),
-                color = Color.White.copy(alpha = if (enabled) 1f else 0.85f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = stringResource(if (locked) R.string.bit_perfect_effect_locked else R.string.reverb_subtitle),
-                style = MaterialTheme.typography.labelMedium,
-                color = Color.White.copy(alpha = 0.55f),
-                maxLines = if (locked) 2 else 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        Switch(
-            checked = enabled,
-            onCheckedChange = null,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.Black,
-                checkedTrackColor = Color.White,
-                checkedBorderColor = Color.White,
-                uncheckedThumbColor = Color.White.copy(alpha = 0.7f),
-                uncheckedTrackColor = Color.White.copy(alpha = 0.08f),
-                uncheckedBorderColor = Color.White.copy(alpha = 0.35f),
-            ),
-        )
-    }
-}
-
-/** "24-bit PCM · 48 kHz" — whichever of encoding and rate are actually known yet. */
-private fun outputSummary(status: AudioOutputStatus.Snapshot): String {
-    val encoding = AudioOutputStatus.encodingLabel(status)
-    val rate = status.actualSampleRateHz?.takeIf { it > 0 } ?: return encoding
-    val khz = "%.1f".format(Locale.ROOT, rate / 1000f).removeSuffix(".0")
-    return "$encoding · $khz kHz"
 }
 
 /**
@@ -623,89 +413,6 @@ private fun CastRow(
     }
 }
 
-/**
- * The phone's media volume, on the player's own slider rather than Material's.
- *
- * Two things move it, and only one of them announces itself. The hardware keys
- * broadcast `VOLUME_CHANGED_ACTION`, which is easy. A *route* change does not:
- * Android keeps one media volume index per output and silently swaps which one
- * is in force, so the number behind this bar changes with no event at all. Read
- * once at composition, as this was, the bar went on showing the level of the
- * device the listener had just moved away from.
- *
- * So [routeKey] — the outputs and the current choice — re-reads it, and re-reads
- * it again a beat later, because the framework swaps the index a moment after
- * the device list changes rather than in the same breath.
- */
-@Composable
-private fun VolumeRow(manager: AudioManager, routeKey: Any) {
-    var max by remember(manager) {
-        mutableIntStateOf(manager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1))
-    }
-    var level by remember(manager) {
-        mutableFloatStateOf(manager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / max)
-    }
-    var dragging by remember { mutableStateOf(false) }
-    val context = LocalContext.current
-
-    LaunchedEffect(routeKey) {
-        repeat(VOLUME_REREADS) {
-            // Never over a finger: the listener's own drag is the one source
-            // of truth this must not fight.
-            if (!dragging) {
-                max = manager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                level = manager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / max
-            }
-            delay(VOLUME_REREAD_GAP_MS)
-        }
-    }
-
-    DisposableEffect(manager) {
-        val receiver = object : android.content.BroadcastReceiver() {
-            override fun onReceive(context: Context, intent: android.content.Intent) {
-                if (dragging) return
-                level = manager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / max
-            }
-        }
-        val filter = android.content.IntentFilter(VOLUME_CHANGED_ACTION)
-        if (android.os.Build.VERSION.SDK_INT >= 33) {
-            context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
-        } else {
-            @Suppress("UnspecifiedRegisterReceiverFlag")
-            context.registerReceiver(receiver, filter)
-        }
-        onDispose { runCatching { context.unregisterReceiver(receiver) } }
-    }
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .liquidGlassCard(active = false)
-            .padding(horizontal = 16.dp, vertical = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(
-            imageVector = if (level > 0f) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
-            contentDescription = null,
-            tint = Color.White.copy(alpha = 0.6f),
-            modifier = Modifier.size(20.dp),
-        )
-        Spacer(Modifier.width(12.dp))
-        ThinSlider(
-            value = level,
-            onValueChange = {
-                dragging = true
-                level = it
-                manager.setStreamVolume(AudioManager.STREAM_MUSIC, (it * max).roundToInt(), 0)
-            },
-            onValueChangeFinished = { dragging = false },
-            idleHeight = 6.dp,
-            activeHeight = 10.dp,
-            modifier = Modifier.weight(1f),
-        )
-    }
-}
-
 private fun iconFor(kind: AudioRouting.Kind): ImageVector = when (kind) {
     AudioRouting.Kind.PHONE -> Icons.Rounded.PhoneAndroid
     AudioRouting.Kind.WIRED -> Icons.Rounded.Headphones
@@ -714,13 +421,6 @@ private fun iconFor(kind: AudioRouting.Kind): ImageVector = when (kind) {
     AudioRouting.Kind.HDMI -> Icons.Rounded.Tv
     AudioRouting.Kind.OTHER -> Icons.Rounded.Speaker
 }
-
-/** Not in the SDK as a constant, but this is the action AudioManager broadcasts. */
-private const val VOLUME_CHANGED_ACTION = "android.media.VOLUME_CHANGED_ACTION"
-
-/** How many times the level is re-read after a route change, and how far apart. */
-private const val VOLUME_REREADS = 4
-private const val VOLUME_REREAD_GAP_MS = 250L
 
 private val ConnectGreen = Color(0xFF1DB954)
 
@@ -740,6 +440,9 @@ private fun RaagaConnectSection(
     val speakerVolume by connectManager.speakerVolume.collectAsStateWithLifecycle()
     val localDeviceName by connectManager.name.collectAsStateWithLifecycle()
     val boundPort by connectManager.boundPort.collectAsStateWithLifecycle()
+    val cloudConnected by connectManager.cloudConnected.collectAsStateWithLifecycle()
+    val cloudPairCode by connectManager.cloudPairCode.collectAsStateWithLifecycle()
+    val outgoingPairing by connectManager.outgoingPairing.collectAsStateWithLifecycle()
     val addressHint by androidx.compose.runtime.produceState<String?>(null, enabled, boundPort) {
         value = if (!enabled || boundPort <= 0) {
             null
@@ -749,25 +452,39 @@ private fun RaagaConnectSection(
             }
         }
     }
-    // Observe configs so installing an addon from a PC flips it to "Added" immediately.
+    // Observe configs so installing an addon from a peer flips it to "Added" immediately.
     @Suppress("UNUSED_VARIABLE")
     val sources by com.music.raaga.data.sources.SourceRegistry.configs.collectAsStateWithLifecycle()
 
     var isEditingName by remember { mutableStateOf(false) }
     var editedName by remember(localDeviceName) { mutableStateOf(localDeviceName) }
+    var cloudCodeInput by remember { mutableStateOf("") }
 
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text(
-            text = "CONNECT TO PC (LAN)",
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Bold,
-            color = Color.White.copy(alpha = 0.5f),
-            letterSpacing = 1.2.sp,
-            modifier = Modifier.padding(horizontal = 2.dp),
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "CONNECT TO DEVICES",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = Color.White.copy(alpha = 0.5f),
+                letterSpacing = 1.2.sp,
+            )
+            if (enabled) {
+                Text(
+                    text = if (cloudConnected) "LAN + Cloud" else "LAN",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (cloudConnected) ConnectGreen else Color.White.copy(alpha = 0.45f),
+                )
+            }
+        }
 
         // Active remote PC banner or local phone card
         if (activeRemote != null) {
@@ -1020,7 +737,11 @@ private fun RaagaConnectSection(
                     val hint = addressHint
                     if (!enabled || hint == null) {
                         Text(
-                            text = if (!enabled) "Connect to PC is turned off" else "Listening on LAN (E2EE WebSocket)",
+                            text = when {
+                                !enabled -> "Connect is turned off"
+                                cloudConnected -> "LAN + Cloud online"
+                                else -> "Listening on LAN (E2EE WebSocket)"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = if (enabled) ConnectGreen else Color.White.copy(alpha = 0.5f),
                             maxLines = 1,
@@ -1076,32 +797,205 @@ private fun RaagaConnectSection(
             }
         }
 
-        if (paired.isEmpty()) {
-            Row(
+        if (enabled && activeRemote == null) {
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(ROW_SHAPE)
-                    .background(Color.White.copy(alpha = 0.04f))
+                    .liquidGlassCard()
                     .padding(horizontal = 14.dp, vertical = 11.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Cast,
-                    contentDescription = null,
-                    tint = Color.White.copy(alpha = 0.4f),
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.width(10.dp))
-                Text(
-                    text = "Open Raaga Desktop on the same Wi-Fi or hotspot and click Pair. A 6-digit confirmation alert will appear here.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.6f),
-                )
+                if (cloudPairCode != null) {
+                    val c = cloudPairCode!!
+                    val formatted = if (c.length == 6) "${c.substring(0, 3)} ${c.substring(3)}" else c
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = formatted,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = ConnectGreen,
+                                letterSpacing = 3.sp,
+                            )
+                            Text(
+                                text = "Enter on another device to pair via Cloud",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.6f),
+                            )
+                        }
+                        Text(
+                            text = "Hide",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White.copy(alpha = 0.75f),
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.1f))
+                                .clickable { connectManager.dismissCloudPairCode() }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                        )
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        BasicTextField(
+                            value = cloudCodeInput,
+                            onValueChange = { raw ->
+                                cloudCodeInput = raw.filter { it.isDigit() }.take(6)
+                            },
+                            textStyle = TextStyle(
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 2.sp,
+                            ),
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            decorationBox = { inner ->
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Color.White.copy(alpha = 0.08f))
+                                        .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(8.dp))
+                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                ) {
+                                    if (cloudCodeInput.isEmpty()) {
+                                        Text(
+                                            text = "6-digit Cloud code",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color.White.copy(alpha = 0.45f),
+                                        )
+                                    }
+                                    inner()
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                        val canPair = cloudCodeInput.length == 6
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(if (canPair) ConnectGreen else Color.White.copy(alpha = 0.1f))
+                                .clickable(enabled = canPair) {
+                                    haptics.play(Haptic.Select)
+                                    val code = cloudCodeInput
+                                    cloudCodeInput = ""
+                                    connectManager.pairViaCloudCode(code)
+                                }
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "Pair",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (canPair) Color.Black else Color.White.copy(alpha = 0.5f),
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(ConnectGreen.copy(alpha = 0.18f))
+                                .clickable {
+                                    haptics.play(Haptic.Select)
+                                    connectManager.requestCloudPairCode()
+                                }
+                                .padding(horizontal = 11.dp, vertical = 7.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "Get code",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = ConnectGreen,
+                            )
+                        }
+                    }
+                }
+
+                outgoingPairing?.let { p ->
+                    val sasFormatted = p.code?.let { if (it.length == 6) "${it.substring(0, 3)} ${it.substring(3)}" else it }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color.White.copy(alpha = 0.05f))
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = when (p.status) {
+                                    OutgoingPairingStatus.CONNECTING -> "Connecting to ${p.name}..."
+                                    OutgoingPairingStatus.WAITING -> "Confirm $sasFormatted on ${p.name}"
+                                    OutgoingPairingStatus.PAIRED -> "Paired with ${p.name}"
+                                    OutgoingPairingStatus.DECLINED -> "Declined by ${p.name}"
+                                    OutgoingPairingStatus.FAILED -> p.message ?: "Cloud pairing failed"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (p.status == OutgoingPairingStatus.FAILED || p.status == OutgoingPairingStatus.DECLINED) {
+                                    Color(0xFFFF6B6B)
+                                } else {
+                                    ConnectGreen
+                                },
+                            )
+                        }
+                        Text(
+                            text = if (p.status == OutgoingPairingStatus.CONNECTING || p.status == OutgoingPairingStatus.WAITING) "Cancel" else "Dismiss",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.7f),
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.1f))
+                                .clickable { connectManager.cancelOutgoingPairing() }
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        val onlineDevices = remember(paired, peers) {
+            paired.mapNotNull { device: PairedDevice ->
+                peers.firstOrNull { it.id == device.id }?.let { peer -> device to peer }
+            }
+        }
+        if (onlineDevices.isEmpty()) {
+            if (paired.isEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(ROW_SHAPE)
+                        .background(Color.White.copy(alpha = 0.04f))
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Cast,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.4f),
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = "Pair on the same Wi-Fi/hotspot or enter a 6-digit Cloud code above to connect any Android, Desktop, TV, or Web device.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White.copy(alpha = 0.6f),
+                    )
+                }
             }
         } else {
-            paired.forEach { device: PairedDevice ->
-                val peer = peers.firstOrNull { it.id == device.id }
-                val isOnline = peer != null
+            onlineDevices.forEach { (device, peer) ->
                 val isActive = activeRemote?.id == device.id
                 Column(
                     modifier = Modifier
@@ -1110,7 +1004,7 @@ private fun RaagaConnectSection(
                             active = isActive,
                             accentBorder = if (isActive) ConnectGreen else null,
                         )
-                        .clickable(enabled = isOnline && !isActive) {
+                        .clickable(enabled = !isActive) {
                             haptics.play(Haptic.Select)
                             connectManager.selectPeer(device.id)
                         }
@@ -1122,7 +1016,7 @@ private fun RaagaConnectSection(
                             modifier = Modifier
                                 .size(36.dp)
                                 .clip(CircleShape)
-                                .background(if (isOnline) ConnectGreen.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.06f)),
+                                .background(ConnectGreen.copy(alpha = 0.18f)),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
@@ -1132,30 +1026,34 @@ private fun RaagaConnectSection(
                                     Icons.Rounded.Tv
                                 },
                                 contentDescription = null,
-                                tint = if (isOnline) ConnectGreen else Color.White.copy(alpha = 0.4f),
+                                tint = ConnectGreen,
                                 modifier = Modifier.size(18.dp),
                             )
                         }
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(
-                                text = peer?.name ?: device.name,
+                                text = peer.name,
                                 style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = if (isOnline) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (isOnline) Color.White else Color.White.copy(alpha = 0.6f),
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = when {
-                                    isActive -> "Playing here (remote active)"
-                                    peer != null -> peer.state?.track?.takeIf { peer.state.active }
+                                text = if (isActive) {
+                                    "Playing here (remote active)"
+                                } else {
+                                    peer.state?.track?.takeIf { peer.state.active }
                                         ?.let { "Playing ${it.title} • Tap to control" }
-                                        ?: "Connected on LAN • Tap to play here"
-                                    else -> "Not on this network"
+                                        ?: if (peer.viaCloud) {
+                                            "Online via Cloud • Tap to play here"
+                                        } else {
+                                            "Connected on LAN • Tap to play here"
+                                        }
                                 },
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (isOnline) ConnectGreen else Color.White.copy(alpha = 0.4f),
+                                color = ConnectGreen,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -1179,7 +1077,7 @@ private fun RaagaConnectSection(
                         }
                     }
 
-                    val addons = peer?.addons.orEmpty()
+                    val addons = peer.addons.orEmpty()
                     if (addons.isNotEmpty()) {
                         addons.forEach { addon ->
                             Row(

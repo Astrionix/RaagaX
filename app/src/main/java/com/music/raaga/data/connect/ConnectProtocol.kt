@@ -28,6 +28,9 @@ object ConnectProtocol {
     const val DEFAULT_PORT = 47232
     const val PATH = "/connect"
 
+    const val CLOUD_DEFAULT_SERVER = "https://raaga.astrionix.online"
+    const val CLOUD_WS_PATH = "/ws/connect"
+
     /** Queue window sent ahead of the playing track. */
     const val QUEUE_AHEAD = 150
     /** Queue window sent behind the playing track. */
@@ -99,6 +102,7 @@ data class ConnectPeer(
     val form: String,
     val paired: Boolean = true,
     val connected: Boolean = true,
+    val viaCloud: Boolean = false,
     val state: State? = null,
     /** Monotonic timestamp (ms) when [state] arrived, used to extrapolate playhead. */
     val stateAt: Long = 0L,

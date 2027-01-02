@@ -2221,6 +2221,7 @@ fun RaagaDesktopApp() {
     val playback by playbackEngine.state.collectAsState()
     val activeRemoteDeviceState by DesktopConnect.manager.activeRemoteDevice.collectAsState()
     val remoteStatusState by DesktopConnect.manager.remoteStatus.collectAsState()
+    val remoteStatusSeq by DesktopConnect.manager.remoteStatusSeq.collectAsState()
 
     val effectiveSong = remember(selectedSong, activeRemoteDeviceState, remoteStatusState?.track) {
         if (activeRemoteDeviceState != null && remoteStatusState?.track != null) {
@@ -2262,25 +2263,33 @@ fun RaagaDesktopApp() {
         }
     }
     LaunchedEffect(
-        activeRemoteDeviceState,
+        activeRemoteDeviceState?.id,
+        remoteStatusSeq,
         remoteStatusState?.playing,
+        remoteStatusState?.buffering,
         remoteStatusState?.positionMs,
         remoteStatusState?.durationMs,
+        remoteStatusState?.rate,
         remoteStatusState?.track?.id,
     ) {
         if (activeRemoteDeviceState != null && remoteStatusState != null) {
             val status = remoteStatusState!!
             val basePos = status.positionMs
             val baseTime = System.currentTimeMillis()
-            val isPlaying = status.playing
-            val duration = status.durationMs
+            val isAdvancing = status.playing && !status.buffering
+            val rate = status.rate.takeIf { it > 0f } ?: 1f
+            val duration = status.durationMs.takeIf { it > 0L } ?: (status.track?.durationMs ?: 0L)
+            val prevPos = playerPosition.positionMs
             playerPosition.report(basePos, System.nanoTime())
-            playerPosition.advancing = isPlaying
-            if (isPlaying) {
+            if (kotlin.math.abs(basePos - prevPos) > 1_250L) {
+                playerPosition.seeks += 1
+            }
+            playerPosition.advancing = isAdvancing
+            if (isAdvancing) {
                 while (isActive) {
-                    delay(250)
-                    val elapsed = System.currentTimeMillis() - baseTime
-                    val estimatedPos = if (duration > 0) {
+                    delay(200L)
+                    val elapsed = ((System.currentTimeMillis() - baseTime) * rate).toLong()
+                    val estimatedPos = if (duration > 0L) {
                         (basePos + elapsed).coerceAtMost(duration)
                     } else {
                         basePos + elapsed
@@ -3645,8 +3654,10 @@ fun RaagaDesktopApp() {
     fun seekPlayer(target: Long) {
         val remote = DesktopConnect.manager.activeRemoteDevice.value
         if (remote != null) {
-            playerPosition.report(target, System.nanoTime())
-            DesktopConnect.manager.sendSeek(target)
+            val clamped = target.coerceAtLeast(0L)
+            playerPosition.report(clamped, System.nanoTime())
+            playerPosition.seeks += 1
+            DesktopConnect.manager.sendSeek(clamped)
             return
         }
         if (DesktopListenTogether.state.value.controlsLocked) return
@@ -4519,6 +4530,43 @@ fun RaagaDesktopApp() {
 
                     if (overlays.connectDevice) {
                         DesktopConnectDialog(onDismiss = { overlays.connectDevice = false })
+                    }
+
+                    val pendingDesktopPair by DesktopConnect.manager.incomingPairing.collectAsState()
+                    pendingDesktopPair?.let { req ->
+                        val formatted = if (req.code.length == 6) "${req.code.substring(0, 3)} ${req.code.substring(3)}" else req.code
+                        AlertDialog(
+                            onDismissRequest = { DesktopConnect.manager.declinePairing() },
+                            containerColor = Color(0xFF181A1F),
+                            titleContentColor = Color.White,
+                            textContentColor = Color.White,
+                            title = { Text("Pair with ${req.name}?", fontWeight = FontWeight.Bold) },
+                            text = {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        "Confirm that this 6-digit code appears on ${req.name} (${req.platform}):",
+                                        color = Color(0xFFBFC3CC),
+                                    )
+                                    Text(
+                                        text = formatted,
+                                        style = MaterialTheme.typography.headlineMedium,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color(0xFF1DB954),
+                                        letterSpacing = 4.sp,
+                                    )
+                                }
+                            },
+                            confirmButton = {
+                                TextButton(onClick = { DesktopConnect.manager.acceptPairing() }) {
+                                    Text("Pair", color = Color(0xFF1DB954), fontWeight = FontWeight.Bold)
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { DesktopConnect.manager.declinePairing() }) {
+                                    Text("Decline", color = DesktopSecondary)
+                                }
+                            },
+                        )
                     }
 
                     if (overlays.spotifySync) {

@@ -6,7 +6,9 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
+import androidx.compose.runtime.LaunchedEffect
 import androidx.core.view.WindowCompat
+import com.music.raaga.data.connect.AndroidConnect
 import com.music.raaga.data.listentogether.JamInviteLink
 import com.music.raaga.playback.MusicLink
 import com.music.raaga.playback.PlayerDeepLink
@@ -31,6 +33,7 @@ class TvActivity : ComponentActivity() {
 
         // Attach TV Refresh Rate and Display Controller
         TvRefreshRateController.attach(this)
+        AndroidConnect.appContext = applicationContext
 
         // Make window full edge-to-edge for 1080p/4K television screens
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -43,6 +46,13 @@ class TvActivity : ComponentActivity() {
                 RaagaTheme(darkTheme = true) {
                     val mediaController = rememberMediaController()
                     val playerState = rememberPlayerState(mediaController)
+
+                    LaunchedEffect(mediaController) {
+                        AndroidConnect.controller = mediaController
+                        if (mediaController != null) {
+                            AndroidConnect.start()
+                        }
+                    }
 
                     TvApp(
                         viewModel = viewModel,
