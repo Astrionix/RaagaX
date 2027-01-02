@@ -122,6 +122,10 @@ class JamInviteLinkTest {
         val invite2 = JamInviteLink.parseInvite("https://raagax.onrender.com/invite/XYZ999")
         assertEquals("XYZ999", invite2?.code)
         assertEquals("https://raagax.onrender.com", invite2?.serverUrl)
+
+        val invite3 = JamInviteLink.parseInvite("https://raaga.astrionix.online/invite/BKUP01")
+        assertEquals("BKUP01", invite3?.code)
+        assertEquals("https://raaga.astrionix.online", invite3?.serverUrl)
     }
 
     @Test
@@ -612,15 +616,15 @@ class JamInviteLinkTest {
     }
 
     @Test
-    fun `default server pool uses single Render server with no fallbacks`() {
+    fun `default server pool puts Render primary first and Astrionix backup second`() {
         assertEquals(
             "Primary server must be https://raagax.onrender.com",
             "https://raagax.onrender.com",
             ListenTogether.defaultServer,
         )
         assertEquals(
-            "Default server pool must contain only the single Render server without fallbacks",
-            listOf("https://raagax.onrender.com"),
+            "Default server pool must contain Render primary and https://raaga.astrionix.online backup",
+            listOf("https://raagax.onrender.com", "https://raaga.astrionix.online"),
             ListenTogether.defaultServers,
         )
     }

@@ -36,13 +36,13 @@ class DesktopListenTogetherTest {
     }
 
     @Test
-    fun `default server pool uses single Render server with no fallbacks`() {
+    fun `default server pool puts Render primary first and Astrionix backup second`() {
         assertEquals(
             "https://raagax.onrender.com",
             DesktopListenTogether.DEFAULT_SERVER,
         )
         assertEquals(
-            listOf("https://raagax.onrender.com"),
+            listOf("https://raagax.onrender.com", "https://raaga.astrionix.online"),
             DesktopListenTogether.defaultServers,
         )
 

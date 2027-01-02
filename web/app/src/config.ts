@@ -12,8 +12,8 @@ export const config = {
   discordCommunityUrl: import.meta.env.VITE_DISCORD_COMMUNITY_URL || 'https://discord.gg/yGV2HqhSk',
   /** Raaga's Listen Together primary server. */
   partyServerUrl: import.meta.env.VITE_PARTY_SERVER_URL || 'https://raagax.onrender.com',
-  /** Optional backup servers (disabled by default so all clients stay on one server). */
-  partyBackupServerUrls: (import.meta.env.VITE_PARTY_BACKUP_SERVER_URLS || '')
+  /** Secondary backup servers for automatic failover when primary is unavailable. */
+  partyBackupServerUrls: (import.meta.env.VITE_PARTY_BACKUP_SERVER_URLS || 'https://raaga.astrionix.online')
     .split(',')
     .map((s: string) => s.trim())
     .filter(Boolean),

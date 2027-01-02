@@ -55,7 +55,7 @@ val listenTogetherServer: String = (
 val listenTogetherBackupServers: String = (
     localProps.getProperty("LISTEN_TOGETHER_BACKUP_SERVERS")
         ?: System.getenv("LISTEN_TOGETHER_BACKUP_SERVERS")
-        ?: ""
+        ?: "https://raaga.astrionix.online"
     ).trim()
 
 val losslessUserAgent: String = (

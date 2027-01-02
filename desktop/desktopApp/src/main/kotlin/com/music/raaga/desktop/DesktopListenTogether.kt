@@ -122,6 +122,7 @@ internal object DesktopListenTogether {
 
     internal val MANAGED_DEFAULT_SERVERS: List<String> = listOf(
         "https://raagax.onrender.com",
+        "https://raaga.astrionix.online",
     )
 
     private val DEPRECATED_CUSTOM_SERVERS: Set<String> = setOf(

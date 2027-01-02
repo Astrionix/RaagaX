@@ -397,7 +397,7 @@ object ListenTogether {
                 }
             }
         }
-    }.ifEmpty { listOf("https://raagax.onrender.com") }
+    }.ifEmpty { listOf("https://raagax.onrender.com", "https://raaga.astrionix.online") }
 
     val defaultServer: String = defaultServers.first()
 

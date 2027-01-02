@@ -126,7 +126,10 @@ describe('invites', () => {
     expect(inviteUrl('AB12CD', 'https://jam.example.com/')).toBe('https://jam.example.com/invite/AB12CD');
   });
 
-  it('uses single Render server with no fallback backups', () => {
-    expect(DEFAULT_SERVERS).toEqual(['https://raagax.onrender.com']);
+  it('puts Render primary first and Astrionix server second as backup', () => {
+    expect(DEFAULT_SERVERS).toEqual([
+      'https://raagax.onrender.com',
+      'https://raaga.astrionix.online',
+    ]);
   });
 });
