@@ -1,0 +1,48 @@
+services:
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy noeviction
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+
+  raaga-jam:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+    environment:
+      PORT: "8000"
+      JAM_TRUST_PROXY: "true"
+      JAM_MAX_PARTIES: "500"
+      JAM_MAX_MEMBERS: "5"
+      JAM_CREATE_RATE_PER_MINUTE: "5"
+      JAM_REDIS_URL: "redis://redis:6379/0"
+    expose:
+      - "8000"
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - raaga-jam
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      JAM_DOMAIN: "${JAM_DOMAIN:-sync.example.com}"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  redis_data:
+  caddy_data:
+  caddy_config:

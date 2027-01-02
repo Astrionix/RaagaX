@@ -696,3 +696,104 @@ func TestCrossDeviceCloudJoinAndControlFlow(t *testing.T) {
 		t.Errorf("Listener B auth failed after restart: %v", errB)
 	}
 }
+
+func TestCreatePartyPersistsHostAndSettingsImmediately(t *testing.T) {
+	ts := setupTestServer()
+	defer ts.Close()
+
+	autoplay := false
+	body, _ := json.Marshal(map[string]interface{}{
+		"userId":          "u_persist",
+		"deviceId":        "d_persist",
+		"displayName":     "Host Persist",
+		"autoplayEnabled": autoplay,
+	})
+	res, err := http.Post(ts.URL+"/api/parties", "application/json", bytes.NewReader(body))
+	if err != nil || res.StatusCode != http.StatusCreated {
+		t.Fatalf("create party failed: status=%v err=%v", res.StatusCode, err)
+	}
+	var resp map[string]interface{}
+	_ = json.NewDecoder(res.Body).Decode(&resp)
+	code, _ := resp["code"].(string)
+	token, _ := resp["token"].(string)
+	t.Cleanup(func() { store.Drop(code) })
+
+	// Wipe RAM cache immediately after create without any join or control frames
+	store.ClearCacheForTest()
+
+	reloaded, err := store.Get(code)
+	if err != nil {
+		t.Fatalf("failed to reload newly created party after restart: %v", err)
+	}
+	reloaded.Lock()
+	m, authErr := reloaded.Authenticate(token)
+	ap := reloaded.Playback.AutoplayEnabled
+	reloaded.Unlock()
+	if authErr != nil || m == nil || !m.IsHost {
+		t.Fatalf("host token did not persist cleanly on create: member=%v err=%v", m, authErr)
+	}
+	if ap {
+		t.Fatalf("expected AutoplayEnabled=false to persist immediately on create")
+	}
+}
+
+func TestMaintenanceTickSweepsPresenceCounts(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/presence", handlePresenceCounts)
+	mux.HandleFunc("POST /api/presence", handlePresencePing)
+	ts := httptest.NewServer(corsMiddleware(mux))
+	defer ts.Close()
+
+	postPing := func(id, platform string) {
+		b, _ := json.Marshal(map[string]interface{}{"id": id, "platform": platform, "open": true})
+		r, err := http.Post(ts.URL+"/api/presence", "application/json", bytes.NewReader(b))
+		if err != nil || r.StatusCode != http.StatusOK {
+			t.Fatalf("ping failed: %v", err)
+		}
+	}
+	postPing("11111111-1111-1111-1111-111111111111", "android")
+	postPing("22222222-2222-2222-2222-222222222222", "pc")
+
+	runMaintenanceTick(time.Now().UnixMilli())
+
+	res, err := http.Get(ts.URL + "/api/presence")
+	if err != nil || res.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/presence failed: %v", err)
+	}
+	var counts map[string]interface{}
+	_ = json.NewDecoder(res.Body).Decode(&counts)
+	if counts["online"] != float64(2) || counts["android"] != float64(1) || counts["pc"] != float64(1) {
+		t.Fatalf("unexpected presence counts after tick sweep: %v", counts)
+	}
+}
+
+func TestClientIPProxyHeaders(t *testing.T) {
+	origTrust := config.TrustProxy
+	t.Cleanup(func() { config.TrustProxy = origTrust })
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = "10.0.0.5:4321"
+	req.Header.Set("X-Forwarded-For", "198.51.100.1, 10.0.0.2")
+	req.Header.Set("X-Real-IP", "203.0.113.7")
+	req.Header.Set("CF-Connecting-IP", "203.0.113.99")
+
+	config.TrustProxy = false
+	if got := clientIP(req); got != "10.0.0.5" {
+		t.Fatalf("TrustProxy=false clientIP=%q, want 10.0.0.5", got)
+	}
+
+	config.TrustProxy = true
+	if got := clientIP(req); got != "203.0.113.99" {
+		t.Fatalf("TrustProxy=true CF clientIP=%q, want 203.0.113.99", got)
+	}
+
+	req.Header.Del("CF-Connecting-IP")
+	if got := clientIP(req); got != "203.0.113.7" {
+		t.Fatalf("TrustProxy=true X-Real-IP clientIP=%q, want 203.0.113.7", got)
+	}
+
+	req.Header.Del("X-Real-IP")
+	if got := clientIP(req); got != "198.51.100.1" {
+		t.Fatalf("TrustProxy=true XFF clientIP=%q, want 198.51.100.1", got)
+	}
+}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,9 +12,13 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"os/signal"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -42,7 +47,10 @@ var (
 )
 
 func main() {
-	go startHeartbeatTicker()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	go startHeartbeatTicker(ctx)
 
 	mux := http.NewServeMux()
 
@@ -77,8 +85,31 @@ func main() {
 		WriteTimeout:      20 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
-	if err := server.ListenAndServe(); err != nil {
-		log.Fatalf("Server stopped: %v", err)
+
+	errCh := make(chan error, 1)
+	go func() {
+		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+		close(errCh)
+	}()
+
+	select {
+	case err := <-errCh:
+		if err != nil {
+			log.Fatalf("Server stopped: %v", err)
+		}
+	case <-ctx.Done():
+		log.Printf("Shutdown signal received; closing WebSocket sessions and saving state...")
+		hubInst.CloseAll("server shutting down")
+		store.SaveAll()
+		_ = store.Close()
+
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			log.Printf("Graceful HTTP shutdown error: %v", err)
+		}
 	}
 }
 
@@ -150,6 +181,11 @@ func (l *ipRateLimiter) Allow(ip string) bool {
 
 func clientIP(r *http.Request) string {
 	if config.TrustProxy {
+		for _, header := range []string{"CF-Connecting-IP", "X-Real-IP"} {
+			if ip := strings.TrimSpace(r.Header.Get(header)); ip != "" {
+				return ip
+			}
+		}
 		if forwarded := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-For"), ",")[0]); forwarded != "" {
 			return forwarded
 		}
@@ -223,17 +259,29 @@ func handleRoot(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	counts := presenceTracker.Counts()
 	jsonResponse(w, http.StatusOK, map[string]interface{}{
 		"service":    "raaga-listen-together",
 		"maxMembers": config.MaxMembers,
+		"maxParties": config.MaxParties,
 		"parties":    store.Len(),
+		"sockets":    hubInst.ConnectionCount(),
+		"online":     counts.Online,
+		"goroutines": runtime.NumGoroutine(),
+		"allocBytes": ms.Alloc,
 		"serverMs":   clock.NowMs(),
 	})
 }
 
 func handleHealthz(w http.ResponseWriter, r *http.Request) {
+	counts := presenceTracker.Counts()
 	jsonResponse(w, http.StatusOK, map[string]interface{}{
 		"ok":       true,
+		"parties":  store.Len(),
+		"sockets":  hubInst.ConnectionCount(),
+		"online":   counts.Online,
 		"serverMs": clock.NowMs(),
 	})
 }
@@ -295,6 +343,7 @@ func handleCreateParty(w http.ResponseWriter, r *http.Request) {
 	token := m.Token
 	code := p.Code
 	p.Unlock()
+	store.Save(p)
 
 	jsonResponse(w, http.StatusCreated, map[string]interface{}{
 		"code":  code,
@@ -657,7 +706,7 @@ var inviteTemplate = template.Must(template.New("invite").Parse(`<!DOCTYPE html>
             <a id="joinBtn" href="{{.IntentURI}}" class="btn">Join Party in Raaga</a>
             <p class="footer-note">
                 Didn’t open automatically? Tap the button above.<br>
-                Don't have Raaga yet? <a href="https://github.com/raaga/Raaga/releases" target="_blank" rel="noopener">Download it here</a>.
+                Don't have Raaga yet? <a href="https://github.com/Astrionix/RaagaX/releases" target="_blank" rel="noopener">Download it here</a>.
             </p>
             <script>
                 var intentUri = {{.IntentURI}};
@@ -790,6 +839,9 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	}
 	conn.SetReadLimit(config.WebSocketMaxBytes)
 	_ = conn.SetReadDeadline(time.Now().Add(time.Duration(config.ConnectionIdleMs) * time.Millisecond))
+	conn.SetPongHandler(func(string) error {
+		return conn.SetReadDeadline(time.Now().Add(time.Duration(config.ConnectionIdleMs) * time.Millisecond))
+	})
 
 	sc := hubInst.Attach(p.Code, member.MemberId, conn)
 	defer func() {
@@ -804,6 +856,7 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		p.MarkConnected(member, false)
 		mFrame := membersFrame(p)
 		p.Unlock()
+		store.Save(p)
 
 		hubInst.Broadcast(p.Code, mFrame, "")
 	}()
@@ -824,6 +877,7 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	}
 	membersF := membersFrame(p)
 	p.Unlock()
+	store.Save(p)
 
 	_ = sc.WriteJSON(welcome)
 	hubInst.Broadcast(p.Code, membersF, "")
@@ -1145,12 +1199,11 @@ func applyControl(p *party.Party, member *party.Member, action string, frame map
 		if !member.IsHost { return false, "host_only", "Only the host can remove listeners." }
 		if targetID == "" || targetID == member.MemberId { return false, "invalid_member", "Choose another listener to remove." }
 		if p.Remove(targetID) == nil { return false, "not_found", "That listener is no longer in this party." }
-		hubInst.Send(p.Code, targetID, map[string]interface{}{
+		hubInst.KickMember(p.Code, targetID, map[string]interface{}{
 			"type":    protocol.FrameBye,
 			"reason":  "kicked",
 			"message": "The host removed you from this party.",
 		})
-		hubInst.CloseMember(p.Code, targetID)
 		return true, "", ""
 
 	default:
@@ -1226,7 +1279,7 @@ func membersFrame(p *party.Party) map[string]interface{} {
 
 // Background Heartbeat Ticker
 
-func startHeartbeatTicker() {
+func startHeartbeatTicker(ctx context.Context) {
 	interval := time.Duration(config.StateHeartbeatMs) * time.Millisecond
 	if interval < 1*time.Second {
 		interval = 1 * time.Second
@@ -1234,52 +1287,63 @@ func startHeartbeatTicker() {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
-	for range ticker.C {
-		now := clock.NowMs()
-		for _, p := range store.All() {
-			if len(hubInst.MembersOnline(p.Code)) > 0 {
-				p.Lock()
-				var qf map[string]interface{}
-				if p.Playback.IsPlaying && p.Playback.Track != nil && p.Playback.Track.DurationMs != nil && *p.Playback.Track.DurationMs > 0 {
-					elapsed := now - p.Playback.AnchorMs
-					if elapsed < 0 {
-						elapsed = 0
-					}
-					pos := p.Playback.PositionMs + elapsed
-					if pos >= *p.Playback.Track.DurationMs+2500 {
-						if p.Playback.Step(nil, 1, nil) {
-							p.Touch()
-							qf = queueFrame(p)
-						}
-					}
-				}
-				sf := stateFrame(p)
-				p.Unlock()
-				if qf != nil {
-					hubInst.Broadcast(p.Code, qf, "")
-				}
-				hubInst.Broadcast(p.Code, sf, "")
-			}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			runMaintenanceTick(clock.NowMs())
 		}
+	}
+}
 
-		changed := store.Sweep(now)
-		for _, p := range changed {
+func runMaintenanceTick(now int64) {
+	for _, p := range store.All() {
+		if len(hubInst.MembersOnline(p.Code)) > 0 {
 			p.Lock()
-			mf := membersFrame(p)
-			p.Unlock()
-			hubInst.Broadcast(p.Code, mf, "")
-		}
-
-		activeCodes := hubInst.ActiveCodes()
-		liveParties := store.All()
-		liveMap := make(map[string]bool)
-		for _, lp := range liveParties {
-			liveMap[lp.Code] = true
-		}
-		for _, code := range activeCodes {
-			if !liveMap[code] {
-				hubInst.DropParty(code)
+			var qf map[string]interface{}
+			if p.Playback.IsPlaying && p.Playback.Track != nil && p.Playback.Track.DurationMs != nil && *p.Playback.Track.DurationMs > 0 {
+				elapsed := now - p.Playback.AnchorMs
+				if elapsed < 0 {
+					elapsed = 0
+				}
+				pos := p.Playback.PositionMs + elapsed
+				if pos >= *p.Playback.Track.DurationMs+2500 {
+					if p.Playback.Step(nil, 1, nil) {
+						p.Touch()
+						qf = queueFrame(p)
+					}
+				}
 			}
+			sf := stateFrame(p)
+			p.Unlock()
+			if qf != nil {
+				store.Save(p)
+				hubInst.Broadcast(p.Code, qf, "")
+			}
+			hubInst.Broadcast(p.Code, sf, "")
+		}
+	}
+
+	changed := store.Sweep(now)
+	for _, p := range changed {
+		p.Lock()
+		mf := membersFrame(p)
+		p.Unlock()
+		hubInst.Broadcast(p.Code, mf, "")
+	}
+
+	presenceTracker.Sweep(now)
+
+	activeCodes := hubInst.ActiveCodes()
+	liveParties := store.All()
+	liveMap := make(map[string]bool, len(liveParties))
+	for _, lp := range liveParties {
+		liveMap[lp.Code] = true
+	}
+	for _, code := range activeCodes {
+		if !liveMap[code] {
+			hubInst.DropParty(code)
 		}
 	}
 }

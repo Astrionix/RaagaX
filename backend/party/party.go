@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"sort"
 	"sync"
+	"time"
 
 	"raaga/backend/clock"
 	"raaga/backend/codes"
@@ -762,8 +763,34 @@ func (s *PartyStore) Backend() StoreBackend {
 
 func (s *PartyStore) Save(p *Party) {
 	if s.backend != nil && p != nil {
-		_ = s.backend.SaveParty(context.Background(), p)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = s.backend.SaveParty(ctx, p)
 	}
+}
+
+// SaveAll flushes all live in-memory parties to the persistence backend.
+func (s *PartyStore) SaveAll() {
+	if s.backend == nil {
+		return
+	}
+	s.mu.RLock()
+	snapshot := make([]*Party, 0, len(s.parties))
+	for _, p := range s.parties {
+		snapshot = append(snapshot, p)
+	}
+	s.mu.RUnlock()
+
+	for _, p := range snapshot {
+		s.Save(p)
+	}
+}
+
+func (s *PartyStore) Close() error {
+	if s.backend != nil {
+		return s.backend.Close()
+	}
+	return nil
 }
 
 func (s *PartyStore) Len() int {
@@ -920,9 +947,8 @@ func (s *PartyStore) FindDiscoverable(clientIP string) []DiscoverableParty {
 
 func (s *PartyStore) Sweep(now int64) []*Party {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	var changed []*Party
+	var expiredCodes []string
 	for code, party := range s.parties {
 		party.Lock()
 		gone := party.ExpiredMembers(now)
@@ -934,10 +960,23 @@ func (s *PartyStore) Sweep(now int64) []*Party {
 
 		if expired {
 			delete(s.parties, code)
+			expiredCodes = append(expiredCodes, code)
 			continue
 		}
 		if len(gone) > 0 {
 			changed = append(changed, party)
+		}
+	}
+	s.mu.Unlock()
+
+	if s.backend != nil {
+		for _, code := range expiredCodes {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_ = s.backend.DeleteParty(ctx, code)
+			cancel()
+		}
+		for _, p := range changed {
+			s.Save(p)
 		}
 	}
 	return changed

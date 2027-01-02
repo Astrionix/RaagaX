@@ -191,3 +191,58 @@ func TestRedisStoreBackendWithMiniredis(t *testing.T) {
 		t.Errorf("Expected party key to expire after PartyMaxAgeMs in Redis")
 	}
 }
+
+func TestSweepCleansExpiredPartyFromBackendAndSavesMemberChanges(t *testing.T) {
+	s, err := miniredis.Run()
+	if err != nil {
+		t.Fatalf("miniredis run: %v", err)
+	}
+	defer s.Close()
+
+	rb, err := NewRedisStoreBackend("redis://" + s.Addr())
+	if err != nil {
+		t.Fatalf("connect miniredis: %v", err)
+	}
+	defer rb.Close()
+
+	store := NewPartyStoreWithBackend(rb)
+	p, err := store.CreateWithLimits(10, 5)
+	if err != nil {
+		t.Fatalf("create party: %v", err)
+	}
+	host, _ := p.Join("u1", "d1", "Host", nil)
+	guest, _ := p.Join("u2", "d2", "Guest", nil)
+	now := p.CreatedAtMs
+	p.Lock()
+	p.MarkConnected(host, true)
+	// Simulate guest disconnected well past DisconnectGraceMs
+	guest.Connected = false
+	guest.LastSeenMs = now - config.DisconnectGraceMs - 5_000
+	p.Unlock()
+	store.Save(p)
+
+	changed := store.Sweep(now)
+	if len(changed) != 1 || changed[0].Code != p.Code {
+		t.Fatalf("expected 1 changed party after guest disconnect grace expired, got %v", changed)
+	}
+
+	reloaded, err := rb.LoadParty(context.Background(), p.Code)
+	if err != nil {
+		t.Fatalf("LoadParty after member sweep: %v", err)
+	}
+	if len(reloaded.Members) != 1 {
+		t.Fatalf("expected 1 member saved to backend after Sweep, got %d", len(reloaded.Members))
+	}
+
+	// Expire the whole party by age and verify Sweep deletes it from Redis index too
+	store.Sweep(now + config.PartyMaxAgeMs + 10_000)
+	codes, err := rb.ListPartyCodes(context.Background())
+	if err != nil {
+		t.Fatalf("ListPartyCodes: %v", err)
+	}
+	for _, c := range codes {
+		if c == p.Code {
+			t.Fatalf("expected expired party %s to be deleted from Redis code index", p.Code)
+		}
+	}
+}
