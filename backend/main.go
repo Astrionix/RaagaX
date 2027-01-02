@@ -26,6 +26,7 @@ import (
 	"raaga/backend/clock"
 	"raaga/backend/codes"
 	"raaga/backend/config"
+	"raaga/backend/connect"
 	"raaga/backend/hub"
 	"raaga/backend/party"
 	"raaga/backend/presence"
@@ -33,9 +34,10 @@ import (
 )
 
 var (
-	store    = party.NewPartyStore()
+	store         = party.NewPartyStore()
 	presenceTracker = presence.NewTracker(10*time.Minute, 10000)
-	hubInst  = hub.NewHub()
+	hubInst       = hub.NewHub()
+	connectRelay  = connect.NewRelay()
 	createLimiter = newIPRateLimiter(time.Minute, config.CreateRatePerMinute, config.RateLimitMaxEntries)
 	upgrader = websocket.Upgrader{
 		CheckOrigin: func(r *http.Request) bool {
@@ -70,8 +72,9 @@ func main() {
 	// Web invite endpoint
 	mux.HandleFunc("GET /invite/{code}", handleInviteLanding)
 
-	// WebSocket endpoint
+	// WebSocket endpoints
 	mux.HandleFunc("GET /ws/parties/{code}", handleWebSocket)
+	mux.HandleFunc("GET /ws/connect", connectRelay.ServeWS)
 
 	handler := corsMiddleware(mux)
 
@@ -102,6 +105,7 @@ func main() {
 	case <-ctx.Done():
 		log.Printf("Shutdown signal received; closing WebSocket sessions and saving state...")
 		hubInst.CloseAll("server shutting down")
+		connectRelay.CloseAll("server shutting down")
 		store.SaveAll()
 		_ = store.Close()
 
@@ -263,26 +267,28 @@ func handleRoot(w http.ResponseWriter, r *http.Request) {
 	runtime.ReadMemStats(&ms)
 	counts := presenceTracker.Counts()
 	jsonResponse(w, http.StatusOK, map[string]interface{}{
-		"service":    "raaga-listen-together",
-		"maxMembers": config.MaxMembers,
-		"maxParties": config.MaxParties,
-		"parties":    store.Len(),
-		"sockets":    hubInst.ConnectionCount(),
-		"online":     counts.Online,
-		"goroutines": runtime.NumGoroutine(),
-		"allocBytes": ms.Alloc,
-		"serverMs":   clock.NowMs(),
+		"service":        "raaga-listen-together",
+		"maxMembers":     config.MaxMembers,
+		"maxParties":     config.MaxParties,
+		"parties":        store.Len(),
+		"sockets":        hubInst.ConnectionCount(),
+		"connectSockets": connectRelay.ConnectionCount(),
+		"online":         counts.Online,
+		"goroutines":     runtime.NumGoroutine(),
+		"allocBytes":     ms.Alloc,
+		"serverMs":       clock.NowMs(),
 	})
 }
 
 func handleHealthz(w http.ResponseWriter, r *http.Request) {
 	counts := presenceTracker.Counts()
 	jsonResponse(w, http.StatusOK, map[string]interface{}{
-		"ok":       true,
-		"parties":  store.Len(),
-		"sockets":  hubInst.ConnectionCount(),
-		"online":   counts.Online,
-		"serverMs": clock.NowMs(),
+		"ok":             true,
+		"parties":        store.Len(),
+		"sockets":        hubInst.ConnectionCount(),
+		"connectSockets": connectRelay.ConnectionCount(),
+		"online":         counts.Online,
+		"serverMs":       clock.NowMs(),
 	})
 }
 
@@ -1334,6 +1340,7 @@ func runMaintenanceTick(now int64) {
 	}
 
 	presenceTracker.Sweep(now)
+	connectRelay.Sweep(now)
 
 	activeCodes := hubInst.ActiveCodes()
 	liveParties := store.All()
