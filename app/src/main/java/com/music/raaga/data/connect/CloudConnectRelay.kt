@@ -152,8 +152,13 @@ internal class CloudConnectRelay(
     private val _pairCode = MutableStateFlow<String?>(null)
     val pairCode: StateFlow<String?> = _pairCode.asStateFlow()
 
+    private val _activeServerUrl = MutableStateFlow(ConnectProtocol.CLOUD_DEFAULT_SERVER)
+    val activeServerUrl: StateFlow<String> = _activeServerUrl.asStateFlow()
+
     @Volatile
-    private var serverBaseUrl: String = ConnectProtocol.CLOUD_DEFAULT_SERVER
+    private var serverUrls: List<String> = listOf(ConnectProtocol.CLOUD_DEFAULT_SERVER)
+    @Volatile
+    private var serverIndex = 0
     @Volatile
     private var running = false
     private var connectionJob: Job? = null
@@ -171,13 +176,28 @@ internal class CloudConnectRelay(
     private var pendingCodeRequest = false
 
     fun setServerUrl(url: String) {
-        val cleaned = url.trim().trimEnd('/')
-        if (cleaned.isEmpty() || cleaned == serverBaseUrl) return
-        serverBaseUrl = cleaned
+        val resolved = resolveCloudServerUrls(url)
+        setServerUrls(resolved)
+    }
+
+    fun setServerUrls(urls: List<String>) {
+        val normalized = urls.mapNotNull { it.trim().trimEnd('/').takeIf { s -> s.isNotEmpty() } }.distinct()
+        val effective = normalized.ifEmpty { listOf(ConnectProtocol.CLOUD_DEFAULT_SERVER) }
+        if (effective == serverUrls) return
+        serverUrls = effective
+        serverIndex = 0
+        _activeServerUrl.value = effective.first()
         if (running) {
-            stop()
-            start()
+            reconnectNow()
         }
+    }
+
+    fun reconnectNow() {
+        if (!running) return
+        serverIndex = 0
+        connectionJob?.cancel()
+        cleanupConnectionState()
+        connectionJob = scope.launch { runLoop() }
     }
 
     fun start() {
@@ -240,6 +260,11 @@ internal class CloudConnectRelay(
         updateWatch()
     }
 
+    fun unpairPeer(peerId: String) {
+        send(peerId, ConnectError("unpaired"))
+        disconnectPeer(peerId)
+    }
+
     fun requestPairCode() {
         if (!_cloudConnected.value) {
             pendingCodeRequest = true
@@ -267,8 +292,8 @@ internal class CloudConnectRelay(
     }
 
     fun claimPairCode(rawCode: String) {
-        val digits = rawCode.filter { it.isDigit() }
-        if (digits.length != 6) {
+        val digits = parseCloudPairCodeInput(rawCode)
+        if (digits == null) {
             onOutgoingPairingChange(
                 OutgoingPairing("", "Cloud Device", null, OutgoingPairingStatus.FAILED, "Enter a 6-digit code"),
             )
@@ -307,8 +332,12 @@ internal class CloudConnectRelay(
             var session: DefaultClientWebSocketSession? = null
             var pingJob: Job? = null
             var writerJob: Job? = null
+            var registered = false
+            val candidates = serverUrls
+            val currentBase = candidates[serverIndex.coerceIn(candidates.indices)]
+            _activeServerUrl.value = currentBase
             try {
-                val wsUrl = toWsUrl(serverBaseUrl)
+                val wsUrl = toWsUrl(currentBase)
                 session = client.webSocketSession(wsUrl)
                 val queue = Channel<String>(Channel.UNLIMITED)
                 outbox = queue
@@ -334,7 +363,6 @@ internal class CloudConnectRelay(
                     ),
                 )
 
-                var registered = false
                 pingJob = scope.launch {
                     delay(25_000L)
                     while (isActive && running) {
@@ -358,8 +386,8 @@ internal class CloudConnectRelay(
                     handleEnvelope(env)
                 }
             } catch (e: Throwable) {
-                Log.d(TAG, "Cloud Connect loop disconnected: ${e.message}")
-                if (pendingCodeRequest) {
+                Log.d(TAG, "Cloud Connect loop disconnected ($currentBase): ${e.message}")
+                if (pendingCodeRequest && candidates.size <= 1) {
                     pendingCodeRequest = false
                     onOutgoingPairingChange(
                         OutgoingPairing(
@@ -379,6 +407,26 @@ internal class CloudConnectRelay(
             }
 
             if (running) {
+                if (!registered && candidates.size > 1) {
+                    val nextIdx = (serverIndex + 1) % candidates.size
+                    serverIndex = nextIdx
+                    if (nextIdx != 0) {
+                        delay(350L)
+                        continue
+                    }
+                }
+                if (pendingCodeRequest) {
+                    pendingCodeRequest = false
+                    onOutgoingPairingChange(
+                        OutgoingPairing(
+                            deviceId = "",
+                            name = "Cloud server",
+                            code = null,
+                            status = OutgoingPairingStatus.FAILED,
+                            message = "Cloud server offline or updating",
+                        ),
+                    )
+                }
                 delay(backoffMs)
                 backoffMs = (backoffMs * 2).coerceAtMost(30_000L)
             }

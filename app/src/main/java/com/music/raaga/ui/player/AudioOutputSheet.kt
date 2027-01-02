@@ -86,9 +86,13 @@ import com.music.raaga.R
 import com.music.raaga.data.connect.AndroidConnect
 import com.music.raaga.data.connect.ConnectDeviceType
 import com.music.raaga.data.connect.ConnectPeer
+import com.music.raaga.data.connect.ConnectProtocol
 import com.music.raaga.data.connect.LanConnect
 import com.music.raaga.data.connect.OutgoingPairingStatus
 import com.music.raaga.data.connect.PairedDevice
+import com.music.raaga.data.connect.formatCloudPairQr
+import com.music.raaga.data.connect.parseCloudPairCodeInput
+import com.music.raaga.ui.components.QrCode
 import com.music.raaga.playback.AudioRouting
 import com.music.raaga.playback.cast.CastController
 import com.music.raaga.ui.components.CastDialog
@@ -441,6 +445,8 @@ private fun RaagaConnectSection(
     val localDeviceName by connectManager.name.collectAsStateWithLifecycle()
     val boundPort by connectManager.boundPort.collectAsStateWithLifecycle()
     val cloudConnected by connectManager.cloudConnected.collectAsStateWithLifecycle()
+    val cloudEnabled by connectManager.cloudEnabled.collectAsStateWithLifecycle()
+    val cloudServerUrl by connectManager.cloudServerUrl.collectAsStateWithLifecycle()
     val cloudPairCode by connectManager.cloudPairCode.collectAsStateWithLifecycle()
     val outgoingPairing by connectManager.outgoingPairing.collectAsStateWithLifecycle()
     val addressHint by androidx.compose.runtime.produceState<String?>(null, enabled, boundPort) {
@@ -459,6 +465,8 @@ private fun RaagaConnectSection(
     var isEditingName by remember { mutableStateOf(false) }
     var editedName by remember(localDeviceName) { mutableStateOf(localDeviceName) }
     var cloudCodeInput by remember { mutableStateOf("") }
+    var showCloudSettings by remember { mutableStateOf(false) }
+    var serverInput by remember(cloudServerUrl) { mutableStateOf(cloudServerUrl) }
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -478,7 +486,11 @@ private fun RaagaConnectSection(
             )
             if (enabled) {
                 Text(
-                    text = if (cloudConnected) "LAN + Cloud" else "LAN",
+                    text = when {
+                        !cloudEnabled -> "LAN only"
+                        cloudConnected -> "LAN + Cloud"
+                        else -> "LAN • Cloud connecting"
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = if (cloudConnected) ConnectGreen else Color.White.copy(alpha = 0.45f),
@@ -811,9 +823,14 @@ private fun RaagaConnectSection(
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Column(Modifier.weight(1f)) {
+                        QrCode(
+                            content = formatCloudPairQr(c),
+                            size = 76.dp,
+                            quietZone = 6.dp,
+                        )
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
                                 text = formatted,
                                 style = MaterialTheme.typography.titleLarge,
@@ -822,22 +839,22 @@ private fun RaagaConnectSection(
                                 letterSpacing = 3.sp,
                             )
                             Text(
-                                text = "Enter on another device to pair via Cloud",
+                                text = "Scan QR or enter 6-digit code",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color.White.copy(alpha = 0.6f),
                             )
+                            Text(
+                                text = "Hide",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White.copy(alpha = 0.75f),
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.1f))
+                                    .clickable { connectManager.dismissCloudPairCode() }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
                         }
-                        Text(
-                            text = "Hide",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color.White.copy(alpha = 0.75f),
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.1f))
-                                .clickable { connectManager.dismissCloudPairCode() }
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
-                        )
                     }
                 } else {
                     Row(
@@ -848,7 +865,7 @@ private fun RaagaConnectSection(
                         BasicTextField(
                             value = cloudCodeInput,
                             onValueChange = { raw ->
-                                cloudCodeInput = raw.filter { it.isDigit() }.take(6)
+                                cloudCodeInput = parseCloudPairCodeInput(raw) ?: raw.filter { it.isDigit() }.take(6)
                             },
                             textStyle = TextStyle(
                                 color = Color.White,
@@ -960,6 +977,121 @@ private fun RaagaConnectSection(
                                 .clickable { connectManager.cancelOutgoingPairing() }
                                 .padding(horizontal = 8.dp, vertical = 4.dp),
                         )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showCloudSettings = !showCloudSettings }
+                        .padding(top = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (showCloudSettings) "Hide Cloud settings" else "Cloud relay settings",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.55f),
+                    )
+                    Text(
+                        text = if (cloudEnabled) "Relay On" else "LAN Only",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (cloudEnabled) ConnectGreen else Color.White.copy(alpha = 0.45f),
+                    )
+                }
+
+                AnimatedVisibility(
+                    visible = showCloudSettings,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically(),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = "Cloud Relay (cross-network)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color.White,
+                                )
+                                Text(
+                                    text = "Disable to restrict Connect to local Wi-Fi/hotspot",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White.copy(alpha = 0.55f),
+                                )
+                            }
+                            androidx.compose.material3.Switch(
+                                checked = cloudEnabled,
+                                onCheckedChange = connectManager::setCloudEnabled,
+                            )
+                        }
+                        if (cloudEnabled) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                BasicTextField(
+                                    value = serverInput,
+                                    onValueChange = { serverInput = it },
+                                    singleLine = true,
+                                    textStyle = TextStyle(color = Color.White, fontSize = 12.sp),
+                                    decorationBox = { inner ->
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(Color.White.copy(alpha = 0.08f))
+                                                .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(8.dp))
+                                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                                        ) {
+                                            if (serverInput.isEmpty()) {
+                                                Text(
+                                                    text = ConnectProtocol.CLOUD_DEFAULT_SERVER,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = Color.White.copy(alpha = 0.45f),
+                                                )
+                                            }
+                                            inner()
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = "Save",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.Black,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(ConnectGreen)
+                                        .clickable {
+                                            connectManager.setCloudServerUrl(serverInput)
+                                            Toast.makeText(context, "Cloud relay updated", Toast.LENGTH_SHORT).show()
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                )
+                                if (cloudServerUrl != ConnectProtocol.CLOUD_DEFAULT_SERVER) {
+                                    Text(
+                                        text = "Reset",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White.copy(alpha = 0.7f),
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(Color.White.copy(alpha = 0.1f))
+                                            .clickable {
+                                                serverInput = ConnectProtocol.CLOUD_DEFAULT_SERVER
+                                                connectManager.setCloudServerUrl(null)
+                                            }
+                                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

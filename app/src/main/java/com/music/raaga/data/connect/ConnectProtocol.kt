@@ -49,6 +49,48 @@ private val PORTABLE_ID_REGEX = Regex("^[A-Za-z0-9_-]{11}$")
 /** Only standard 11-character YouTube video IDs are portable across devices. */
 fun isPortableTrackId(id: String): Boolean = PORTABLE_ID_REGEX.matches(id)
 
+fun shouldYieldToController(controlledBy: String?, ownDeviceId: String): Boolean =
+    !controlledBy.isNullOrBlank() && controlledBy != ownDeviceId
+
+fun formatCloudPairQr(code: String): String =
+    "raaga://connect?code=${code.filter { it.isDigit() }}"
+
+fun parseCloudPairCodeInput(raw: String): String? {
+    val trimmed = raw.trim()
+    val candidate = if (trimmed.startsWith("raaga://", ignoreCase = true) || trimmed.contains("code=")) {
+        val after = trimmed.substringAfter("code=", "")
+        after.substringBefore('&').filter { it.isDigit() }
+    } else {
+        trimmed.filter { it.isDigit() }
+    }
+    return candidate.takeIf { it.length == 6 }
+}
+
+fun resolveCloudServerUrls(
+    primaryRaw: String?,
+    backupRawCsv: String? = null,
+    includeDefaultFallback: Boolean = primaryRaw.isNullOrBlank(),
+): List<String> {
+    val urls = LinkedHashSet<String>()
+    fun addNormalized(raw: String?) {
+        val cleaned = raw?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() } ?: return
+        val normalized = when {
+            cleaned.startsWith("https://", ignoreCase = true) ||
+                cleaned.startsWith("http://", ignoreCase = true) ||
+                cleaned.startsWith("wss://", ignoreCase = true) ||
+                cleaned.startsWith("ws://", ignoreCase = true) -> cleaned
+            else -> "https://$cleaned"
+        }
+        urls.add(normalized)
+    }
+    addNormalized(primaryRaw)
+    backupRawCsv?.split(',')?.forEach(::addNormalized)
+    if (includeDefaultFallback || urls.isEmpty()) {
+        addNormalized(ConnectProtocol.CLOUD_DEFAULT_SERVER)
+    }
+    return urls.toList()
+}
+
 @Serializable
 enum class ConnectDeviceType {
     PHONE,
@@ -205,6 +247,8 @@ data class State(
     val repeat: String = "off",
     val shuffle: Boolean = false,
     val rate: Float = 1f,
+    /** Device ID of the controller that sent the current active load, if any. */
+    val controlledBy: String? = null,
 ) : ConnectMessage
 
 @Serializable

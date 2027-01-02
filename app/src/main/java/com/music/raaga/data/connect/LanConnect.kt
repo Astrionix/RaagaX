@@ -19,6 +19,7 @@ import androidx.media3.session.MediaController
 import com.music.raaga.BuildConfig
 import com.music.raaga.R
 import com.music.raaga.data.LikeState
+import com.music.raaga.data.NetworkMonitor
 import com.music.raaga.data.lyrics.LyricAlignment
 import com.music.raaga.data.lyrics.LyricLine
 import com.music.raaga.data.lyrics.LyricsRepository
@@ -120,6 +121,12 @@ object LanConnect {
 
     private val _outgoingPairing = MutableStateFlow<OutgoingPairing?>(null)
     val outgoingPairing: StateFlow<OutgoingPairing?> = _outgoingPairing.asStateFlow()
+
+    private val _cloudEnabled = MutableStateFlow(true)
+    val cloudEnabled: StateFlow<Boolean> = _cloudEnabled.asStateFlow()
+
+    private val _cloudServerUrl = MutableStateFlow(ConnectProtocol.CLOUD_DEFAULT_SERVER)
+    val cloudServerUrl: StateFlow<String> = _cloudServerUrl.asStateFlow()
 
     private val cloudRelay by lazy {
         CloudConnectRelay(
@@ -235,6 +242,7 @@ object LanConnect {
     @Volatile
     private var controllerRef: MediaController? = null
     private var publisher: Job? = null
+    private var networkWatchJob: Job? = null
     private var autoplayWatch: Job? = null
     private var lastSent: State? = null
     private var lastSentAt = 0L
@@ -242,6 +250,13 @@ object LanConnect {
     private var windowStart = 0
     private var publishQueued = false
     private var shuffleWatch: Job? = null
+
+    @Volatile
+    private var servingFor: String? = null
+    @Volatile
+    private var pendingLoadIds: Set<String> = emptySet()
+    @Volatile
+    private var pendingLoadUntilMs: Long = 0L
 
     // ---- Remote speaker (PcSpeaker) state ---------------------------------------
     private var speakerWantsPlay = false
@@ -265,6 +280,10 @@ object LanConnect {
         }
         _name.value = s.customName ?: ConnectStore.systemName(app)
         _paired.value = s.paired()
+        _cloudEnabled.value = s.cloudEnabled
+        val configuredUrl = s.cloudServerUrl ?: ConnectProtocol.CLOUD_DEFAULT_SERVER
+        _cloudServerUrl.value = configuredUrl
+        cloudRelay.setServerUrls(resolveCloudServerUrls(s.cloudServerUrl))
         if (s.enabled) {
             start()
         }
@@ -317,12 +336,59 @@ object LanConnect {
     }
 
     fun forget(id: String) {
+        sendToPeer(id, ConnectError("unpaired"))
+        val lanSession = sessions[id]
+        if (lanSession != null) {
+            scope.launch {
+                delay(120L)
+                lanSession.close("forgotten")
+            }
+        }
+        forgetLocally(id)
+    }
+
+    private fun forgetLocally(id: String) {
         val s = store ?: return
         s.forget(id)
         _paired.value = s.paired()
         sessions[id]?.close("forgotten")
         cloudRelay.disconnectPeer(id)
+        if (_speakerPeer.value == id) {
+            clearSpeakerState()
+        }
+        if (servingFor == id) {
+            servingFor = null
+        }
+        _peers.update { list -> list.filterNot { it.id == id } }
     }
+
+    fun clearControllerOwnership() {
+        servingFor = null
+        pendingLoadIds = emptySet()
+        pendingLoadUntilMs = 0L
+    }
+
+    fun setCloudEnabled(on: Boolean) {
+        val s = store ?: return
+        s.cloudEnabled = on
+        _cloudEnabled.value = on
+        if (on && _enabled.value) {
+            cloudRelay.start()
+        } else {
+            cloudRelay.stop()
+        }
+    }
+
+    fun setCloudServerUrl(url: String?) {
+        val s = store ?: return
+        val cleaned = url?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() }
+        s.cloudServerUrl = cleaned
+        val effective = cleaned ?: ConnectProtocol.CLOUD_DEFAULT_SERVER
+        _cloudServerUrl.value = effective
+        cloudRelay.setServerUrls(resolveCloudServerUrls(cleaned))
+    }
+
+    fun reconnectCloudNow() = cloudRelay.reconnectNow()
 
     fun acceptPairing() = pairingDecision?.complete(true)
 
@@ -330,6 +396,7 @@ object LanConnect {
 
     fun requestCloudPairCode() {
         if (!_enabled.value) setEnabled(true)
+        if (!_cloudEnabled.value) setCloudEnabled(true)
         cloudRelay.requestPairCode()
     }
 
@@ -337,12 +404,11 @@ object LanConnect {
 
     fun pairViaCloudCode(code: String) {
         if (!_enabled.value) setEnabled(true)
+        if (!_cloudEnabled.value) setCloudEnabled(true)
         cloudRelay.claimPairCode(code)
     }
 
     fun cancelOutgoingPairing() = cloudRelay.cancelOutgoingPairing()
-
-    fun setCloudServerUrl(url: String) = cloudRelay.setServerUrl(url)
 
     private suspend fun awaitUserPairDecision(
         req: PairingRequest,
@@ -452,6 +518,7 @@ object LanConnect {
         val phonePlaying = c != null && c.currentMediaItem != null &&
             c.playWhenReady && c.playbackState != Player.STATE_IDLE && c.playbackState != Player.STATE_ENDED
         if (phonePlaying) return
+        if (shouldYieldToController(state.controlledBy, store?.deviceId.orEmpty())) return
         if (state.track?.let { isPortableTrackId(it.id) } != true) return
         c?.pause()
         c?.stop()
@@ -628,8 +695,7 @@ object LanConnect {
 
     private fun sendToPeer(peerId: String, message: ConnectMessage): Boolean {
         val lan = sessions[peerId]
-        if (lan != null) {
-            lan.send(message)
+        if (lan != null && lan.send(message)) {
             return true
         }
         return cloudRelay.send(peerId, message)
@@ -777,7 +843,21 @@ object LanConnect {
 
     private fun start() {
         if (!::app.isInitialized) return
-        cloudRelay.start()
+        if (_cloudEnabled.value) {
+            cloudRelay.start()
+        }
+        if (networkWatchJob?.isActive != true) {
+            networkWatchJob = scope.launch {
+                var first = true
+                NetworkMonitor.networkEpoch.collect {
+                    if (first) {
+                        first = false
+                    } else if (_enabled.value && _cloudEnabled.value) {
+                        cloudRelay.reconnectNow()
+                    }
+                }
+            }
+        }
         val generation = synchronized(startLock) {
             if (server != null || starting) return
             starting = true
@@ -883,6 +963,8 @@ object LanConnect {
     }
 
     private fun stop() {
+        networkWatchJob?.cancel()
+        networkWatchJob = null
         cloudRelay.stop()
         val toStop = synchronized(startLock) {
             startGeneration++
@@ -1091,8 +1173,8 @@ object LanConnect {
         private val outbox = Channel<ConnectMessage>(Channel.UNLIMITED)
         private var writer: Job? = null
 
-        fun send(message: ConnectMessage) {
-            outbox.trySend(message)
+        fun send(message: ConnectMessage): Boolean {
+            return outbox.trySend(message).isSuccess
         }
 
         fun close(reason: String) {
@@ -1196,9 +1278,21 @@ object LanConnect {
                 val now = SystemClock.elapsedRealtime()
                 val before = _peers.value.firstOrNull { it.id == from }?.state
                 updatePeer(from) { it.copy(state = message, stateAt = now) }
-                if (_speakerPeer.value == from) onSpeakerState(message, now)
+                if (_speakerPeer.value == from) {
+                    if (shouldYieldToController(message.controlledBy, store?.deviceId.orEmpty())) {
+                        val peerName = _peers.value.firstOrNull { it.id == from }?.name ?: "Another device"
+                        clearSpeakerState()
+                        toast("$peerName switched to another controller")
+                        return
+                    }
+                    onSpeakerState(message, now)
+                }
                 val wasPlaying = before?.active == true && before.playing
-                if (message.active && message.playing && !wasPlaying) followPeerSoon(from)
+                if (message.active && message.playing && !wasPlaying &&
+                    !shouldYieldToController(message.controlledBy, store?.deviceId.orEmpty())
+                ) {
+                    followPeerSoon(from)
+                }
             }
 
             is Queue -> {
@@ -1209,7 +1303,13 @@ object LanConnect {
             is Load -> receiveLoad(from, message)
             is Control -> receiveControl(message)
             is Release -> {
-                if (_speakerPeer.value != from) {
+                if (_speakerPeer.value == from) {
+                    clearSpeakerState()
+                } else if (servingFor == from) {
+                    servingFor = null
+                    controllerRef?.pause()
+                    publish(force = true)
+                } else if (_speakerPeer.value != from) {
                     controllerRef?.pause()
                 }
             }
@@ -1223,7 +1323,9 @@ object LanConnect {
             AddonsRequest -> sendToPeer(from, Addons(localAddons()))
             is Addons -> updatePeer(from) { it.copy(addons = message.addons) }
             is ConnectError -> {
-                if (_speakerPeer.value == from && message.code == "unplayable") {
+                if (message.code == "unpaired") {
+                    forgetLocally(from)
+                } else if (_speakerPeer.value == from && message.code == "unplayable") {
                     toast("That track can't play on remote device")
                     leavePeer(resumeHere = true)
                 }
@@ -1281,6 +1383,13 @@ object LanConnect {
         if (WearBridge.watchOutput.value.active) WearBridge.leaveWatchOutput()
         val songs = load.tracks.map { it.toSong() }
         if (songs.isEmpty()) return
+        val prevController = servingFor
+        servingFor = from
+        pendingLoadIds = load.tracks.map { it.id }.toSet()
+        pendingLoadUntilMs = SystemClock.elapsedRealtime() + 2_000L
+        if (prevController != null && prevController != from) {
+            sendToPeer(prevController, Release(stop = false))
+        }
         val peerName = _peers.value.firstOrNull { it.id == from }?.name
         val c = controllerRef ?: return
         scope.launch(Dispatchers.Main) {
@@ -1411,6 +1520,18 @@ object LanConnect {
         val remote = _speakerPeer.value != null || CastController.state.value.casting || WearBridge.watchOutput.value.active
         val item = c.currentMediaItem
         val now = SystemClock.elapsedRealtime()
+        val waitingLoad = pendingLoadIds
+        if (waitingLoad.isNotEmpty()) {
+            if (item?.mediaId in waitingLoad) {
+                pendingLoadIds = emptySet()
+                pendingLoadUntilMs = 0L
+            } else if (now < pendingLoadUntilMs) {
+                return
+            } else {
+                pendingLoadIds = emptySet()
+                pendingLoadUntilMs = 0L
+            }
+        }
         val state = State(
             active = !remote && item != null,
             playing = !remote && c.playWhenReady && c.playbackState != Player.STATE_ENDED,
@@ -1423,6 +1544,7 @@ object LanConnect {
             repeat = ConnectRepeat.fromMode(c.repeatMode),
             shuffle = QueueShuffle.enabled.value,
             rate = c.playbackParameters.speed,
+            controlledBy = if (remote) null else servingFor,
         )
         val prev = lastSent
         val expected = prev?.let {

@@ -53,6 +53,13 @@ object NetworkMonitor {
     private val _isOffline = MutableStateFlow(false)
     val isOffline: StateFlow<Boolean> = _isOffline.asStateFlow()
 
+    /** Increments when Android switches to a newly available default network (Wi-Fi <-> cellular). */
+    private val _networkEpoch = MutableStateFlow(0L)
+    val networkEpoch: StateFlow<Long> = _networkEpoch.asStateFlow()
+
+    @Volatile
+    private var lastNetworkHandle: Long? = null
+
     fun init(context: Context) {
         val app = context.applicationContext
         val manager = app.getSystemService(ConnectivityManager::class.java) ?: return
@@ -61,7 +68,14 @@ object NetworkMonitor {
         if (!installed.compareAndSet(false, true)) return
 
         val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) = refresh(manager, network)
+            override fun onAvailable(network: Network) {
+                refresh(manager, network)
+                val handle = runCatching { network.networkHandle }.getOrNull()
+                if (handle != lastNetworkHandle) {
+                    lastNetworkHandle = handle
+                    _networkEpoch.value += 1L
+                }
+            }
 
             override fun onCapabilitiesChanged(
                 network: Network,

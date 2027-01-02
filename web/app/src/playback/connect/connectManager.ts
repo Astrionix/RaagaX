@@ -25,6 +25,9 @@ import {
   CONNECT_QUEUE_BEHIND,
   CONNECT_VERSION,
   isPortableTrackId,
+  parseCloudPairCodeInput,
+  resolveCloudServerUrls,
+  shouldYieldToController,
   type CloudPeerMeta,
   type ConnectMessage,
   type ConnectTrack,
@@ -50,6 +53,8 @@ const DEVICE_ID_KEY = 'raaga:connect:deviceId';
 const CLOUD_SECRET_KEY = 'raaga:connect:cloudSecret';
 const PAIRED_KEY = 'raaga:connect:paired';
 const LAST_HOST_KEY = 'raaga:connect:lastHost';
+const CLOUD_ENABLED_KEY = 'raaga:connect:cloudEnabled';
+const CLOUD_SERVER_KEY = 'raaga:connect:cloudServer';
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
@@ -251,6 +256,11 @@ let lastQueueWindowStart = 0;
 let pendingSeekTargetMs: number | null = null;
 let pendingSeekUntilMs = 0;
 let pendingCancel: (() => void) | null = null;
+let servingForPeerId: string | null = null;
+let pendingLoadTrackIds = new Set<string>();
+let pendingLoadUntilMs = 0;
+let cloudServerIndex = 0;
+let cloudOnlineListenerAdded = false;
 
 interface ConnectState {
   deviceId: string;
@@ -261,6 +271,8 @@ interface ConnectState {
   pairedDevices: PairedDevice[];
   connectedDeviceId: string | null;
   connectedViaCloud: boolean;
+  cloudEnabled: boolean;
+  cloudServerUrl: string;
   cloudOnline: boolean;
   cloudOnlinePeers: CloudPeerMeta[];
   cloudPairCode: string | null;
@@ -272,6 +284,7 @@ interface ConnectState {
   pairing: OutgoingPairingState;
 
   startCloud: () => () => void;
+  setCloudEnabled: (on: boolean) => void;
   setCloudServerUrl: (url: string) => void;
   requestCloudPairCode: () => void;
   dismissCloudPairCode: () => void;
@@ -366,6 +379,18 @@ async function publishLocalState(force = false) {
   const albumName =
     queueEntry?.track.videoId === np?.videoId ? queueEntry?.track.album?.name ?? undefined : undefined;
 
+  if (!remoteActive && pendingLoadTrackIds.size > 0) {
+    if (np && pendingLoadTrackIds.has(np.videoId)) {
+      pendingLoadTrackIds.clear();
+      pendingLoadUntilMs = 0;
+    } else if (now < pendingLoadUntilMs) {
+      return;
+    } else {
+      pendingLoadTrackIds.clear();
+      pendingLoadUntilMs = 0;
+    }
+  }
+
   const state: StateMessage = {
     t: 'state',
     active: !remoteActive && Boolean(np),
@@ -388,6 +413,7 @@ async function publishLocalState(force = false) {
     repeat: player.repeat,
     shuffle: player.shuffle,
     rate: 1,
+    controlledBy: remoteActive ? undefined : servingForPeerId ?? undefined,
   };
   const key = JSON.stringify({ ...state, positionMs: 0, durationMs: 0 });
   const expectedPos =
@@ -446,9 +472,20 @@ async function publishLocalState(force = false) {
 
 export function handleSessionMessage(fromId: string, msg: ConnectMessage) {
   switch (msg.t) {
-    case 'state':
+    case 'state': {
+      const ownId = useConnect.getState().deviceId;
+      if (useConnect.getState().activeRemoteId === fromId && shouldYieldToController(msg.controlledBy, ownId)) {
+        useConnect.setState({
+          activeRemoteId: null,
+          remoteStatus: msg,
+          remoteStatusAtMs: Date.now(),
+          remoteQueue: null,
+        });
+        return;
+      }
       useConnect.setState({ remoteStatus: msg, remoteStatusAtMs: Date.now() });
       break;
+    }
     case 'queue':
       useConnect.setState({ remoteQueue: msg });
       break;
@@ -467,6 +504,9 @@ export function handleSessionMessage(fromId: string, msg: ConnectMessage) {
         void activeLink?.send({ t: 'error', code: 'unplayable' });
         return;
       }
+      servingForPeerId = fromId;
+      pendingLoadTrackIds = new Set(portable.map((t) => t.videoId));
+      pendingLoadUntilMs = Date.now() + 2000;
       useConnect.setState({ activeRemoteId: null });
       void connectPlayer
         .load(
@@ -481,7 +521,10 @@ export function handleSessionMessage(fromId: string, msg: ConnectMessage) {
       break;
     }
     case 'release':
-      if (useConnect.getState().activeRemoteId !== fromId) {
+      if (useConnect.getState().activeRemoteId === fromId) {
+        useConnect.setState({ activeRemoteId: null, remoteStatus: null, remoteStatusAtMs: 0, remoteQueue: null });
+      } else if (servingForPeerId === fromId || !servingForPeerId) {
+        servingForPeerId = null;
         connectPlayer.pause ? connectPlayer.pause() : (usePlayer.getState().status === 'playing' && usePlayer.getState().togglePlay());
         void publishLocalState(true);
       }
@@ -548,9 +591,24 @@ export function handleSessionMessage(fromId: string, msg: ConnectMessage) {
     }
     case 'error':
       if (msg.code === 'unpaired') {
+        if (activeLink?.deviceId === fromId) {
+          activeLink.close();
+          activeLink = null;
+          stopPublishing();
+          useConnect.setState({
+            connectedDeviceId: null,
+            connectedViaCloud: false,
+            activeRemoteId: null,
+            remoteStatus: null,
+            remoteStatusAtMs: 0,
+            remoteQueue: null,
+          });
+        }
+        cloudSessions.delete(fromId);
         const cleaned = useConnect.getState().pairedDevices.filter((p) => p.id !== fromId);
         savePaired(cleaned);
         useConnect.setState({ pairedDevices: cleaned });
+        sendCloudWatch();
       }
       break;
   }
@@ -848,10 +906,15 @@ function attachCloudActiveLink(session: CloudRelaySession) {
   void publishLocalState(true);
 }
 
-let customCloudServerUrl: string | null = null;
+let customCloudServerUrl: string | null = storageGet(CLOUD_SERVER_KEY)?.trim() || null;
+
+function cloudServerCandidates(): string[] {
+  return resolveCloudServerUrls(customCloudServerUrl || config.connectServerUrl, 'https://raaga.astrionix.online');
+}
 
 function cloudWsUrl(): string {
-  const base = (customCloudServerUrl || config.connectServerUrl || 'https://raaga.astrionix.online').trim().replace(/\/+$/, '');
+  const list = cloudServerCandidates();
+  const base = list[Math.min(cloudServerIndex, Math.max(0, list.length - 1))] ?? 'https://raaga.astrionix.online';
   const wsBase = base.startsWith('https://')
     ? `wss://${base.slice(8)}`
     : base.startsWith('http://')
@@ -1308,10 +1371,16 @@ async function handleCloudFrame(rawText: string) {
           const plain = await existing.channel.open(bytes);
           if (!plain) return;
           const msg = JSON.parse(textDecoder.decode(plain)) as ConnectMessage;
-          if (!activeLink && (msg.t === 'load' || (msg.t === 'state' && msg.active))) {
+          const ownId = useConnect.getState().deviceId;
+          const autoFollowAllowed =
+            msg.t === 'load' ||
+            (msg.t === 'state' && msg.active && !shouldYieldToController(msg.controlledBy, ownId));
+          if (!activeLink && autoFollowAllowed) {
             attachCloudActiveLink(existing);
           }
           if (activeLink?.deviceId === fromId || msg.t === 'load') {
+            handleSessionMessage(fromId, msg);
+          } else if (msg.t === 'error' && msg.code === 'unpaired') {
             handleSessionMessage(fromId, msg);
           }
           return;
@@ -1353,16 +1422,19 @@ async function handleCloudFrame(rawText: string) {
 }
 
 function connectCloudSocket() {
-  if (!cloudRunning || cloudWs) return;
+  if (!cloudRunning || cloudWs || !useConnect.getState().cloudEnabled) return;
   if (typeof WebSocket === 'undefined' || isInsecureOrigin()) return;
   const isVitest = typeof import.meta !== 'undefined' && Boolean((import.meta as { env?: { VITEST?: unknown } }).env?.VITEST);
   if (isVitest && !customCloudServerUrl) return;
 
+  let registeredThisSocket = false;
   try {
     const ws = new WebSocket(cloudWsUrl());
     cloudWs = ws;
     ws.onopen = () => {
       if (cloudWs !== ws) return;
+      registeredThisSocket = true;
+      cloudServerIndex = 0;
       const st = useConnect.getState();
       sendCloudEnvelope({
         t: 'register',
@@ -1424,7 +1496,18 @@ function connectCloudSocket() {
           remoteQueue: null,
         });
       }
-      if (cloudRunning) {
+      if (cloudRunning && useConnect.getState().cloudEnabled) {
+        const candidates = cloudServerCandidates();
+        if (!registeredThisSocket && candidates.length > 1) {
+          cloudServerIndex = (cloudServerIndex + 1) % candidates.length;
+          if (cloudServerIndex !== 0) {
+            cloudRetryTimer = setTimeout(() => {
+              cloudRetryTimer = null;
+              connectCloudSocket();
+            }, 350);
+            return;
+          }
+        }
         cloudRetryTimer = setTimeout(() => {
           cloudRetryTimer = null;
           connectCloudSocket();
@@ -1612,6 +1695,8 @@ export const useConnect = create<ConnectState>()((set, get) => ({
   pairedDevices: loadPaired(),
   connectedDeviceId: null,
   connectedViaCloud: false,
+  cloudEnabled: storageGet(CLOUD_ENABLED_KEY) !== 'false',
+  cloudServerUrl: customCloudServerUrl || config.connectServerUrl || 'https://raaga.astrionix.online',
   cloudOnline: false,
   cloudOnlinePeers: [],
   cloudPairCode: null,
@@ -1624,7 +1709,20 @@ export const useConnect = create<ConnectState>()((set, get) => ({
 
   startCloud: () => {
     cloudRunning = true;
-    connectCloudSocket();
+    if (typeof window !== 'undefined' && !cloudOnlineListenerAdded) {
+      cloudOnlineListenerAdded = true;
+      window.addEventListener('online', () => {
+        if (!cloudRunning || !get().cloudEnabled || cloudWs) return;
+        if (cloudRetryTimer) {
+          clearTimeout(cloudRetryTimer);
+          cloudRetryTimer = null;
+        }
+        cloudBackoffMs = 1500;
+        cloudServerIndex = 0;
+        connectCloudSocket();
+      });
+    }
+    if (get().cloudEnabled) connectCloudSocket();
     return () => {
       cloudRunning = false;
       if (cloudRetryTimer) {
@@ -1640,17 +1738,40 @@ export const useConnect = create<ConnectState>()((set, get) => ({
     };
   },
 
+  setCloudEnabled: (on) => {
+    storageSet(CLOUD_ENABLED_KEY, on ? 'true' : 'false');
+    set({ cloudEnabled: on });
+    if (cloudRetryTimer) {
+      clearTimeout(cloudRetryTimer);
+      cloudRetryTimer = null;
+    }
+    if (on) {
+      cloudBackoffMs = 1500;
+      cloudServerIndex = 0;
+      if (cloudRunning) connectCloudSocket();
+    } else {
+      cloudWs?.close(1000, 'disabled');
+      cloudWs = null;
+    }
+  },
+
   setCloudServerUrl: (url) => {
-    customCloudServerUrl = url.trim() || null;
+    const cleaned = url.trim().replace(/\/+$/, '');
+    customCloudServerUrl = cleaned || null;
+    storageSet(CLOUD_SERVER_KEY, cleaned);
+    set({ cloudServerUrl: cleaned || config.connectServerUrl || 'https://raaga.astrionix.online' });
+    cloudServerIndex = 0;
+    cloudBackoffMs = 1500;
     if (cloudWs) {
       cloudWs.close(1000, 'switch');
       cloudWs = null;
     }
-    if (cloudRunning) connectCloudSocket();
+    if (cloudRunning && get().cloudEnabled) connectCloudSocket();
   },
 
   requestCloudPairCode: () => {
     if (!cloudRunning) get().startCloud();
+    if (!get().cloudEnabled) get().setCloudEnabled(true);
     if (!cloudRegistered) {
       pendingCloudCodeRequest = true;
       set({ pairing: { status: 'connecting', host: 'cloud', port: 0, name: 'Cloud server' } });
@@ -1672,11 +1793,12 @@ export const useConnect = create<ConnectState>()((set, get) => ({
   },
 
   pairViaCloudCode: (code) => {
-    const digits = code.replace(/\D/g, '');
-    if (digits.length !== 6) {
+    const digits = parseCloudPairCodeInput(code);
+    if (!digits) {
       set({ pairing: { status: 'failed', host: 'cloud', port: 0, message: 'Enter a 6-digit code' } });
       return;
     }
+    if (!get().cloudEnabled) get().setCloudEnabled(true);
     if (!cloudRegistered) {
       set({ pairing: { status: 'failed', host: 'cloud', port: 0, message: 'Cloud relay offline' } });
       return;
@@ -1748,7 +1870,13 @@ export const useConnect = create<ConnectState>()((set, get) => ({
   },
 
   forgetDevice: (id) => {
-    if (activeLink?.deviceId === id) get().disconnect();
+    if (activeLink?.deviceId === id) {
+      void activeLink.send({ t: 'error', code: 'unpaired' });
+      get().disconnect();
+    } else {
+      const sess = cloudSessions.get(id);
+      if (sess) void sendCloudSealed(sess, { t: 'error', code: 'unpaired' });
+    }
     cloudSessions.delete(id);
     const updated = get().pairedDevices.filter((p) => p.id !== id);
     savePaired(updated);

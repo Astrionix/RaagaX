@@ -252,6 +252,16 @@
                     android:host="blend" />
             </intent-filter>
 
+            <!-- Custom scheme for Cloud Connect pairing links / QR codes. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="raaga"
+                    android:host="connect" />
+            </intent-filter>
+
             <!-- Custom scheme for Spotify OAuth callback. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />

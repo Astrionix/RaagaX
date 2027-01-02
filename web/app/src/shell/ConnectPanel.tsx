@@ -16,7 +16,7 @@ import { ConnectIcon } from '@/components/icons/ConnectIcon';
 import { PrefetchLink } from '@/components/PrefetchLink';
 import { useExtension } from '@/extension/useExtension';
 import { remotePositionSec, useConnect } from '@/playback/connect/connectManager';
-import { CONNECT_DEFAULT_PORT } from '@/playback/connect/types';
+import { CONNECT_DEFAULT_PORT, parseCloudPairCodeInput } from '@/playback/connect/types';
 import { usePlayer } from '@/state/player';
 import { useUi } from '@/state/ui';
 
@@ -31,6 +31,8 @@ export function ConnectPanel() {
     pairedDevices,
     connectedDeviceId,
     connectedViaCloud,
+    cloudEnabled,
+    cloudServerUrl,
     cloudOnline,
     cloudOnlinePeers,
     cloudPairCode,
@@ -40,6 +42,8 @@ export function ConnectPanel() {
     remoteStatusAtMs,
     pairing,
     startCloud,
+    setCloudEnabled,
+    setCloudServerUrl,
     requestCloudPairCode,
     dismissCloudPairCode,
     pairViaCloudCode,
@@ -67,10 +71,16 @@ export function ConnectPanel() {
 
   const [address, setAddress] = useState(lastHost || '');
   const [cloudCode, setCloudCode] = useState('');
+  const [showCloudSettings, setShowCloudSettings] = useState(false);
+  const [serverInput, setServerInput] = useState(cloudServerUrl);
   const [error, setError] = useState<string | null>(null);
   const extension = useExtension();
   const hasConnectTunnel =
     extension.state === 'present' && extension.extension.info.capabilities.includes('connect');
+
+  useEffect(() => {
+    setServerInput(cloudServerUrl);
+  }, [cloudServerUrl]);
 
   const handleConnect = async (e: FormEvent) => {
     e.preventDefault();
@@ -81,8 +91,8 @@ export function ConnectPanel() {
   const handleCloudPair = (e: FormEvent) => {
     e.preventDefault();
     setError(null);
-    const digits = cloudCode.replace(/\D/g, '').slice(0, 6);
-    if (digits.length === 6) {
+    const digits = parseCloudPairCodeInput(cloudCode);
+    if (digits) {
       setCloudCode('');
       pairViaCloudCode(digits);
     }
@@ -357,8 +367,8 @@ export function ConnectPanel() {
             <label className="text-[11px] font-bold tracking-wider text-secondary uppercase">
               Cloud Pairing (6-Digit Code)
             </label>
-            <span className={`text-[11px] font-semibold ${cloudOnline ? 'text-green' : 'text-secondary'}`}>
-              {cloudOnline ? 'Cloud Online' : 'Connecting...'}
+            <span className={`text-[11px] font-semibold ${cloudEnabled && cloudOnline ? 'text-green' : 'text-secondary'}`}>
+              {!cloudEnabled ? 'LAN Only' : cloudOnline ? 'Cloud Online' : 'Connecting...'}
             </span>
           </div>
           {cloudPairCode ? (
@@ -382,9 +392,11 @@ export function ConnectPanel() {
               <input
                 type="text"
                 inputMode="numeric"
-                maxLength={7}
                 value={cloudCode}
-                onChange={(e) => setCloudCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  setCloudCode(parseCloudPairCodeInput(raw) ?? raw.replace(/\D/g, '').slice(0, 6));
+                }}
                 placeholder="6-digit code"
                 className="flex-1 min-w-0 bg-black/40 border border-quaternary rounded-lg px-3 py-2 text-sm text-primary placeholder:text-tertiary focus:border-green focus:outline-none tracking-widest"
               />
@@ -404,6 +416,42 @@ export function ConnectPanel() {
               </button>
             </form>
           )}
+          <div className="pt-1 border-t border-white/5 space-y-2">
+            <div className="flex items-center justify-between text-xs">
+              <button
+                type="button"
+                onClick={() => setShowCloudSettings((v) => !v)}
+                className="text-secondary hover:text-primary cursor-pointer"
+              >
+                {showCloudSettings ? 'Hide Cloud settings' : 'Cloud relay settings'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setCloudEnabled(!cloudEnabled)}
+                className={`px-2 py-0.5 rounded font-semibold cursor-pointer ${cloudEnabled ? 'bg-green/15 text-green' : 'bg-white/10 text-secondary'}`}
+              >
+                {cloudEnabled ? 'Relay On' : 'LAN Only'}
+              </button>
+            </div>
+            {showCloudSettings && cloudEnabled && (
+              <div className="flex gap-1.5">
+                <input
+                  type="text"
+                  value={serverInput}
+                  onChange={(e) => setServerInput(e.target.value)}
+                  placeholder="https://raaga.astrionix.online"
+                  className="flex-1 min-w-0 bg-black/40 border border-quaternary rounded-lg px-2.5 py-1.5 text-xs text-primary focus:border-green focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setCloudServerUrl(serverInput)}
+                  className="px-2.5 py-1.5 rounded-lg bg-green text-black text-xs font-bold hover:bg-green/90 cursor-pointer flex-none"
+                >
+                  Save
+                </button>
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Direct LAN Connect Form */}

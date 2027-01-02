@@ -1234,6 +1234,7 @@ fun RaagaDesktopApp() {
         val resolved = songs.filterNot { it.isUnresolvedSpotify }
         if (resolved.isEmpty()) return
         if (partyTrackChangeBlocked()) return
+        DesktopConnect.disconnectController()
         val playable = resolved.map(::canonicalSong).map { it.withSource(source) }
         val at = startIndex.coerceIn(playable.indices)
         if (DesktopListenTogether.state.value.inParty) {
@@ -1265,6 +1266,7 @@ fun RaagaDesktopApp() {
     fun playQueueIndex(target: Int) {
         if (target !in liveQueue.songs.indices) return
         if (partyTrackChangeBlocked()) return
+        DesktopConnect.disconnectController()
         liveQueue = liveQueue.jumpTo(target)
         playCurrent()
     }

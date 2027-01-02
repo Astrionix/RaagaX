@@ -1414,6 +1414,8 @@ class PlaybackService : MediaLibraryService() {
         NerdStats.forgetLastSession()
         QualityUpgrade.forgetLastSession()
         SmartTrackBuffer.init(this)
+        com.music.raaga.data.connect.AndroidConnect.init(this)
+        com.music.raaga.data.connect.AndroidConnect.manager.startIfEnabled()
 
         setMediaNotificationProvider(
             DefaultMediaNotificationProvider.Builder(this)

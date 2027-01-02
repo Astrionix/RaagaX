@@ -37,6 +37,17 @@ internal class ConnectStore private constructor(
         get() = plain.getBoolean(KEY_ENABLED, true)
         set(value) = plain.edit().putBoolean(KEY_ENABLED, value).apply()
 
+    var cloudEnabled: Boolean
+        get() = plain.getBoolean(KEY_CLOUD_ENABLED, true)
+        set(value) = plain.edit().putBoolean(KEY_CLOUD_ENABLED, value).apply()
+
+    var cloudServerUrl: String?
+        get() = plain.getString(KEY_CLOUD_SERVER_URL, null)?.takeIf { it.isNotBlank() }
+        set(value) = plain.edit().putString(
+            KEY_CLOUD_SERVER_URL,
+            value?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() },
+        ).apply()
+
     var customName: String?
         get() = plain.getString(KEY_NAME, null)?.takeIf { it.isNotBlank() }
         set(value) = plain.edit().putString(KEY_NAME, value?.trim()?.take(60)?.takeIf { it.isNotEmpty() }).apply()
@@ -74,6 +85,8 @@ internal class ConnectStore private constructor(
         private const val KEY_ID = "device_id"
         private const val KEY_CLOUD_SECRET = "cloud_secret"
         private const val KEY_ENABLED = "enabled"
+        private const val KEY_CLOUD_ENABLED = "cloud_enabled"
+        private const val KEY_CLOUD_SERVER_URL = "cloud_server_url"
         private const val KEY_NAME = "name"
         private const val KEY_PAIRED = "paired"
 

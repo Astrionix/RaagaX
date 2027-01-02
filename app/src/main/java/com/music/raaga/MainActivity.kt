@@ -255,6 +255,7 @@ import com.music.raaga.data.connect.AndroidConnect
 import com.music.raaga.data.connect.ConnectRepeat
 import com.music.raaga.data.connect.LanConnect
 import com.music.raaga.data.connect.formatConnectDuration
+import com.music.raaga.data.connect.parseCloudPairCodeInput
 import com.music.raaga.data.connect.toSong
 import com.music.raaga.ui.player.AudioOutputSheet
 import com.music.raaga.playback.QualityUpgrade
@@ -397,6 +398,23 @@ internal fun shouldConsumeSearchScrollReset(
 ): Boolean = pendingTrigger > handledTrigger
 
 
+internal object ConnectPairDeepLink {
+    private val _pending = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    val pending: kotlinx.coroutines.flow.StateFlow<String?> = _pending
+
+    fun consume(intent: Intent?) {
+        val data = intent?.data ?: return
+        if (!"raaga".equals(data.scheme, ignoreCase = true)) return
+        if (!"connect".equals(data.host, ignoreCase = true)) return
+        val code = parseCloudPairCodeInput(data.getQueryParameter("code") ?: data.toString()) ?: return
+        _pending.value = code
+    }
+
+    fun handled() {
+        _pending.value = null
+    }
+}
+
 class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -408,6 +426,7 @@ class MainActivity : AppCompatActivity() {
         if (savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) {
             PlayerDeepLink.consume(intent)
             JamInviteLink.consume(intent)
+            ConnectPairDeepLink.consume(intent)
             // Likewise for a link tapped or shared from another app — see [MusicLink].
             MusicLink.consume(intent)
         }
@@ -519,6 +538,7 @@ class MainActivity : AppCompatActivity() {
         setIntent(intent)
         PlayerDeepLink.consume(intent)
         JamInviteLink.consume(intent)
+        ConnectPairDeepLink.consume(intent)
         MusicLink.consume(intent)
         com.music.raaga.data.sources.LosslessRenewLink.consume(this, intent)
         if (RecognitionNotificationActions.consume(intent)) {
@@ -658,6 +678,13 @@ private fun RaagaApp(
     val driveAlerts = remember { DriveBackupAlerts() }
     var showSpotifyCanvasAuth by remember { mutableStateOf(false) }
     var showConnectSheet by remember { mutableStateOf(false) }
+    val incomingConnectCode by ConnectPairDeepLink.pending.collectAsStateWithLifecycle()
+    LaunchedEffect(incomingConnectCode) {
+        val code = incomingConnectCode ?: return@LaunchedEffect
+        AndroidConnect.manager.pairViaCloudCode(code)
+        showConnectSheet = true
+        ConnectPairDeepLink.handled()
+    }
 
     // Hosted here rather than inside SourcesScreen so its frosted card has
     // something to blur: that screen is drawn inside the `hazeSource` subtree,
@@ -1421,6 +1448,7 @@ private fun RaagaApp(
                     } else {
                         scope.launch {
                             if (refusedByHost()) return@launch
+                            AndroidConnect.manager.clearControllerOwnership()
                             val c = controller ?: return@launch
                             val currentTimeline = player.queue.takeIf { it.size == c.mediaItemCount }
                                 ?: (0 until c.mediaItemCount).map { c.getMediaItemAt(it).toSong() }
@@ -1586,6 +1614,7 @@ private fun RaagaApp(
         } else {
             scope.launch {
                 if (refusedByHost()) return@launch
+                AndroidConnect.manager.clearControllerOwnership()
                 val c = controller ?: return@launch
                 val currentTimeline = player.queue.takeIf { it.size == c.mediaItemCount }
                     ?: (0 until c.mediaItemCount).map { c.getMediaItemAt(it).toSong() }
@@ -1621,6 +1650,7 @@ private fun RaagaApp(
         } else {
             val originalController = controller
         if (originalController != null && !refusedByHost()) {
+            AndroidConnect.manager.clearControllerOwnership()
             val request = ++playRequestGeneration
             // Ignore AutoPlay's tail: it may legitimately grow while the
             // request is in flight and does not mean the listener chose a

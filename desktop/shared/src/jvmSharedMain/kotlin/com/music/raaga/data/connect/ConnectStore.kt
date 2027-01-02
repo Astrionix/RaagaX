@@ -35,6 +35,8 @@ class ConnectStore(
         val name: String? = null,
         val form: String? = null,
         val enabled: Boolean? = null,
+        val cloudEnabled: Boolean? = null,
+        val cloudServerUrl: String? = null,
         val phones: SealedBlob? = null,
         val cloudSecret: SealedBlob? = null,
     )
@@ -59,6 +61,16 @@ class ConnectStore(
     var enabled: Boolean
         get() = stored.enabled != false
         set(value) = save(stored.copy(enabled = value))
+
+    var cloudEnabled: Boolean
+        get() = stored.cloudEnabled != false
+        set(value) = save(stored.copy(cloudEnabled = value))
+
+    var cloudServerUrl: String?
+        get() = stored.cloudServerUrl?.takeIf { it.isNotBlank() }
+        set(value) = save(
+            stored.copy(cloudServerUrl = value?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() }),
+        )
 
     var customName: String?
         get() = stored.name?.takeIf { it.isNotBlank() }

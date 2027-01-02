@@ -151,10 +151,20 @@ class DesktopConnectManager(
     val cloudConnected: StateFlow<Boolean> get() = cloudRelay.cloudConnected
     val cloudPairCode: StateFlow<String?> get() = cloudRelay.pairCode
 
+    private val _cloudEnabled = MutableStateFlow(store.cloudEnabled)
+    val cloudEnabled: StateFlow<Boolean> = _cloudEnabled.asStateFlow()
+
+    private val _cloudServerUrl = MutableStateFlow(store.cloudServerUrl ?: ConnectProtocol.CLOUD_DEFAULT_SERVER)
+    val cloudServerUrl: StateFlow<String> = _cloudServerUrl.asStateFlow()
+
     private val scanningFlag = AtomicBoolean(false)
 
     @Volatile
     private var servingFor: String? = null
+    @Volatile
+    private var pendingLoadIds: Set<String> = emptySet()
+    @Volatile
+    private var pendingLoadUntilMs: Long = 0L
     @Volatile
     private var pairingCancel: (() -> Unit)? = null
     @Volatile
@@ -170,10 +180,13 @@ class DesktopConnectManager(
     private var lastQueueKey = ""
 
     fun start() {
+        cloudRelay.setServerUrls(resolveCloudServerUrls(store.cloudServerUrl))
         publishSnapshot()
         if (_enabled.value) {
             runLoops()
-            cloudRelay.start()
+            if (_cloudEnabled.value) {
+                cloudRelay.start()
+            }
         }
     }
 
@@ -202,12 +215,30 @@ class DesktopConnectManager(
         _enabled.value = on
         if (on) {
             runLoops()
-            cloudRelay.start()
+            if (_cloudEnabled.value) {
+                cloudRelay.start()
+            }
         } else {
             haltLoops()
             cloudRelay.stop()
         }
         publishSnapshot()
+    }
+
+    fun setCloudEnabled(on: Boolean) {
+        store.cloudEnabled = on
+        _cloudEnabled.value = on
+        if (on && _enabled.value) {
+            cloudRelay.start()
+        } else {
+            cloudRelay.stop()
+        }
+    }
+
+    fun clearControllerOwnership() {
+        servingFor = null
+        pendingLoadIds = emptySet()
+        pendingLoadUntilMs = 0L
     }
 
     fun updateDeviceName(newName: String) {
@@ -226,6 +257,7 @@ class DesktopConnectManager(
 
     fun requestCloudPairCode() {
         if (!_enabled.value) setEnabled(true)
+        if (!_cloudEnabled.value) setCloudEnabled(true)
         _lastError.value = null
         cloudRelay.requestPairCode()
     }
@@ -234,11 +266,18 @@ class DesktopConnectManager(
 
     fun pairViaCloudCode(code: String) {
         if (!_enabled.value) setEnabled(true)
+        if (!_cloudEnabled.value) setCloudEnabled(true)
         _lastError.value = null
         cloudRelay.claimPairCode(code)
     }
 
-    fun setCloudServerUrl(url: String) = cloudRelay.setServerUrl(url)
+    fun setCloudServerUrl(url: String?) {
+        val cleaned = url?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() }
+        store.cloudServerUrl = cleaned
+        val effective = cleaned ?: ConnectProtocol.CLOUD_DEFAULT_SERVER
+        _cloudServerUrl.value = effective
+        cloudRelay.setServerUrls(resolveCloudServerUrls(cleaned))
+    }
 
     private suspend fun awaitIncomingPairDecision(
         req: PairingRequest,
@@ -350,14 +389,29 @@ class DesktopConnectManager(
     }
 
     fun forget(id: String) {
+        sendToEntry(id, ConnectError("unpaired"))
+        val lanLink = live[id]?.link
+        if (lanLink != null) {
+            scope.launch {
+                delay(120L)
+                lanLink.close("forgotten")
+            }
+        }
+        forgetLocally(id)
+    }
+
+    private fun forgetLocally(id: String) {
         store.forget(id)
         _paired.value = store.paired()
-        live[id]?.link?.close("forgotten")
         live.remove(id)
         cloudRelay.disconnectPeer(id)
         if (_activeRemoteDevice.value?.id == id) {
             _activeRemoteDevice.value = null
             _remoteStatus.value = null
+            _remoteStatusSeq.value += 1L
+        }
+        if (servingFor == id) {
+            servingFor = null
         }
         publishSnapshot()
     }
@@ -743,16 +797,24 @@ class DesktopConnectManager(
                 entry.state = message
                 entry.stateAt = now
                 if (_activeRemoteDevice.value?.id == fromId) {
-                    val staleSeek = lastSeekTargetMs >= 0L &&
-                        now - lastSeekAtMs in 0L..1_500L &&
-                        (lastSeekTrackId == null || message.track?.id == lastSeekTrackId) &&
-                        abs(message.positionMs - lastSeekTargetMs) > 2_500L
-                    if (!staleSeek) {
-                        lastSeekTargetMs = -1L
-                        lastSeekTrackId = null
-                        lastSeekAtMs = 0L
-                        _remoteStatus.value = message
+                    if (shouldYieldToController(message.controlledBy, store.deviceId)) {
+                        val peerName = _activeRemoteDevice.value?.name ?: "Device"
+                        _activeRemoteDevice.value = null
+                        _remoteStatus.value = null
                         _remoteStatusSeq.value += 1L
+                        onToast("$peerName switched to another controller")
+                    } else {
+                        val staleSeek = lastSeekTargetMs >= 0L &&
+                            now - lastSeekAtMs in 0L..1_500L &&
+                            (lastSeekTrackId == null || message.track?.id == lastSeekTrackId) &&
+                            abs(message.positionMs - lastSeekTargetMs) > 2_500L
+                        if (!staleSeek) {
+                            lastSeekTargetMs = -1L
+                            lastSeekTrackId = null
+                            lastSeekAtMs = 0L
+                            _remoteStatus.value = message
+                            _remoteStatusSeq.value += 1L
+                        }
                     }
                 }
             }
@@ -783,9 +845,15 @@ class DesktopConnectManager(
                     sendToEntry(fromId, ConnectError("unplayable"))
                     return
                 }
+                val prevController = servingFor
                 _activeRemoteDevice.value = null
                 _remoteStatus.value = null
                 servingFor = fromId
+                pendingLoadIds = portable.map { it.id }.toSet()
+                pendingLoadUntilMs = System.currentTimeMillis() + 2_000L
+                if (prevController != null && prevController != fromId) {
+                    sendToEntry(prevController, Release(stop = false))
+                }
                 val fromName = store.find(fromId)?.name ?: entry.hello?.name ?: "Device"
                 onLoadReceived(fromName, message.copy(tracks = portable, index = mapped))
                 scope.launch {
@@ -801,7 +869,11 @@ class DesktopConnectManager(
                 }
             }
             is Release -> {
-                if (servingFor == fromId) {
+                if (_activeRemoteDevice.value?.id == fromId) {
+                    _activeRemoteDevice.value = null
+                    _remoteStatus.value = null
+                    _remoteStatusSeq.value += 1L
+                } else if (servingFor == fromId) {
                     servingFor = null
                     onLocalPauseRequested()
                 }
@@ -809,7 +881,10 @@ class DesktopConnectManager(
             is Ping -> sendToEntry(fromId, Pong(message.at))
             is LyricsAnswer -> lyricsWaiting[message.id]?.complete(message)
             is Favorite -> if (isPortableTrackId(message.id)) onFavoriteReceived(message.id, message.liked)
-            is ConnectError -> if (message.code == "unplayable" && _activeRemoteDevice.value?.id == fromId) {
+            is ConnectError -> if (message.code == "unpaired") {
+                forgetLocally(fromId)
+                return
+            } else if (message.code == "unplayable" && _activeRemoteDevice.value?.id == fromId) {
                 val targetName = _activeRemoteDevice.value?.name ?: "remote device"
                 _activeRemoteDevice.value = null
                 _remoteStatus.value = null
@@ -826,8 +901,24 @@ class DesktopConnectManager(
         if (activeIds.isEmpty()) return
         val remoteActive = _activeRemoteDevice.value != null
         val raw = getLocalState()
-        val state = if (remoteActive) raw.copy(active = false, playing = false) else raw
         val now = System.currentTimeMillis()
+        val waitingLoad = pendingLoadIds
+        if (!remoteActive && waitingLoad.isNotEmpty()) {
+            if (raw.track?.id in waitingLoad) {
+                pendingLoadIds = emptySet()
+                pendingLoadUntilMs = 0L
+            } else if (now < pendingLoadUntilMs) {
+                return
+            } else {
+                pendingLoadIds = emptySet()
+                pendingLoadUntilMs = 0L
+            }
+        }
+        val state = if (remoteActive) {
+            raw.copy(active = false, playing = false, controlledBy = null)
+        } else {
+            raw.copy(controlledBy = servingFor)
+        }
         val prev = lastSentState
         val expected = prev?.let {
             if (it.playing && !it.buffering) it.positionMs + ((now - lastSentAt) * it.rate).toLong() else it.positionMs

@@ -7,6 +7,32 @@ export const CONNECT_QUEUE_BEHIND = 20;
 const PORTABLE_ID_REGEX = /^[A-Za-z0-9_-]{11}$/;
 export const isPortableTrackId = (id: string): boolean => PORTABLE_ID_REGEX.test(id);
 
+export const shouldYieldToController = (controlledBy: string | undefined, ownDeviceId: string): boolean =>
+  Boolean(controlledBy && controlledBy.trim() && controlledBy !== ownDeviceId);
+
+export const parseCloudPairCodeInput = (raw: string): string | null => {
+  const trimmed = raw.trim();
+  const body =
+    trimmed.toLowerCase().startsWith('raaga://') || trimmed.includes('code=')
+      ? (trimmed.split('code=')[1] ?? '').split('&')[0] ?? ''
+      : trimmed;
+  const digits = body.replace(/\D/g, '');
+  return digits.length === 6 ? digits : null;
+};
+
+export const resolveCloudServerUrls = (primaryRaw?: string | null, defaultUrl = 'https://raaga.astrionix.online'): string[] => {
+  const urls: string[] = [];
+  const add = (raw?: string | null) => {
+    const cleaned = (raw ?? '').trim().replace(/\/+$/, '');
+    if (!cleaned) return;
+    const normalized = /^(https?|wss?):\/\//i.test(cleaned) ? cleaned : `https://${cleaned}`;
+    if (!urls.includes(normalized)) urls.push(normalized);
+  };
+  add(primaryRaw);
+  if (!urls.length) add(defaultUrl);
+  return urls;
+};
+
 export type ConnectRepeatMode = 'off' | 'all' | 'one';
 
 export interface ConnectTrack {
@@ -79,6 +105,7 @@ export interface StateMessage {
   repeat: ConnectRepeatMode;
   shuffle: boolean;
   rate: number;
+  controlledBy?: string;
 }
 
 export interface QueueMessage {

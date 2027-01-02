@@ -63,7 +63,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.music.raaga.data.connect.ConnectDeviceType
+import com.music.raaga.data.connect.ConnectProtocol
 import com.music.raaga.data.connect.OutgoingPairingStatus
+import com.music.raaga.data.connect.formatCloudPairQr
+import com.music.raaga.data.connect.parseCloudPairCodeInput
 
 private val ConnectGreen = Color(0xFF1DB954)
 private val RowShape = RoundedCornerShape(12.dp)
@@ -109,6 +112,8 @@ internal fun ConnectDeviceContent(
     val isScanning by connectManager.isScanning.collectAsState()
     val lastError by connectManager.lastError.collectAsState()
     val cloudConnected by connectManager.cloudConnected.collectAsState()
+    val cloudEnabled by connectManager.cloudEnabled.collectAsState()
+    val cloudServerUrl by connectManager.cloudServerUrl.collectAsState()
     val cloudPairCode by connectManager.cloudPairCode.collectAsState()
     val controlledByDevice by DesktopConnect.controlledByDeviceName.collectAsState()
     val localDeviceName by connectManager.currentDeviceName.collectAsState()
@@ -117,6 +122,8 @@ internal fun ConnectDeviceContent(
     var editedName by remember(localDeviceName) { mutableStateOf(localDeviceName) }
     var manualAddress by remember { mutableStateOf("") }
     var cloudCodeInput by remember { mutableStateOf("") }
+    var showCloudSettings by remember { mutableStateOf(false) }
+    var serverInput by remember(cloudServerUrl) { mutableStateOf(cloudServerUrl) }
 
     val selectedAudio by DesktopAudioDevices.selected.collectAsState()
     val audioChanges by DesktopAudioDevices.changes.collectAsState()
@@ -459,9 +466,9 @@ internal fun ConnectDeviceContent(
                     letterSpacing = 1.2.sp,
                 )
                 Text(
-                    text = if (cloudConnected) "Online" else "Offline",
+                    text = if (!cloudEnabled) "LAN only" else if (cloudConnected) "Online" else "Connecting...",
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (cloudConnected) ConnectGreen else DesktopSecondary,
+                    color = if (cloudEnabled && cloudConnected) ConnectGreen else DesktopSecondary,
                 )
             }
             if (cloudPairCode != null) {
@@ -475,8 +482,9 @@ internal fun ConnectDeviceContent(
                         .border(1.dp, ConnectGreen.copy(alpha = 0.4f), RowShape)
                         .padding(12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    DesktopQrCode(content = formatCloudPairQr(c), size = 96.dp)
                     Text(
                         text = formatted,
                         style = MaterialTheme.typography.headlineMedium,
@@ -485,7 +493,7 @@ internal fun ConnectDeviceContent(
                         letterSpacing = 4.sp,
                     )
                     Text(
-                        text = "Enter this code on phone, another PC, TV, or Web",
+                        text = "Scan QR or enter this code on phone, PC, TV, or Web",
                         style = MaterialTheme.typography.bodySmall,
                         color = DesktopSecondary,
                         textAlign = TextAlign.Center,
@@ -509,7 +517,9 @@ internal fun ConnectDeviceContent(
                 ) {
                     BasicTextField(
                         value = cloudCodeInput,
-                        onValueChange = { raw -> cloudCodeInput = raw.filter { it.isDigit() }.take(6) },
+                        onValueChange = { raw ->
+                            cloudCodeInput = parseCloudPairCodeInput(raw) ?: raw.filter { it.isDigit() }.take(6)
+                        },
                         textStyle = MaterialTheme.typography.bodySmall.copy(
                             color = Color.White,
                             fontWeight = FontWeight.SemiBold,
@@ -571,6 +581,94 @@ internal fun ConnectDeviceContent(
                             fontWeight = FontWeight.Bold,
                             color = ConnectGreen,
                         )
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showCloudSettings = !showCloudSettings }
+                    .padding(top = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = if (showCloudSettings) "Hide Cloud settings" else "Cloud relay settings",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = DesktopSecondary,
+                )
+                Text(
+                    text = if (cloudEnabled) "Relay On" else "LAN Only",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (cloudEnabled) ConnectGreen else DesktopSecondary,
+                )
+            }
+            if (showCloudSettings) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Cloud Relay (cross-network)", style = MaterialTheme.typography.bodySmall, color = Color.White)
+                            Text("Disable for local Wi-Fi / LAN Connect only", style = MaterialTheme.typography.labelSmall, color = DesktopSecondary)
+                        }
+                        Switch(checked = cloudEnabled, onCheckedChange = connectManager::setCloudEnabled)
+                    }
+                    if (cloudEnabled) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            BasicTextField(
+                                value = serverInput,
+                                onValueChange = { serverInput = it },
+                                textStyle = MaterialTheme.typography.bodySmall.copy(color = Color.White),
+                                singleLine = true,
+                                decorationBox = { inner ->
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Color.White.copy(alpha = 0.06f))
+                                            .border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(10.dp))
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    ) {
+                                        if (serverInput.isEmpty()) {
+                                            Text(ConnectProtocol.CLOUD_DEFAULT_SERVER, style = MaterialTheme.typography.bodySmall, color = DesktopSecondary.copy(alpha = 0.6f))
+                                        }
+                                        inner()
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(ConnectGreen)
+                                    .clickable { connectManager.setCloudServerUrl(serverInput) }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                            ) {
+                                Text("Save", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = Color.Black)
+                            }
+                            if (cloudServerUrl != ConnectProtocol.CLOUD_DEFAULT_SERVER) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(Color.White.copy(alpha = 0.1f))
+                                        .clickable {
+                                            serverInput = ConnectProtocol.CLOUD_DEFAULT_SERVER
+                                            connectManager.setCloudServerUrl(null)
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                ) {
+                                    Text("Reset", style = MaterialTheme.typography.labelSmall, color = Color.White)
+                                }
+                            }
+                        }
                     }
                 }
             }

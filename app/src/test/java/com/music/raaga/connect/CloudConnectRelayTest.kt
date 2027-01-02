@@ -1,6 +1,8 @@
 package com.music.raaga.connect
 
 import com.music.raaga.data.connect.CloudConnectRelay
+import com.music.raaga.data.connect.ConnectCrypto
+import com.music.raaga.data.connect.ConnectError
 import com.music.raaga.data.connect.ConnectMessage
 import com.music.raaga.data.connect.ConnectTrack
 import com.music.raaga.data.connect.Control
@@ -374,6 +376,109 @@ class CloudConnectRelayTest {
         } finally {
             scope.cancel()
             runCatching { fake.shutdown() }
+        }
+    }
+
+    @Test
+    fun `cloud relay fails over from unreachable primary URL to backup URL cleanly`() = runBlocking {
+        val deadServer = MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse =
+                    MockResponse().setResponseCode(503).setBody("unavailable")
+            }
+        }
+        val liveFake = FakeCloudServer()
+        deadServer.start()
+        liveFake.server.start()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val deadUrl = deadServer.url("/").toString().trimEnd('/')
+            val liveUrl = liveFake.server.url("/").toString().trimEnd('/')
+            val relay = CloudConnectRelay(
+                scope = scope,
+                ownProvider = { CloudConnectRelay.OwnInfo("alpha_failover", "Phone", "android", "phone", "2.1.7") },
+                secretProvider = { "secret-failover-0123456789abcdef" },
+                watchProvider = { emptyList() },
+                keyLookup = { null },
+                onSavePaired = {},
+                onPeerForgotUs = {},
+                onIncomingPairConfirm = { _, _ -> false },
+                onOutgoingPairingChange = {},
+                onPeerReady = {},
+                onPeerClosed = {},
+                onPeerMessage = { _, _ -> },
+            ).apply { setServerUrls(listOf(deadUrl, liveUrl)) }
+
+            relay.start()
+            withTimeout(6_000L) {
+                while (!relay.cloudConnected.value) delay(25)
+            }
+            assertEquals(liveUrl, relay.activeServerUrl.value)
+            relay.stop()
+        } finally {
+            scope.cancel()
+            runCatching { deadServer.shutdown() }
+            runCatching { liveFake.server.shutdown() }
+        }
+    }
+
+    @Test
+    fun `unpairPeer transmits unpaired notice cleanly over active Cloud E2EE link`() = runBlocking {
+        val fake = FakeCloudServer()
+        fake.server.start()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val url = fake.server.url("/").toString().trimEnd('/')
+            val key = ConnectCrypto.nonce()
+            val pairedA = mutableMapOf("peer_b" to PairedDevice("peer_b", "Peer B", "windows", "laptop", Base64.getEncoder().encodeToString(key), 1L))
+            val pairedB = mutableMapOf("peer_a" to PairedDevice("peer_a", "Peer A", "android", "phone", Base64.getEncoder().encodeToString(key), 1L))
+            val readyA = CompletableDeferred<Unit>()
+            val readyB = CompletableDeferred<Unit>()
+            val unpairedOnA = CompletableDeferred<String>()
+
+            val relayA = CloudConnectRelay(
+                scope = scope,
+                ownProvider = { CloudConnectRelay.OwnInfo("peer_a", "Peer A", "android", "phone", "2.1.7") },
+                secretProvider = { "secret-a-0123456789abcdef" },
+                watchProvider = { pairedA.keys.toList() },
+                keyLookup = { id -> pairedA[id]?.let { Base64.getDecoder().decode(it.key) } },
+                onSavePaired = { pairedA[it.id] = it },
+                onPeerForgotUs = { pairedA.remove(it) },
+                onIncomingPairConfirm = { _, _ -> false },
+                onOutgoingPairingChange = {},
+                onPeerReady = { readyA.complete(Unit) },
+                onPeerClosed = {},
+                onPeerMessage = { _, msg -> if (msg is ConnectError) unpairedOnA.complete(msg.code) },
+            ).apply { setServerUrl(url) }
+
+            val relayB = CloudConnectRelay(
+                scope = scope,
+                ownProvider = { CloudConnectRelay.OwnInfo("peer_b", "Peer B", "windows", "laptop", "2.1.7") },
+                secretProvider = { "secret-b-0123456789abcdef" },
+                watchProvider = { pairedB.keys.toList() },
+                keyLookup = { id -> pairedB[id]?.let { Base64.getDecoder().decode(it.key) } },
+                onSavePaired = { pairedB[it.id] = it },
+                onPeerForgotUs = { pairedB.remove(it) },
+                onIncomingPairConfirm = { _, _ -> false },
+                onOutgoingPairingChange = {},
+                onPeerReady = { readyB.complete(Unit) },
+                onPeerClosed = {},
+                onPeerMessage = { _, _ -> },
+            ).apply { setServerUrl(url) }
+
+            relayA.start()
+            relayB.start()
+            withTimeout(8_000L) {
+                readyA.await()
+                readyB.await()
+            }
+            relayB.unpairPeer("peer_a")
+            assertEquals("unpaired", withTimeout(5_000L) { unpairedOnA.await() })
+            relayA.stop()
+            relayB.stop()
+        } finally {
+            scope.cancel()
+            runCatching { fake.server.shutdown() }
         }
     }
 }

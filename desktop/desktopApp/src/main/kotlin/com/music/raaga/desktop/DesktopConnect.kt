@@ -213,6 +213,7 @@ object DesktopConnect {
 
     fun disconnectController() {
         controlledByDeviceName.value = null
+        manager.clearControllerOwnership()
     }
 
     fun start() {

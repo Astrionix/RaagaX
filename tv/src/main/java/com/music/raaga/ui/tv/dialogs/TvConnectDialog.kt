@@ -39,6 +39,8 @@ import androidx.compose.ui.unit.sp
 import com.music.raaga.data.connect.LanConnect
 import com.music.raaga.data.connect.OutgoingPairingStatus
 import com.music.raaga.data.connect.PairedDevice
+import com.music.raaga.data.connect.formatCloudPairQr
+import com.music.raaga.ui.tv.auth.TvQrCodeView
 import com.music.raaga.ui.tv.components.TvButton
 import com.music.raaga.ui.tv.components.TvDialog
 import com.music.raaga.ui.tv.components.TvDialogButton
@@ -62,6 +64,7 @@ fun TvConnectDialog(onDismiss: () -> Unit) {
     val name by LanConnect.name.collectAsState()
     val boundPort by LanConnect.boundPort.collectAsState()
     val cloudConnected by LanConnect.cloudConnected.collectAsState()
+    val cloudEnabled by LanConnect.cloudEnabled.collectAsState()
     val cloudPairCode by LanConnect.cloudPairCode.collectAsState()
     val outgoingPairing by LanConnect.outgoingPairing.collectAsState()
     val peers by LanConnect.peers.collectAsState()
@@ -183,30 +186,47 @@ fun TvConnectDialog(onDismiss: () -> Unit) {
                 }
 
                 if (enabled) {
+                    item {
+                        TvListRow(
+                            title = "Cloud Relay (Cross-Network)",
+                            subtitle = if (cloudEnabled) {
+                                if (cloudConnected) "Online via raaga.astrionix.online" else "Connecting to Cloud relay..."
+                            } else {
+                                "Disabled (local Wi-Fi / LAN only)"
+                            },
+                            value = if (cloudEnabled) "On" else "Off",
+                            onClick = { LanConnect.setCloudEnabled(!cloudEnabled) },
+                        )
+                    }
                     if (cloudPairCode != null) {
                         val c = cloudPairCode.orEmpty()
                         val display = if (c.length == 6) "${c.substring(0, 3)} ${c.substring(3)}" else c
                         item {
-                            Column(
+                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(14.dp))
                                     .background(TvConnectGreen.copy(alpha = 0.14f))
                                     .padding(14.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(16.dp),
                             ) {
-                                Text(
-                                    text = display,
-                                    style = TvType.Title.copy(fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 4.sp),
-                                    color = TvConnectGreen,
-                                )
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    text = "Enter this code on your Phone, PC, or Web to pair",
-                                    style = TvType.Caption,
-                                    color = TvGlass.TextSecondary,
-                                    textAlign = TextAlign.Center,
-                                )
+                                TvQrCodeView(content = formatCloudPairQr(c), size = 108.dp)
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(
+                                        text = display,
+                                        style = TvType.Title.copy(fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 4.sp),
+                                        color = TvConnectGreen,
+                                    )
+                                    Text(
+                                        text = "Scan QR with your phone or enter this code on Phone, PC, or Web",
+                                        style = TvType.Caption,
+                                        color = TvGlass.TextSecondary,
+                                    )
+                                }
                             }
                         }
                         item {

@@ -314,10 +314,46 @@ describe('connectManager protocol & address handling', () => {
       const claim = sentFrames.map((f) => JSON.parse(f)).find((m) => m.t === 'claimCode');
       expect(claim?.code).toBe('482910');
 
+      useConnect.getState().pairViaCloudCode('raaga://connect?code=918273');
+      const claims = sentFrames.map((f) => JSON.parse(f)).filter((m) => m.t === 'claimCode');
+      expect(claims.at(-1)?.code).toBe('918273');
+
       stop();
     } finally {
       (globalThis as unknown as { WebSocket: unknown }).WebSocket = origWs;
       if (prevSecure) Object.defineProperty(window, 'isSecureContext', prevSecure);
     }
+  });
+
+  it('yields remote control cleanly when another controller takes over speaker', () => {
+    const devId = useConnect.getState().deviceId;
+    useConnect.setState({
+      activeRemoteId: 'speaker-pc',
+      remoteStatus: {
+        t: 'state',
+        active: true,
+        playing: true,
+        positionMs: 1000,
+        durationMs: 120_000,
+        volume: 1,
+        repeat: 'off',
+        shuffle: false,
+        rate: 1,
+        controlledBy: devId,
+      },
+    });
+    handleSessionMessage('speaker-pc', {
+      t: 'state',
+      active: true,
+      playing: true,
+      positionMs: 0,
+      durationMs: 90_000,
+      volume: 1,
+      repeat: 'off',
+      shuffle: false,
+      rate: 1,
+      controlledBy: 'mobile-b',
+    });
+    expect(useConnect.getState().activeRemoteId).toBeNull();
   });
 });

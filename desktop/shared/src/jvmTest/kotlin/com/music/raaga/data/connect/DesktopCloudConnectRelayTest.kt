@@ -27,6 +27,7 @@ import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class DesktopCloudConnectRelayTest {
@@ -238,6 +239,72 @@ class DesktopCloudConnectRelayTest {
         } finally {
             scope.cancel()
             runCatching { server.shutdown() }
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `desktop relay fails over to backup URL and protocol helpers parse QR and controller ownership`() = runBlocking {
+        assertTrue(shouldYieldToController("mobile_b", "desktop_1"))
+        assertFalse(shouldYieldToController("desktop_1", "desktop_1"))
+        assertEquals("445566", parseCloudPairCodeInput("raaga://connect?code=445566"))
+        assertEquals("raaga://connect?code=445566", formatCloudPairQr("445-566"))
+
+        val tempDir = Files.createTempDirectory("raaga-desktop-failover-test").toFile()
+        val store = ConnectStore(file = File(tempDir, "failover.json"))
+        val json = Json { ignoreUnknownKeys = true }
+        val dead = MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse =
+                    MockResponse().setResponseCode(502)
+            }
+        }
+        val alive = MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse =
+                    MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                        override fun onMessage(webSocket: WebSocket, text: String) {
+                            val obj = json.parseToJsonElement(text).jsonObject
+                            if (obj["t"]?.jsonPrimitive?.content == "register") {
+                                webSocket.send(
+                                    """{"t":"registered","deviceId":"${obj["deviceId"]!!.jsonPrimitive.content}","onlinePeers":[]}""",
+                                )
+                            }
+                        }
+                    })
+            }
+        }
+        dead.start()
+        alive.start()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val deadUrl = dead.url("/").toString().trimEnd('/')
+            val aliveUrl = alive.url("/").toString().trimEnd('/')
+            val relay = CloudConnectRelay(
+                scope = scope,
+                ownProvider = { CloudConnectRelay.OwnInfo(store.deviceId, "Work Laptop", "windows", "laptop", "2.1.7") },
+                secretProvider = { store.cloudSecret },
+                watchProvider = { emptyList() },
+                keyLookup = { null },
+                onSavePaired = {},
+                onPeerForgotUs = {},
+                onIncomingPairConfirm = { _, _ -> false },
+                onOutgoingPairingChange = {},
+                onPeerReady = {},
+                onPeerClosed = {},
+                onPeerMessage = { _, _ -> },
+            ).apply { setServerUrls(listOf(deadUrl, aliveUrl)) }
+
+            relay.start()
+            withTimeout(6_000L) {
+                while (!relay.cloudConnected.value) delay(25)
+            }
+            assertEquals(aliveUrl, relay.activeServerUrl.value)
+            relay.stop()
+        } finally {
+            scope.cancel()
+            runCatching { dead.shutdown() }
+            runCatching { alive.shutdown() }
             tempDir.deleteRecursively()
         }
     }

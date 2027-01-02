@@ -1,12 +1,17 @@
 package com.music.raaga.connect
 
+import com.music.raaga.data.connect.ConnectProtocol
 import com.music.raaga.data.connect.ConnectTrack
 import com.music.raaga.data.connect.State
 import com.music.raaga.data.connect.computeRemotePositionMs
+import com.music.raaga.data.connect.formatCloudPairQr
 import com.music.raaga.data.connect.isPortAvailable
 import com.music.raaga.data.connect.isStaleSeekState
+import com.music.raaga.data.connect.parseCloudPairCodeInput
+import com.music.raaga.data.connect.resolveCloudServerUrls
 import com.music.raaga.data.connect.selectPreferredLanIpv4
 import com.music.raaga.data.connect.shouldClearSpeakerLoading
+import com.music.raaga.data.connect.shouldYieldToController
 import com.music.raaga.data.connect.startConnectServer
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -202,6 +207,32 @@ class LanConnectPortTest {
                 nowMs = 1_500L,
                 requestedAtMs = 1_000L,
                 state = State(active = true, playing = true, track = track.copy(id = "other-track"), positionMs = 1_200L),
+            ),
+        )
+    }
+
+    @Test
+    fun `cloud helpers handle controller handoff, QR code parsing, and failover server resolution`() {
+        assertFalse(shouldYieldToController(null, "self-id"))
+        assertFalse(shouldYieldToController("", "self-id"))
+        assertFalse(shouldYieldToController("self-id", "self-id"))
+        assertTrue(shouldYieldToController("mobile-b", "mobile-a"))
+
+        assertEquals("raaga://connect?code=123456", formatCloudPairQr("123-456"))
+        assertEquals("123456", parseCloudPairCodeInput("raaga://connect?code=123456"))
+        assertEquals("654321", parseCloudPairCodeInput("654 - 321"))
+        assertEquals(null, parseCloudPairCodeInput("12345"))
+
+        assertEquals(
+            listOf("https://custom.example.com"),
+            resolveCloudServerUrls("custom.example.com/"),
+        )
+        assertEquals(
+            listOf("https://custom.example.com", "https://backup.example.com", ConnectProtocol.CLOUD_DEFAULT_SERVER),
+            resolveCloudServerUrls(
+                primaryRaw = "custom.example.com/",
+                backupRawCsv = "https://backup.example.com/, custom.example.com",
+                includeDefaultFallback = true,
             ),
         )
     }
