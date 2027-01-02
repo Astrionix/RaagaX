@@ -74,6 +74,7 @@ func main() {
 
 	// WebSocket endpoints
 	mux.HandleFunc("GET /ws/parties/{code}", handleWebSocket)
+	connectRelay.RemoteIP = clientIP
 	mux.HandleFunc("GET /ws/connect", connectRelay.ServeWS)
 
 	handler := corsMiddleware(mux)

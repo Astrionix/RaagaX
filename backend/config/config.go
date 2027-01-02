@@ -95,6 +95,7 @@ var (
 	WebSocketMaxBytes        = int64(getInt("JAM_WEBSOCKET_MAX_BYTES", 16*1024))
 	ConnectWebSocketMaxBytes = int64(getInt("CONNECT_WS_MAX_BYTES", 512*1024))
 	ConnectCodeRatePerMin    = getInt("CONNECT_CODE_RATE_PER_MINUTE", 10)
+	ConnectClaimRatePerMin   = getInt("CONNECT_CLAIM_RATE_PER_MINUTE", 10)
 	ConnectionIdleMs         = int64(getInt("JAM_CONNECTION_IDLE_MS", 15*60*1000))
 	FrameRatePerSecond   = float64(getInt("JAM_FRAME_RATE_PER_SECOND", 30))
 	AllowedOrigins       = getCSV("JAM_ALLOWED_ORIGINS", "https://web.raaga.me,https://raaga.app,http://localhost:5173,http://localhost:3000,http://127.0.0.1:5173,*")

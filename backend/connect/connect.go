@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"math/big"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -43,6 +44,7 @@ type deviceRecord struct {
 	meta       PeerMeta
 	watch      map[string]struct{}
 	conn       *hub.SafeConn
+	ip         string
 	lastSeenMs int64
 }
 
@@ -99,8 +101,10 @@ type Relay struct {
 	codes        map[string]*pairCodeEntry
 	pairSessions map[string]*pairSession
 	codeLimits   map[string]codeBucket
+	claimLimits  map[string]codeBucket
 	upgrader     websocket.Upgrader
 	now          func() int64
+	RemoteIP     func(*http.Request) string
 }
 
 func NewRelay() *Relay {
@@ -110,6 +114,7 @@ func NewRelay() *Relay {
 		codes:        make(map[string]*pairCodeEntry),
 		pairSessions: make(map[string]*pairSession),
 		codeLimits:   make(map[string]codeBucket),
+		claimLimits:  make(map[string]codeBucket),
 		upgrader: websocket.Upgrader{
 			CheckOrigin: func(r *http.Request) bool {
 				origin := r.Header.Get("Origin")
@@ -118,6 +123,19 @@ func NewRelay() *Relay {
 		},
 		now: clock.NowMs,
 	}
+}
+
+func (rl *Relay) requestIP(r *http.Request) string {
+	if rl.RemoteIP != nil {
+		if ip := strings.TrimSpace(rl.RemoteIP(r)); ip != "" {
+			return ip
+		}
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err == nil && host != "" {
+		return host
+	}
+	return strings.TrimSpace(r.RemoteAddr)
 }
 
 func (rl *Relay) ServeWS(w http.ResponseWriter, r *http.Request) {
@@ -160,8 +178,9 @@ func (rl *Relay) ServeWS(w http.ResponseWriter, r *http.Request) {
 		return conn.SetReadDeadline(time.Now().Add(idleTimeout))
 	})
 
+	peerIP := rl.requestIP(r)
 	sc := hub.NewSafeConn(conn)
-	prevConn, registeredPayload, notify := rl.attachDevice(meta, secretHash, watchSet, sc)
+	prevConn, registeredPayload, notify := rl.attachDevice(meta, secretHash, watchSet, sc, peerIP)
 	if registeredPayload == nil {
 		_ = sc.SendAndClose(map[string]interface{}{
 			"t":       "error",
@@ -232,6 +251,7 @@ func (rl *Relay) attachDevice(
 	secretHash [32]byte,
 	watchSet map[string]struct{},
 	sc *hub.SafeConn,
+	peerIP string,
 ) (prev *hub.SafeConn, registered map[string]interface{}, notify []outgoing) {
 	now := rl.now()
 	rl.mu.Lock()
@@ -265,6 +285,7 @@ func (rl *Relay) attachDevice(
 		meta:       meta,
 		watch:      watchSet,
 		conn:       sc,
+		ip:         peerIP,
 		lastSeenMs: now,
 	}
 	rl.devices[meta.ID] = rec
@@ -474,7 +495,7 @@ func (rl *Relay) handleGenCode(deviceID string, sc *hub.SafeConn) {
 		rl.mu.Unlock()
 		return
 	}
-	if !rl.allowCodeGenLocked(deviceID, nowTime) {
+	if !rl.allowGenLocked(rec, nowTime) {
 		rl.mu.Unlock()
 		_ = sc.WriteJSON(map[string]interface{}{
 			"t":       "pairCodeError",
@@ -528,12 +549,22 @@ func (rl *Relay) handleClaimCode(deviceID string, sc *hub.SafeConn, rawCode stri
 	}
 
 	nowMs := rl.now()
+	nowTime := time.UnixMilli(nowMs)
 	var sends []outgoing
 
 	rl.mu.Lock()
 	claimant, ok := rl.devices[deviceID]
 	if !ok || claimant.conn != sc {
 		rl.mu.Unlock()
+		return
+	}
+	if !rl.allowClaimLocked(claimant, nowTime) {
+		rl.mu.Unlock()
+		_ = sc.WriteJSON(map[string]interface{}{
+			"t":       "pairCodeError",
+			"code":    "rate_limited",
+			"message": "Too many pairing attempts; wait a minute and try again.",
+		})
 		return
 	}
 	entry, found := rl.codes[code]
@@ -701,6 +732,11 @@ func (rl *Relay) Sweep(nowMs int64) {
 			delete(rl.codeLimits, k)
 		}
 	}
+	for k, bucket := range rl.claimLimits {
+		if nowTime.Sub(bucket.windowStart) >= time.Minute {
+			delete(rl.claimLimits, k)
+		}
+	}
 }
 
 // CloseAll notifies connected Connect clients and closes all active sockets cleanly.
@@ -728,21 +764,40 @@ func (rl *Relay) ConnectionCount() int {
 	return len(rl.devices)
 }
 
-func (rl *Relay) allowCodeGenLocked(key string, now time.Time) bool {
-	limit := config.ConnectCodeRatePerMin
-	if limit <= 0 {
+func allowBucketLocked(buckets map[string]codeBucket, key string, limit int, now time.Time) bool {
+	if limit <= 0 || key == "" {
 		return true
 	}
-	bucket, exists := rl.codeLimits[key]
+	bucket, exists := buckets[key]
 	if !exists || now.Sub(bucket.windowStart) >= time.Minute {
-		rl.codeLimits[key] = codeBucket{windowStart: now, count: 1}
+		buckets[key] = codeBucket{windowStart: now, count: 1}
 		return true
 	}
 	if bucket.count >= limit {
 		return false
 	}
 	bucket.count++
-	rl.codeLimits[key] = bucket
+	buckets[key] = bucket
+	return true
+}
+
+func (rl *Relay) allowGenLocked(rec *deviceRecord, now time.Time) bool {
+	if !allowBucketLocked(rl.codeLimits, "dev:"+rec.meta.ID, config.ConnectCodeRatePerMin, now) {
+		return false
+	}
+	if rec.ip != "" && !allowBucketLocked(rl.codeLimits, "ip:"+rec.ip, config.ConnectCodeRatePerMin*2, now) {
+		return false
+	}
+	return true
+}
+
+func (rl *Relay) allowClaimLocked(rec *deviceRecord, now time.Time) bool {
+	if !allowBucketLocked(rl.claimLimits, "dev:"+rec.meta.ID, config.ConnectClaimRatePerMin, now) {
+		return false
+	}
+	if rec.ip != "" && !allowBucketLocked(rl.claimLimits, "ip:"+rec.ip, config.ConnectClaimRatePerMin*2, now) {
+		return false
+	}
 	return true
 }
 

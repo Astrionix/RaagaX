@@ -246,3 +246,52 @@ func TestConnectRejectsSpoofedSecretAndSweepsExpiredCodes(t *testing.T) {
 		t.Fatalf("expected 0 active connections after CloseAll, got %d", relay.ConnectionCount())
 	}
 }
+
+func TestConnectRateLimitsClaimsAndSweepsBuckets(t *testing.T) {
+	now := int64(1_700_000_000_000)
+	relay := NewRelay()
+	relay.now = func() int64 { return now }
+
+	srv, connA := dialConnectWS(t, relay)
+	defer srv.Close()
+	defer connA.Close()
+
+	_ = connA.WriteJSON(map[string]interface{}{
+		"t":        "register",
+		"deviceId": "claim_flood_01",
+		"secret":   "flood-secret-0123456789abcdef",
+		"name":     "Tester",
+		"platform": "web",
+		"form":     "browser",
+	})
+	_ = readFrame(t, connA)
+
+	for i := 0; i < 10; i++ {
+		if err := connA.WriteJSON(map[string]interface{}{"t": "claimCode", "code": "000000"}); err != nil {
+			t.Fatalf("claimCode #%d: %v", i, err)
+		}
+		errFrame := readFrame(t, connA)
+		if errFrame["t"] != "pairCodeError" || errFrame["code"] != "not_found" {
+			t.Fatalf("attempt %d expected not_found, got %v", i, errFrame)
+		}
+	}
+
+	// 11th claim attempt in the same minute must be rate-limited.
+	if err := connA.WriteJSON(map[string]interface{}{"t": "claimCode", "code": "000000"}); err != nil {
+		t.Fatalf("claimCode #11: %v", err)
+	}
+	limited := readFrame(t, connA)
+	if limited["t"] != "pairCodeError" || limited["code"] != "rate_limited" {
+		t.Fatalf("expected rate_limited on 11th claim, got %v", limited)
+	}
+
+	// Advance 61s and Sweep: buckets clear cleanly and claims resume.
+	now += 61_000
+	relay.Sweep(now)
+	relay.mu.RLock()
+	remaining := len(relay.claimLimits)
+	relay.mu.RUnlock()
+	if remaining != 0 {
+		t.Fatalf("expected claimLimits swept after 61s, got %d", remaining)
+	}
+}
