@@ -164,6 +164,14 @@ class MediaWidgetDashboard : AppWidgetProvider() {
                         }
                     }
 
+                    val previewCover = cachedCover ?: cachedCoverFor(id, artKey)
+                    val previewSurface = if (artKey == null) {
+                        lastSurface.remove(id)
+                        lastCover.remove(id)
+                        null
+                    } else {
+                        cachedSurface ?: lastSurface[id]
+                    }
                     if (cachedSurface == null || cachedCover == null || cachedTiles.any { it == null }) {
                         manager.push(
                             id,
@@ -171,8 +179,8 @@ class MediaWidgetDashboard : AppWidgetProvider() {
                                 context = context,
                                 snapshot = snapshot,
                                 shortcuts = shortcuts,
-                                surface = cachedSurface ?: lastSurface[id],
-                                cover = cachedCover ?: lastCover[id],
+                                surface = previewSurface,
+                                cover = previewCover,
                                 tiles = cachedTiles,
                                 metrics = metrics,
                             ),
@@ -212,7 +220,11 @@ class MediaWidgetDashboard : AppWidgetProvider() {
                     }
 
                     lastSurface[id] = surface
-                    if (cover != null) lastCover[id] = cover
+                    if (artKey != null && cover != null) {
+                        lastCover[id] = CachedCover(artKey, cover)
+                    } else {
+                        lastCover.remove(id)
+                    }
                     manager.push(
                         id,
                         buildViews(
@@ -265,6 +277,8 @@ class MediaWidgetDashboard : AppWidgetProvider() {
                 views.setViewLayoutWidth(R.id.widget_controls_gap_right, metrics.controlsGapDp, TypedValue.COMPLEX_UNIT_DIP)
                 views.setViewLayoutMargin(R.id.widget_controls_row, RemoteViews.MARGIN_TOP, metrics.controlsMarginTopDp, TypedValue.COMPLEX_UNIT_DIP)
                 views.setViewLayoutMargin(R.id.widget_shortcut_row, RemoteViews.MARGIN_TOP, metrics.rowGapDp, TypedValue.COMPLEX_UNIT_DIP)
+                views.setViewLayoutWidth(R.id.widget_like, metrics.logoDp, TypedValue.COMPLEX_UNIT_DIP)
+                views.setViewLayoutHeight(R.id.widget_like, metrics.logoDp, TypedValue.COMPLEX_UNIT_DIP)
                 views.setViewLayoutWidth(R.id.widget_dash_logo, metrics.logoDp, TypedValue.COMPLEX_UNIT_DIP)
                 views.setViewLayoutHeight(R.id.widget_dash_logo, metrics.logoDp, TypedValue.COMPLEX_UNIT_DIP)
             } else {
@@ -273,14 +287,42 @@ class MediaWidgetDashboard : AppWidgetProvider() {
                 val logoSizePx = (metrics.logoDp * density).roundToInt().coerceAtLeast(1)
                 views.setViewPadding(R.id.widget_controls_row, 0, topRowGapPx, 0, 0)
                 views.setViewPadding(R.id.widget_shortcut_row, 0, rowGapPx, 0, 0)
+                views.setInt(R.id.widget_like, "setMaxWidth", logoSizePx)
+                views.setInt(R.id.widget_like, "setMaxHeight", logoSizePx)
                 views.setInt(R.id.widget_dash_logo, "setMaxWidth", logoSizePx)
                 views.setInt(R.id.widget_dash_logo, "setMaxHeight", logoSizePx)
             }
 
-            surface?.let { views.setImageViewBitmap(R.id.widget_dash_bg, it.bitmap) }
+            if (surface != null) {
+                views.setImageViewBitmap(R.id.widget_dash_bg, surface.bitmap)
+                views.setInt(R.id.widget_root, "setBackgroundResource", 0)
+            } else {
+                views.setInt(R.id.widget_root, "setBackgroundResource", R.drawable.widget_dashboard_background)
+            }
             val inkColor = surface?.inkColor ?: DEFAULT_INK_COLOR
             views.setInt(R.id.widget_dash_logo, "setColorFilter", inkColor)
             views.setInt(R.id.widget_toggle, "setColorFilter", inkColor)
+            if (snapshot.hasTrack && snapshot.canLike) {
+                views.setViewVisibility(R.id.widget_like, View.VISIBLE)
+                views.setImageViewResource(
+                    R.id.widget_like,
+                    if (snapshot.isLiked) R.drawable.ic_widget_heart_filled else R.drawable.ic_widget_heart,
+                )
+                views.setImageAlpha(
+                    R.id.widget_like,
+                    if (snapshot.isLiked) ALPHA_ENABLED else ALPHA_HEART_UNLIKED,
+                )
+                views.setContentDescription(
+                    R.id.widget_like,
+                    context.getString(if (snapshot.isLiked) R.string.remove_from_liked else R.string.like),
+                )
+                views.setOnClickPendingIntent(
+                    R.id.widget_like,
+                    MediaWidgetActions.pendingIntent(context, MediaWidgetActions.ACTION_LIKE),
+                )
+            } else {
+                views.setViewVisibility(R.id.widget_like, View.GONE)
+            }
             if (cover != null) {
                 views.setImageViewBitmap(R.id.widget_dash_cover, cover)
                 views.setInt(R.id.widget_dash_cover, "setBackgroundResource", 0)
@@ -479,10 +521,24 @@ class MediaWidgetDashboard : AppWidgetProvider() {
             R.id.widget_shortcut_4,
         )
 
+        internal fun shouldReuseCachedCover(cachedKey: String?, activeKey: String?): Boolean =
+            !activeKey.isNullOrBlank() && cachedKey == activeKey
+
+        private fun cachedCoverFor(id: Int, activeKey: String?): Bitmap? {
+            val cached = lastCover[id] ?: return null
+            if (!shouldReuseCachedCover(cached.key, activeKey) || cached.bitmap.isRecycled) {
+                lastCover.remove(id)
+                return null
+            }
+            return cached.bitmap
+        }
+
+        private data class CachedCover(val key: String?, val bitmap: Bitmap)
+
         private val TRANSPORT = intArrayOf(R.id.widget_previous, R.id.widget_toggle, R.id.widget_next)
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         private val lastSurface = ConcurrentHashMap<Int, MediaWidgetArt.DashboardSurface>()
-        private val lastCover = ConcurrentHashMap<Int, Bitmap>()
+        private val lastCover = ConcurrentHashMap<Int, CachedCover>()
 
         private const val FALLBACK_WIDTH_DP = 320
         private const val FALLBACK_HEIGHT_DP = 152
@@ -490,6 +546,7 @@ class MediaWidgetDashboard : AppWidgetProvider() {
         private const val RENDER_TIMEOUT_MS = 8_000L
         private const val BROADCAST_BUDGET_MS = 8_000L
         private const val ALPHA_ENABLED = 255
+        private const val ALPHA_HEART_UNLIKED = 215
         private const val ALPHA_DISABLED = 115
         private const val ALPHA_PLACEHOLDER = 120
         private const val DEFAULT_INK_COLOR = 0xFF1F1F1D.toInt()

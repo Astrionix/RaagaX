@@ -4,6 +4,7 @@ import android.content.Context
 import com.music.raaga.RaagaApplication
 import com.music.raaga.data.FeedCache
 import com.music.raaga.data.PlaylistCache
+import com.music.raaga.data.YtMusicRepository
 import com.music.raaga.data.model.HomeShelf
 import com.music.raaga.data.model.ShelfItem
 import com.music.raaga.data.model.UserPlaylist
@@ -41,6 +42,8 @@ internal object WidgetShortcutResolver {
         localPlaylists: List<LocalPlaylist>,
         spotifyPlaylists: List<SpotifyPlaylist>,
         detailArtworkLookup: (String) -> String? = { null },
+        detailTitleLookup: (String) -> String? = { null },
+        likedArtworkUrl: String? = null,
         maxItems: Int = MAX_SHORTCUTS,
     ): List<WidgetShortcutItem> {
         val index = LinkedHashMap<String, WidgetShortcutItem>()
@@ -99,7 +102,8 @@ internal object WidgetShortcutResolver {
                 push(found)
             } else {
                 val art = detailArtworkLookup(trimmed)
-                push(WidgetShortcutItem(browseId = trimmed, title = "Playlist", thumbnailUrl = art))
+                val title = detailTitleLookup(trimmed)?.takeIf { it.isNotBlank() } ?: "Playlist"
+                push(WidgetShortcutItem(browseId = trimmed, title = title, thumbnailUrl = art))
             }
         }
 
@@ -130,6 +134,16 @@ internal object WidgetShortcutResolver {
 
         // 3. Remaining library, local, and Spotify playlists to fill up to 5 slots.
         index.values.forEach(::push)
+        // 4. Liked Songs fallback when fewer than maxItems playlists are cached.
+        if (out.size < maxItems && !likedArtworkUrl.isNullOrBlank()) {
+            push(
+                WidgetShortcutItem(
+                    browseId = YtMusicRepository.LIKED_MUSIC,
+                    title = "Liked Songs",
+                    thumbnailUrl = likedArtworkUrl,
+                ),
+            )
+        }
         return out
     }
 
@@ -152,6 +166,7 @@ internal object WidgetShortcuts {
 
     fun load(context: Context): List<WidgetShortcutItem> {
         val app = context.applicationContext
+        runCatching { LocalPlaylistStore.init(app) }
         val auth = runCatching { RaagaApplication.authStore }.getOrNull()
         val listenerKey = auth?.activeAccountId?.let { acc ->
             auth.activeProfileId?.let { prof -> listenerCacheKey(acc, prof) }
@@ -161,6 +176,14 @@ internal object WidgetShortcuts {
         val homeShelves = runCatching { FeedCache.getCachedHomeBlocking() }.getOrNull().orEmpty()
         val local = runCatching { LocalPlaylistStore.playlists.value }.getOrDefault(emptyList())
         val pinned = runCatching { AppSettings.pinnedPlaylists.value }.getOrDefault(emptyList())
+        val detailCache = HashMap<String, Pair<String, String?>>()
+        fun detailFor(id: String): Pair<String, String?>? {
+            detailCache[id]?.let { return it }
+            val loaded = runCatching { PlaylistCache.getPlaylistDetailBlocking(listenerKey, id) }.getOrNull()
+                ?: return null
+            return (loaded.title to loaded.thumbnailUrl).also { detailCache[id] = it }
+        }
+        val likedArt = librarySnapshot?.likedSongs?.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl
 
         return WidgetShortcutResolver.resolve(
             pinnedIds = pinned,
@@ -169,9 +192,9 @@ internal object WidgetShortcuts {
             userPlaylists = librarySnapshot?.playlists?.map { it.toModel() }.orEmpty(),
             localPlaylists = local,
             spotifyPlaylists = spotifySnapshot?.playlists?.map { it.toModel() }.orEmpty(),
-            detailArtworkLookup = { id ->
-                runCatching { PlaylistCache.getPlaylistDetailBlocking(listenerKey, id)?.thumbnailUrl }.getOrNull()
-            },
+            detailArtworkLookup = { id -> detailFor(id)?.second },
+            detailTitleLookup = { id -> detailFor(id)?.first },
+            likedArtworkUrl = likedArt,
         )
     }
 }

@@ -47,7 +47,11 @@ object PlaylistCache {
     @Volatile
     private var rootDir: File? = null
 
+    @Volatile
+    private var appContext: Context? = null
+
     fun init(context: Context) {
+        appContext = context.applicationContext
         val dir = File(context.applicationContext.filesDir, DIR_NAME)
         ioLock.withLock {
             if (!dir.exists()) dir.mkdirs()
@@ -110,6 +114,7 @@ object PlaylistCache {
             )
             writeJsonAtomic(file, CachedLibrarySnapshot.serializer(), updated)
         }
+        appContext?.let { com.music.raaga.widget.MediaWidgetDashboard.refresh(it) }
     }
 
     suspend fun savePlaylists(
@@ -131,6 +136,7 @@ object PlaylistCache {
             )
             writeJsonAtomic(file, CachedLibrarySnapshot.serializer(), updated)
         }
+        appContext?.let { com.music.raaga.widget.MediaWidgetDashboard.refresh(it) }
     }
 
     suspend fun saveOwnedFlag(listenerKey: String?, browseId: String, owned: Boolean) =

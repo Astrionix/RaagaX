@@ -3105,6 +3105,7 @@ object AppSettings {
         }
         pinnedAlbums.value = updated
         prefs.edit().putString(KEY_PINNED_ALBUMS, updated.joinToString(",")).apply()
+        appContext?.let { com.music.raaga.widget.MediaWidgetDashboard.refresh(it) }
         return browseId in updated
     }
 

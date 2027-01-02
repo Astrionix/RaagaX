@@ -68,6 +68,7 @@ internal data class MediaWidgetSnapshot(
                 .putBoolean(KEY_HAS_PREVIOUS, snapshot.hasPrevious)
                 .putBoolean(KEY_HAS_NEXT, snapshot.hasNext)
                 .putBoolean(KEY_LIKED, snapshot.isLiked)
+                .putBoolean(KEY_CAN_LIKE, snapshot.canLike)
                 .putBoolean(KEY_SHUFFLE, snapshot.shuffleEnabled)
                 .putString(KEY_SOURCE_BROWSE_ID, snapshot.sourceBrowseId)
                 .apply()
@@ -87,6 +88,7 @@ internal data class MediaWidgetSnapshot(
                     hasPrevious = prefs.getBoolean(KEY_HAS_PREVIOUS, false),
                     hasNext = prefs.getBoolean(KEY_HAS_NEXT, false),
                     isLiked = prefs.getBoolean(KEY_LIKED, false),
+                    canLike = prefs.getBoolean(KEY_CAN_LIKE, false),
                     shuffleEnabled = prefs.getBoolean(KEY_SHUFFLE, false),
                     sourceBrowseId = prefs.getString(KEY_SOURCE_BROWSE_ID, null),
                 )
@@ -106,6 +108,7 @@ internal data class MediaWidgetSnapshot(
         private const val KEY_HAS_PREVIOUS = "has_previous"
         private const val KEY_HAS_NEXT = "has_next"
         private const val KEY_LIKED = "liked"
+        private const val KEY_CAN_LIKE = "can_like"
         private const val KEY_SHUFFLE = "shuffle"
         private const val KEY_SOURCE_BROWSE_ID = "source_browse_id"
     }

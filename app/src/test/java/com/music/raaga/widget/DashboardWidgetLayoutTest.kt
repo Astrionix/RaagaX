@@ -1,6 +1,7 @@
 package com.music.raaga.widget
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -51,5 +52,13 @@ class DashboardWidgetLayoutTest {
         assertEquals(46f, m.playDp, 0.01f)
         assertEquals(44f, m.skipDp, 0.01f)
         assertTrue(m.tileDp <= 84f)
+    }
+
+    @Test
+    fun cachedCoverIsNeverReusedAcrossDifferentTracks() {
+        assertTrue(MediaWidgetDashboard.shouldReuseCachedCover("https://art/1", "https://art/1"))
+        assertFalse(MediaWidgetDashboard.shouldReuseCachedCover("https://art/1", "https://art/2"))
+        assertFalse(MediaWidgetDashboard.shouldReuseCachedCover("https://art/1", null))
+        assertFalse(MediaWidgetDashboard.shouldReuseCachedCover(null, "https://art/1"))
     }
 }

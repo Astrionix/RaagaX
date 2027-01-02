@@ -23,7 +23,7 @@
             <ImageView
                 android:layout_width="@dimen/widget_dashboard_art_size"
                 android:layout_height="@dimen/widget_dashboard_art_size"
-                android:background="@drawable/widget_dashboard_art_placeholder"
+                android:background="@drawable/widget_preview_art"
                 android:contentDescription="@null"
                 android:padding="24dp"
                 android:src="@drawable/ic_notification_logo" />
@@ -46,7 +46,7 @@
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
                         android:orientation="vertical"
-                        android:paddingEnd="8dp">
+                        android:paddingEnd="6dp">
 
                         <TextView
                             android:layout_width="match_parent"
@@ -77,6 +77,14 @@
                             android:textColor="#E0FFFFFF"
                             android:textSize="13.5sp" />
                     </LinearLayout>
+
+                    <ImageView
+                        android:layout_width="24dp"
+                        android:layout_height="24dp"
+                        android:layout_marginEnd="6dp"
+                        android:contentDescription="@null"
+                        android:padding="3dp"
+                        android:src="@drawable/ic_widget_heart_filled" />
 
                     <ImageView
                         android:layout_width="24dp"

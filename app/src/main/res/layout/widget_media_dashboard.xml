@@ -66,7 +66,7 @@
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
                         android:orientation="vertical"
-                        android:paddingEnd="8dp">
+                        android:paddingEnd="6dp">
 
                         <TextView
                             android:id="@+id/widget_title"
@@ -97,6 +97,17 @@
                             android:textColor="#E0FFFFFF"
                             android:textSize="13.5sp" />
                     </LinearLayout>
+
+                    <ImageView
+                        android:id="@+id/widget_like"
+                        android:layout_width="24dp"
+                        android:layout_height="24dp"
+                        android:layout_marginEnd="6dp"
+                        android:background="@drawable/widget_transport_button"
+                        android:contentDescription="@string/like"
+                        android:padding="3dp"
+                        android:src="@drawable/ic_widget_heart"
+                        android:visibility="gone" />
 
                     <ImageView
                         android:id="@+id/widget_dash_logo"

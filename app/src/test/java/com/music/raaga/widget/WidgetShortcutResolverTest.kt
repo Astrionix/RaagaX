@@ -66,4 +66,25 @@ class WidgetShortcutResolverTest {
         assertEquals(1, result.size)
         assertEquals("https://detail/pinA", result[0].thumbnailUrl)
     }
+
+    @Test
+    fun `fills remaining slots with Liked Songs and resolves pinned titles from detail cache`() {
+        val result = WidgetShortcutResolver.resolve(
+            pinnedIds = listOf("VLcustomPin"),
+            homeShelves = emptyList(),
+            libraryShelves = emptyList(),
+            userPlaylists = emptyList(),
+            localPlaylists = emptyList(),
+            spotifyPlaylists = emptyList(),
+            detailArtworkLookup = { if (it == "VLcustomPin") "https://detail/art" else null },
+            detailTitleLookup = { if (it == "VLcustomPin") "Late Night Mix" else null },
+            likedArtworkUrl = "https://liked/art",
+        )
+
+        assertEquals(2, result.size)
+        assertEquals("Late Night Mix", result[0].title)
+        assertEquals("VLLM", result[1].browseId)
+        assertEquals("Liked Songs", result[1].title)
+        assertEquals("https://liked/art", result[1].thumbnailUrl)
+    }
 }

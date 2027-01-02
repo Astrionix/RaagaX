@@ -6160,6 +6160,10 @@ class PlaybackService : MediaLibraryService() {
         val liked = LikeState.overrides.value[song.videoId]?.let { it == LikeStatus.LIKE }
             ?: MediaWidgetSnapshot.load(this).takeIf { it.mediaId == song.videoId }?.isLiked
             ?: false
+        val canLike = song.localUri == null && (
+            com.music.raaga.data.innertube.Innertube.cookie != null ||
+                com.music.raaga.RaagaApplication.authStore.sessions.isNotEmpty()
+            )
         MediaWidgetSnapshot.save(
             this,
             MediaWidgetSnapshot(
@@ -6172,6 +6176,7 @@ class PlaybackService : MediaLibraryService() {
                 hasPrevious = if (remoteDevice != null) true else exoPlayer?.hasPreviousMediaItem() == true,
                 hasNext = if (remoteDevice != null) true else exoPlayer?.hasNextMediaItem() == true,
                 isLiked = liked,
+                canLike = canLike,
                 shuffleEnabled = QueueShuffle.enabled.value,
                 sourceBrowseId = song.playbackSourceId,
             ),

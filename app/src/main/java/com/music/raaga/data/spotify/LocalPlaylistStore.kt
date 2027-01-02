@@ -26,7 +26,9 @@ object LocalPlaylistStore {
     private val _playlists = MutableStateFlow<List<LocalPlaylist>>(emptyList())
     val playlists = _playlists.asStateFlow()
 
+    @Synchronized
     fun init(context: Context) {
+        if (this::prefs.isInitialized) return
         prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
         if (!prefs.contains(KEY_PLAYLISTS)) {
             val legacyRaw = context.getSharedPreferences(LEGACY_PREF_NAME, Context.MODE_PRIVATE)
